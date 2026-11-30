@@ -24,6 +24,7 @@
   lib,
   stdenv,
   kernel,
+  kernelModuleMakeFlags,
   fetchFromGitHub,
 }:
 
@@ -43,18 +44,30 @@ stdenv.mkDerivation (finalAttrs: {
 
   nativeBuildInputs = kernel.moduleBuildDependencies;
 
-  makeFlags = [
+  # kernelModuleMakeFlags carries nixpkgs' `cmd_sign=kmodigest` override, so
+  # kbuild's modules_install signs led-ugreen.ko and writes the matching
+  # led-ugreen.ko.cer next to it. aggregateModules (the linux-*-modules
+  # derivation) concatenates every external module's .ko.cer into
+  # modules.cer and fails with "cat: misc/led-ugreen.ko.cer: No such file"
+  # if one is missing, which is what a plain `cp led-ugreen.ko` produced.
+  makeFlags = kernelModuleMakeFlags ++ [
     "KERNELRELEASE=${kernel.modDirVersion}"
     "KDIR=${kernel.dev}/lib/modules/${kernel.modDirVersion}/build"
+    "INSTALL_MOD_PATH=${placeholder "out"}"
+    # Keep the module at lib/modules/<version>/misc/ as before.
+    "INSTALL_MOD_DIR=misc"
+    # The aggregate system derivation runs depmod; skip it here.
+    "DEPMOD=true"
   ];
 
-  installPhase = ''
-    runHook preInstall
-    dest="$out/lib/modules/${kernel.modDirVersion}/misc"
-    mkdir -p "$dest"
-    cp led-ugreen.ko "$dest/"
-    runHook postInstall
-  '';
+  # Call kbuild's modules_install directly (same as the Makefile's `install`
+  # target, minus the extra make hop that would need flags re-forwarded).
+  installFlags = [
+    "-C"
+    "${kernel.dev}/lib/modules/${kernel.modDirVersion}/build"
+    "M=$(PWD)"
+  ];
+  installTargets = [ "modules_install" ];
 
   meta = {
     description = "Linux kernel module for UGREEN NAS front-panel LEDs";

@@ -85,7 +85,13 @@ in
         clientName = "kavita";
         authentikClient = configVars.networking.oidc.kavita;
       };
-      services.kavita.tokenKeyFile = lib.mkDefault config.sops.secrets."kavita-token".path;
+      # nixpkgs renamed `tokenKeyFile` to `settings.TokenKey`, but the new option
+      # holds the key itself, not a path: setting the old name would make the
+      # sops path string the JWT signing key. Leave TokenKey at its default
+      # "@token_key@" placeholder and let the module swap in the file's
+      # contents at start through `credentials`. (kavitan is our own module
+      # in modules/nixos/kavitan.nix and still takes tokenKeyFile.)
+      services.kavita.credentials.token_key = config.sops.secrets."kavita-token".path;
       sops.secrets."kavita-token".owner =
         if config.services.kavita.enable then config.systemd.services.kavita.serviceConfig.User else "root";
 

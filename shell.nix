@@ -85,6 +85,10 @@ let
             end=$(date +%s)
             printf '  %-4s  %-30s  (%ds)\n' OK "$label" "$((end-start))"
             printf 'PASS\t%s\n' "$label" >> "$tmp/summary"
+            # A passing eval can still emit `evaluation warning:` lines (e.g.
+            # renamed options); keep them so they're reported, not discarded.
+            printf '%s\n' "$out" | grep -E '^(evaluation )?warning:' \
+              | grep -v '^warning: unknown setting' > "$tmp/$safe.warn" || true
           else
             end=$(date +%s)
             printf '  %-4s  %-30s  (%ds)\n' FAIL "$label" "$((end-start))"
@@ -105,6 +109,14 @@ let
       failed="''${failed:-0}"
 
       printf '\n==> Done in %ds: %s passed, %s failed\n' "$total" "$passed" "$failed"
+
+      # Warnings don't fail the run, but print them per machine (sorted, de-duped).
+      for warn_file in "$tmp"/*.warn; do
+        [ -s "$warn_file" ] || continue
+        warn_label=$(basename "$warn_file" .warn)
+        printf '\n---- warnings: %s ----\n' "''${warn_label/_//}"
+        sort -u "$warn_file"
+      done
 
       if [ "$failed" -gt 0 ]; then
         printf '\n==> Failure details (each section is one machine)\n'
