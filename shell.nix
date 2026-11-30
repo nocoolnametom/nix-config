@@ -149,7 +149,7 @@ in
       })
       ++ [ nix-config-eval-all ]
       # Add darwin-rebuild for Darwin systems (fallback for when /run/current-system is unavailable)
-      ++ pkgs.lib.optionals (pkgs.stdenv.isDarwin && darwin-rebuild != null) [
+      ++ pkgs.lib.optionals (pkgs.stdenv.hostPlatform.isDarwin && darwin-rebuild != null) [
         darwin-rebuild
         # Wrapper script to run darwin-rebuild with sudo while preserving PATH
         (pkgs.writeShellScriptBin "darwin-rebuild-sudo" ''

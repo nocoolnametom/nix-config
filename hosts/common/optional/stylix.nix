@@ -37,7 +37,7 @@
   stylix.polarity = lib.mkDefault "dark";
   stylix.base16Scheme = lib.mkDefault "${hostBase.stylix.inputs.tinted-schemes}/base16/catppuccin-mocha.yaml";
 })
-// (lib.mkIf pkgs.stdenv.isDarwin {
+// (lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
   # I tend to use light themes on Darwin machines
   stylix.polarity = lib.mkDefault "light";
   stylix.base16Scheme = lib.mkDefault "${hostBase.stylix.inputs.tinted-schemes}/base16/catppuccin-latte.yaml";

@@ -4,7 +4,7 @@
     {
       enable = false;
     }
-    (lib.optionalAttrs (pkgs.stdenv.isDarwin) {
+    (lib.optionalAttrs (pkgs.stdenv.hostPlatform.isDarwin) {
       enableMouse = true;
       enableSensible = true;
     })

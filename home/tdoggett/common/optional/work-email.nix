@@ -220,42 +220,44 @@ in
     # Bidirectional sync between Maildir flags and notmuch tags:
     #   T flag (Trashed)  ↔  deleted tag
     #   S flag (Seen)     ↔  ~unread tag (presence of S removes unread)
-    maildir.synchronizeFlags = true;
-    new.tags = [ ];
-    new.ignore = [
-      # lieer stores config, credentials, lock, and state files alongside the
-      # Maildir in ~/.mail/work/. notmuch new would otherwise warn about each.
-      ".gmailieer.json"
-      ".credentials.gmailieer.json"
-      ".lock"
-      ".state.gmailieer.json"
-      ".state.gmailieer.json.bak"
-      ".resume-pull.gmailieer.json.bak"
-      # Marker file written by notmuch-maildir-sync on each $ press.
-      ".notmuch-sync-marker"
-      # launchd agent logs land in ~/.mail/; *.log catches current and future ones.
-      "*.log"
-      # Old Dovecot directory — cleaned up by activation script but guarded here too.
-      "dovecot-run"
-      # Thunderbird's own IMAP cache directory, exposed under ~/.mail/ via symlink
-      # in the old Dovecot-based architecture. Activation script removes the symlink,
-      # but this guard prevents re-indexing if Thunderbird recreates it.
-      "thunderbird-source"
-      # Old mbsync IMAP subfolder structure — lieer uses a flat Maildir, so any
-      # subdirectory under mail/ is a leftover from before lieer. Activation script
-      # removes them; this prevents accidental re-indexing.
-      "Trash"
-      "Sent"
-      "Sent Mail"
-      "All Mail"
-      "Drafts"
-      "Spam"
-      "Starred"
-    ];
-    search.excludeTags = [
-      "deleted"
-      "spam"
-    ];
+    settings = {
+      maildir.synchronize_flags = true;
+      new.tags = [ ];
+      new.ignore = [
+        # lieer stores config, credentials, lock, and state files alongside the
+        # Maildir in ~/.mail/work/. notmuch new would otherwise warn about each.
+        ".gmailieer.json"
+        ".credentials.gmailieer.json"
+        ".lock"
+        ".state.gmailieer.json"
+        ".state.gmailieer.json.bak"
+        ".resume-pull.gmailieer.json.bak"
+        # Marker file written by notmuch-maildir-sync on each $ press.
+        ".notmuch-sync-marker"
+        # launchd agent logs land in ~/.mail/; *.log catches current and future ones.
+        "*.log"
+        # Old Dovecot directory — cleaned up by activation script but guarded here too.
+        "dovecot-run"
+        # Thunderbird's own IMAP cache directory, exposed under ~/.mail/ via symlink
+        # in the old Dovecot-based architecture. Activation script removes the symlink,
+        # but this guard prevents re-indexing if Thunderbird recreates it.
+        "thunderbird-source"
+        # Old mbsync IMAP subfolder structure — lieer uses a flat Maildir, so any
+        # subdirectory under mail/ is a leftover from before lieer. Activation script
+        # removes them; this prevents accidental re-indexing.
+        "Trash"
+        "Sent"
+        "Sent Mail"
+        "All Mail"
+        "Drafts"
+        "Spam"
+        "Starred"
+      ];
+      search.exclude_tags = [
+        "deleted"
+        "spam"
+      ];
+    };
     hooks.postNew = ''
       # Safety net: ensure deleted messages never appear in INBOX.
       # The notmuch-maildir-sync script (called by neomutt's $ macro) already

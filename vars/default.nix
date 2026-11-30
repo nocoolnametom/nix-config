@@ -29,7 +29,7 @@ in
 
   # Conventional location of this nix-config working-tree checkout. Both
   # variants are provided because the home-directory prefix differs by OS;
-  # consumers pick the right one with e.g. `pkgs.stdenv.isDarwin`. Used by
+  # consumers pick the right one with e.g. `pkgs.stdenv.hostPlatform.isDarwin`. Used by
   # widgets and tooling that want to link to the editable source file
   # rather than the read-only /nix/store path.
   nixConfigPath = {

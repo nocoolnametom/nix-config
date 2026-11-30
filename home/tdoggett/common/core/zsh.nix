@@ -9,7 +9,7 @@ let
   #   Darwin: brew ssh-agent at a stable known path (see modules/darwin/yubikey.nix)
   #   Linux:  gpg-agent SSH socket (needed to override gnome-keyring on COSMIC)
   sshAuthSockLine =
-    if pkgs.stdenv.isDarwin then
+    if pkgs.stdenv.hostPlatform.isDarwin then
       "export SSH_AUTH_SOCK=\"$HOME/.ssh/sockets/ssh-agent.sock\""
     else
       "export SSH_AUTH_SOCK=\"\${XDG_RUNTIME_DIR:-/run/user/$UID}/gnupg/S.gpg-agent.ssh\"";

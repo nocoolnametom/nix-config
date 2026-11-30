@@ -18,7 +18,7 @@
       let
         fromSystem = if osConfig != null then osConfig.repoPath or null else null;
         fromVars =
-          if pkgs.stdenv.isDarwin then
+          if pkgs.stdenv.hostPlatform.isDarwin then
             configVars.nixConfigPath.darwin or null
           else
             configVars.nixConfigPath.linux or null;
