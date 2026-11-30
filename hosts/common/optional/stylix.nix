@@ -27,7 +27,7 @@
   stylix.fonts.emoji.package = lib.mkDefault pkgs.noto-fonts-color-emoji;
   stylix.fonts.emoji.name = lib.mkDefault "Noto Color Emoji";
 }
-// (lib.mkIf pkgs.stdenv.isLinux {
+// (lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
   # Cursor theme - Can't change this on Darwin
   stylix.cursor.package = lib.mkDefault pkgs.phinger-cursors;
   stylix.cursor.name = lib.mkDefault "phinger-cursors-light";

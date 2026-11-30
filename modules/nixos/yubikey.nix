@@ -7,7 +7,7 @@
 }:
 let
   homeDirectory =
-    if pkgs.stdenv.isLinux then "/home/${configVars.username}" else "/Users/${configVars.username}";
+    if pkgs.stdenv.hostPlatform.isLinux then "/home/${configVars.username}" else "/Users/${configVars.username}";
   yubikey-up =
     let
       yubikeyIds = lib.concatStringsSep " " (
@@ -126,7 +126,7 @@ in
     # services.yubikey-agent.enable = true;
 
     # yubikey login / sudo
-    security.pam = lib.optionalAttrs pkgs.stdenv.isLinux {
+    security.pam = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
       sshAgentAuth.enable = true;
       u2f = {
         enable = true;

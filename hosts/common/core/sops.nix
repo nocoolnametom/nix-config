@@ -12,7 +12,7 @@ let
   secretsFile = "${secretspath}/secrets.yaml"; # The secrets file from the nix-secrets input
 
   homeDirectory =
-    if pkgs.stdenv.isLinux then "/home/${configVars.username}" else "/Users/${configVars.username}";
+    if pkgs.stdenv.hostPlatform.isLinux then "/home/${configVars.username}" else "/Users/${configVars.username}";
 in
 {
   # I'm pretty sure we can't load this on darwin!

@@ -145,7 +145,7 @@ let
   #     `blink1` formula provides homebrew blink1-tool).
   # Including the package in runtimeInputs on Linux puts it on the wrapper's
   # PATH; on darwin we probe homebrew bin directory and /usr/local/bin.
-  blink1Pkgs = lib.optional pkgs.stdenv.isLinux pkgs.blink1-tool;
+  blink1Pkgs = lib.optional pkgs.stdenv.hostPlatform.isLinux pkgs.blink1-tool;
 
   # Luxafor Flag driver via the busylight-for-humans Python library.
   # Targets only Luxafor devices (matched by vendor prefix) so it never
