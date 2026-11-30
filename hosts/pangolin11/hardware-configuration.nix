@@ -13,7 +13,6 @@
 {
   imports = [ (modulesPath + "/installer/scan/not-detected.nix") ];
 
-  boot.initrd.systemd.enable = true;
   boot.initrd.systemd.tpm2.enable = true;
   boot.initrd.luks.devices."root".device =
     "/dev/disk/by-partuuid/edfd3f34-a952-497b-abec-742ee329981c";

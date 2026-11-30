@@ -13,7 +13,7 @@
     defaultCacheTtl = 34560000; # ~400 days
     defaultCacheTtlSsh = 34560000; # ~400 days for SSH keys
     maxCacheTtlSsh = 34560000; # ~400 days for SSH keys
-    pinentry.package = lib.mkDefault pkgs.pinentry-gtk2; # Override to pinentry-tty on headless machines
+    pinentry.package = lib.mkDefault pkgs.pinentry-qt; # Override to pinentry-tty on headless machines
   };
 
   # Disable GCR SSH agent socket (conflicts with gpg-agent)

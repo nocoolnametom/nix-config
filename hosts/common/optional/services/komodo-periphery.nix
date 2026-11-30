@@ -4,8 +4,10 @@
 #  docker/komodo.nix) see and manage this host's containers. Import it on
 #  every host whose containers should appear in Komodo.
 #
-#  Native service from nixpkgs-unstable (module + package): the stable ones
-#  are still Komodo v1, which cannot talk to a v2 Core.
+#  Native service (module + package) from the host's own nixpkgs: Komodo v2
+#  has been in the stable release since 26.11, so the override that pulled
+#  both from nixpkgs-unstable (26.05 was still on v1, which cannot talk to a
+#  v2 Core) is gone.
 #
 #  Periphery connects out to Core over the LAN (outbound mode) and the two
 #  authenticate with key pairs (noise handshake). Core's public key is pinned
@@ -19,20 +21,13 @@
 {
   config,
   configVars,
-  inputs,
   lib,
-  pkgs,
   ...
 }:
 let
   cfg = config.services.komodoAgent;
 in
 {
-  disabledModules = [ "services/admin/komodo-periphery.nix" ];
-  imports = [
-    "${inputs.nixpkgs-unstable}/nixos/modules/services/admin/komodo-periphery.nix"
-  ];
-
   options.services.komodoAgent = {
     coreAddress = lib.mkOption {
       type = lib.types.str;
@@ -61,7 +56,6 @@ in
     {
       services.komodo-periphery = {
         enable = true;
-        package = pkgs.unstable.komodo;
         dockerHost = cfg.dockerHost;
         outbound = {
           coreAddress = cfg.coreAddress;

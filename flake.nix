@@ -4,11 +4,16 @@
   inputs = {
     #################### Official NixOS and HM Package Sources ####################
 
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-    nixpkgs-stable.url = "github:NixOS/nixpkgs/nixos-26.05"; # also see 'stable-packages' overlay at 'overlays/default.nix"
-    nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable"; # also see 'unstable-packages' overlay at 'overlays/default.nix"
+    # Each NixOS host is built on ONE of two bases: `nixpkgs` (the stable release) or
+    # `nixpkgs-unstable`. Which host uses which is picked in `nixosConfigurations`
+    # below (see `hostBases` / `mkNixosHost`). Independently of its base, every host
+    # can still reach the other sets through the overlays: pkgs.stable, pkgs.unstable,
+    # pkgs.bleeding and pkgs.old.
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.11"; # base of the "stable" hosts
+    nixpkgs-stable.url = "github:NixOS/nixpkgs/nixos-26.11"; # also see 'stable-packages' overlay at 'overlays/default.nix"
+    nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable"; # base of the "unstable" hosts; also see 'unstable-packages' overlay at 'overlays/default.nix"
     nixpkgs-master.url = "github:NixOS/nixpkgs/master"; # also see 'bleeding-packages' overlay at 'overlays/default.nix"
-    nixpkgs-old.url = "github:NixOS/nixpkgs/nixos-25.11";
+    nixpkgs-old.url = "github:NixOS/nixpkgs/nixos-26.05";
 
     impermanence.url = "github:nix-community/impermanence";
 
@@ -18,10 +23,19 @@
 
     hardware.url = "github:nixos/nixos-hardware";
 
-    home-manager.url = "github:nix-community/home-manager/release-26.05";
+    # Home Manager for the stable hosts.
+    # TODO: switch to "github:nix-community/home-manager/release-26.11" once that branch
+    # exists. As of 2026-11-30 it does not, and master still reports release 26.11, so
+    # master is the version that matches nixos-26.11 for now.
+    home-manager.url = "github:nix-community/home-manager";
     home-manager.inputs.nixpkgs.follows = "nixpkgs";
+    # Home Manager for the unstable hosts (master always tracks nixos-unstable).
+    home-manager-unstable.url = "github:nix-community/home-manager";
+    home-manager-unstable.inputs.nixpkgs.follows = "nixpkgs-unstable";
 
-    nix-darwin.url = "github:nix-darwin/nix-darwin/nix-darwin-26.05";
+    # TODO: switch to "github:nix-darwin/nix-darwin/nix-darwin-26.11" once that branch
+    # exists (same situation as home-manager above: master still reports 26.11).
+    nix-darwin.url = "github:nix-darwin/nix-darwin";
     nix-darwin.inputs.nixpkgs.follows = "nixpkgs";
 
     arion.url = "github:hercules-ci/arion";
@@ -32,14 +46,25 @@
     # nixos-wsl.url = "github:nix-community/NixOS-WSL/main";
 
     # Android Virtualization Framework (avf)
-    nixos-avf.url = "github:nix-community/nixos-avf";
+    # Pinned to the head of upstream PR #45 (nix-community/nixos-avf#45): trunk
+    # d0a62c3 plus one deleted line, `boot.initrd.systemd.enable = true;`, which
+    # nixos-26.11 rejects now that the scripted initrd is gone. Pinned by commit so
+    # the fork cannot change underneath us.
+    # TODO: back to "github:nix-community/nixos-avf" once #45 is merged.
+    nixos-avf.url = "github:mio-aotearoa/nixos-avf/4c557dc7444eb6b6b16937e9e788cbd20496748a";
     nixos-avf.inputs.nixpkgs.follows = "nixpkgs";
 
     #################### Utilities ####################
 
     # Styling for Visual Applications
-    stylix.url = "github:nix-community/stylix/release-26.05";
+    # Stylix for the stable hosts.
+    # TODO: switch to "github:nix-community/stylix/release-26.11" once that branch exists
+    # (as of 2026-11-30 master still reports release 26.11).
+    stylix.url = "github:nix-community/stylix";
     stylix.inputs.nixpkgs.follows = "nixpkgs";
+    # Stylix for the unstable hosts.
+    stylix-unstable.url = "github:nix-community/stylix";
+    stylix-unstable.inputs.nixpkgs.follows = "nixpkgs-unstable";
 
     # Manage KDE Settings and Plasma Desktop via Nix
     plasma-manager.url = "github:nix-community/plasma-manager";
@@ -76,9 +101,10 @@
     # "latest" should be the most recent released version
     nix-flatpak.url = "github:gmodena/nix-flatpak/?ref=latest";
 
-    # Jovian SteamOS-like helpers
+    # Jovian SteamOS-like helpers. Jovian only supports nixos-unstable, so any host
+    # importing hosts/common/optional/jovian.nix must use the "unstable" base.
     jovian.url = "github:Jovian-Experiments/Jovian-NixOS";
-    jovian.inputs.nixpkgs.follows = "nixpkgs";
+    jovian.inputs.nixpkgs.follows = "nixpkgs-unstable";
 
     # Eden Emulator
     eden.url = "github:grantimatter/eden-flake";
@@ -130,6 +156,7 @@
     {
       self,
       nixpkgs,
+      nixpkgs-unstable,
       impermanence,
       lanzaboote,
       hardware,
@@ -169,6 +196,28 @@
       # Hermes version: sync this with the hermes-agent input tag in flake.nix
       # (currently: github:NousResearch/hermes-agent/v0.23.3)
       hermesVersion = "0.23.3";
+      # The two bases a NixOS host can be built on. Each bundles a nixpkgs with the
+      # Home Manager and Stylix that match its release, because those projects check
+      # (and warn) when their release differs from the system's nixpkgs.
+      # Modules receive the chosen bundle as the `hostBase` special arg: use
+      # `hostBase.home-manager` / `hostBase.stylix` / `hostBase.nixpkgs` instead of
+      # `inputs.home-manager` etc. wherever the version must match the host's base.
+      hostBases = {
+        stable = {
+          name = "stable";
+          nixpkgs = inputs.nixpkgs;
+          home-manager = inputs.home-manager;
+          stylix = inputs.stylix;
+        };
+        unstable = {
+          name = "unstable";
+          nixpkgs = inputs.nixpkgs-unstable;
+          home-manager = inputs.home-manager-unstable;
+          stylix = inputs.stylix-unstable;
+        };
+      };
+      # Default special args: everything that does not pick a base (nix-darwin,
+      # the HM-only machines, archived hosts) is on the stable base.
       specialArgs = {
         inherit
           inputs
@@ -179,7 +228,25 @@
           nixpkgs
           configurationRevision
           ;
+        hostBase = hostBases.stable;
       };
+      # Build a NixOS host on the given base (hostBases.stable or hostBases.unstable).
+      mkNixosHost =
+        { base, hostPath }:
+        let
+          hostSpecialArgs = specialArgs // {
+            hostBase = base;
+            nixpkgs = base.nixpkgs;
+          };
+        in
+        base.nixpkgs.lib.nixosSystem {
+          specialArgs = hostSpecialArgs;
+          modules = [
+            base.home-manager.nixosModules.home-manager
+            { home-manager.extraSpecialArgs = hostSpecialArgs; }
+            hostPath
+          ];
+        };
       # System names for per-system pre-push hooks in checks/.
       # builtins.attrNames is lazy — only forces top-level keys, never the configs themselves.
       # NOTE: NixOS keys are static strings (safe). Darwin key is dynamic but always present.
@@ -263,78 +330,49 @@
       # You can dry-run any machine's config on another machine with the flake already in `/etc/nixos`
       # via `nixos-rebuild dry-build --flake .#hostname`
 
+      # Each host picks its base: hostBases.stable (nixos-26.11) for the always-on
+      # servers, hostBases.unstable for the desktops/laptops that want newer software.
       nixosConfigurations = {
         # System76 Pangolin 11 AMD Laptop
-        pangolin11 = lib.nixosSystem {
-          inherit specialArgs;
-          modules = [
-            home-manager.nixosModules.home-manager
-            { home-manager.extraSpecialArgs = specialArgs; }
-            ./hosts/pangolin11
-          ];
+        pangolin11 = mkNixosHost {
+          base = hostBases.unstable;
+          hostPath = ./hosts/pangolin11;
         };
         # Beelink SER5 Mini PC
-        estel = lib.nixosSystem {
-          inherit specialArgs;
-          modules = [
-            home-manager.nixosModules.home-manager
-            { home-manager.extraSpecialArgs = specialArgs; }
-            ./hosts/estel
-          ];
+        estel = mkNixosHost {
+          base = hostBases.stable;
+          hostPath = ./hosts/estel;
         };
         # Linode 4GB VPS
-        bombadil = lib.nixosSystem {
-          inherit specialArgs;
-          modules = [
-            home-manager.nixosModules.home-manager
-            { home-manager.extraSpecialArgs = specialArgs; }
-            ./hosts/bombadil
-          ];
+        bombadil = mkNixosHost {
+          base = hostBases.stable;
+          hostPath = ./hosts/bombadil;
         };
         # AMD Desktop Dual Boot
-        smeagol = lib.nixosSystem {
-          inherit specialArgs;
-          modules = [
-            home-manager.nixosModules.home-manager
-            { home-manager.extraSpecialArgs = specialArgs; }
-            ./hosts/smeagol
-          ];
+        # Must stay on unstable: it imports jovian, which only supports nixos-unstable.
+        smeagol = mkNixosHost {
+          base = hostBases.unstable;
+          hostPath = ./hosts/smeagol;
         };
         # AMD Framework Desktop Dual Boot
-        barliman = lib.nixosSystem {
-          inherit specialArgs;
-          modules = [
-            home-manager.nixosModules.home-manager
-            { home-manager.extraSpecialArgs = specialArgs; }
-            ./hosts/barliman
-          ];
+        barliman = mkNixosHost {
+          base = hostBases.unstable;
+          hostPath = ./hosts/barliman;
         };
         # KAMRUI E2 Mini PC
-        durin = lib.nixosSystem {
-          inherit specialArgs;
-          modules = [
-            home-manager.nixosModules.home-manager
-            { home-manager.extraSpecialArgs = specialArgs; }
-            ./hosts/durin
-          ];
+        durin = mkNixosHost {
+          base = hostBases.stable;
+          hostPath = ./hosts/durin;
         };
         # UGREEN DXP4800 Plus NAS (replacing cirdan)
-        feanor = lib.nixosSystem {
-          inherit specialArgs;
-          modules = [
-            home-manager.nixosModules.home-manager
-            { home-manager.extraSpecialArgs = specialArgs; }
-            ./hosts/feanor
-          ];
+        feanor = mkNixosHost {
+          base = hostBases.stable;
+          hostPath = ./hosts/feanor;
         };
         # Pixel 10 Fold
-        droid = lib.nixosSystem {
-          inherit specialArgs;
-          modules = [
-            home-manager.nixosModules.home-manager
-            { home-manager.extraSpecialArgs = specialArgs; }
-            ./hosts/droid
-          ];
+        droid = mkNixosHost {
+          base = hostBases.stable;
+          hostPath = ./hosts/droid;
         };
       };
 

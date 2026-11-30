@@ -3,6 +3,7 @@
   lib,
   inputs,
   outputs,
+  hostBase,
   configLib,
   configurationRevision,
   ...
@@ -21,13 +22,13 @@
       ])
     ++ [
       # Ensure we've loaded the Home Manager module
-      inputs.home-manager.darwinModules.home-manager
+      hostBase.home-manager.darwinModules.home-manager
 
       # Load the sops module
       inputs.sops-nix.darwinModules.sops
 
       # Load the stylix module
-      inputs.stylix.darwinModules.stylix
+      hostBase.stylix.darwinModules.stylix
     ]
     ++
       # Custom darwinModules as defined in the root flake
@@ -74,11 +75,11 @@
 
   # Ensure HM has access to all outputs of the root flake (like configVars)
   home-manager.extraSpecialArgs = {
-    inherit inputs outputs;
+    inherit inputs outputs hostBase;
   };
 
   # Automatically import stylix home-manager module for all users
-  home-manager.sharedModules = [ inputs.stylix.homeModules.stylix ];
+  home-manager.sharedModules = [ hostBase.stylix.homeModules.stylix ];
 
   nixpkgs = {
     overlays =

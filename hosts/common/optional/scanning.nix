@@ -6,7 +6,9 @@
   hardware.sane = {
     enable = true;
     extraBackends = [
-      pkgs.samsung-unified-linux-driver
+      # Not samsung-unified-linux-driver: it ships only CUPS printer files and no
+      # SANE backend, so it never added scanning, and since 27.05 the SANE module
+      # rejects any extraBackends entry without `passthru.saneBackendNames`.
       pkgs.hplipWithPlugin # HP scanners/printers (OfficeJet, etc.)
       pkgs.sane-airscan # Network/wireless scanner support (AirScan/eSCL)
     ];
@@ -18,8 +20,10 @@
   environment.systemPackages = lib.attrValues {
     inherit (pkgs)
       simple-scan # GUI scanning application (like Windows Scan)
-      sane-frontends # Command-line scanning tools
       ;
+    # The command-line `scanimage` comes from sane-backends, which hardware.sane
+    # already installs. sane-frontends (the old xscanimage GUI) was dropped: it is
+    # built on GTK2, which nixos-unstable now marks broken.
   };
 
   # If your scanner is networked, you might need to open a port

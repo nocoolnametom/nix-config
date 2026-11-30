@@ -3,7 +3,7 @@
   programs.gnupg.agent = {
     enable = true;
     enableSSHSupport = true;
-    pinentryPackage = lib.mkForce pkgs.pinentry-gtk2;
+    pinentryPackage = lib.mkForce pkgs.pinentry-qt;
   };
 
   # Set GPG_TTY for proper terminal interaction

@@ -1,5 +1,6 @@
 {
   inputs,
+  hostBase,
   config,
   configVars,
   lib,
@@ -12,8 +13,12 @@
 
   nix = {
     # This will add each flake input as a registry
-    # To make nix3 commands consistent with your flake
-    registry = lib.mkForce (lib.mapAttrs (_: value: { flake = value; }) inputs);
+    # To make nix3 commands consistent with your flake.
+    # `nixpkgs` is pointed at this host's own base (see hostBase in flake.nix), so on
+    # an unstable host `nix shell nixpkgs#foo` and `<nixpkgs>` give unstable packages.
+    registry = lib.mkForce (
+      lib.mapAttrs (_: value: { flake = value; }) (inputs // { nixpkgs = hostBase.nixpkgs; })
+    );
 
     # This will add your inputs to the system's legacy channels
     # Making legacy nix commands consistent as well, awesome!

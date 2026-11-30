@@ -91,9 +91,13 @@ in
       # integrations. Pin these two inputs to plain nixpkgs (pre-jovian, pre-overlay)
       # so bottles-unwrapped's derivation hash matches cache.nixos.org's build.
       # On non-jovian machines this is a no-op (same drv hash as prev.*).
+      # "Plain nixpkgs" is re-imported from `prev.path` (the source of the nixpkgs
+      # this pkgs set was built from) rather than `inputs.nixpkgs`: hosts are on
+      # different bases (see hostBases in flake.nix), and jovian hosts are on
+      # unstable, so `inputs.nixpkgs` (the stable base) would be the wrong release.
       bottles-unwrapped =
         let
-          upstream = inputs.nixpkgs.legacyPackages.${final.stdenv.hostPlatform.system};
+          upstream = import prev.path { system = final.stdenv.hostPlatform.system; };
         in
         prev.bottles-unwrapped.override {
           inherit (upstream) gamescope mangohud;

@@ -7,8 +7,8 @@
 #    - Core (web UI + API) and MongoDB: arion containers. nixpkgs has no Core
 #      module and its komodo package ships the core binary without the web
 #      frontend; nor is there a MongoDB server module.
-#    - Periphery: the shared ../komodo-periphery.nix (native, from
-#      nixpkgs-unstable), which other hosts import to appear in Komodo too.
+#    - Periphery: the shared ../komodo-periphery.nix (native nixpkgs
+#      module), which other hosts import to appear in Komodo too.
 #  In v2 Periphery connects out to Core and the two authenticate with key
 #  pairs each generates on first start in <stateDir>/keys; there is no passkey.
 #

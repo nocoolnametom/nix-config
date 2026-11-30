@@ -1,5 +1,5 @@
 {
-  inputs,
+  hostBase,
   pkgs,
   lib,
   ...
@@ -35,10 +35,10 @@
 
   # I tend to use dark themes on Linux machines
   stylix.polarity = lib.mkDefault "dark";
-  stylix.base16Scheme = lib.mkDefault "${inputs.stylix.inputs.tinted-schemes}/base16/catppuccin-mocha.yaml";
+  stylix.base16Scheme = lib.mkDefault "${hostBase.stylix.inputs.tinted-schemes}/base16/catppuccin-mocha.yaml";
 })
 // (lib.mkIf pkgs.stdenv.isDarwin {
   # I tend to use light themes on Darwin machines
   stylix.polarity = lib.mkDefault "light";
-  stylix.base16Scheme = lib.mkDefault "${inputs.stylix.inputs.tinted-schemes}/base16/catppuccin-latte.yaml";
+  stylix.base16Scheme = lib.mkDefault "${hostBase.stylix.inputs.tinted-schemes}/base16/catppuccin-latte.yaml";
 })

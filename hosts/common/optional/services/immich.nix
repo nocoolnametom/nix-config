@@ -1,22 +1,16 @@
 {
   config,
-  inputs,
   lib,
-  pkgs,
   configVars,
   ...
 }:
 {
-  # Package AND module come from nixos-unstable. nixos-26.05 is stuck on
-  # immich 2.7.5, marked insecure (CVE-2026-59258, CVE-2026-82272) and no
-  # longer updated; unstable carries the 3.x series. The 26.05 module was
-  # written against 2.x, so it is swapped out rather than fed a 3.x package.
-  # Drop both overrides once the stable branch ships 3.x.
-  disabledModules = [ "services/web-apps/immich.nix" ];
-  imports = [ "${inputs.nixpkgs-unstable}/nixos/modules/services/web-apps/immich.nix" ];
-
+  # Module and package come from the host's own nixpkgs. Up to 26.05 both were
+  # pulled from nixos-unstable (26.05 was stuck on the insecure 2.x series);
+  # 26.11 ships the 3.x series, so that override is gone. Immich's database
+  # migrates forward, so never point this at an OLDER immich than the host
+  # has already run (see modules/nixos/nixpkgs-downgrade-guard.nix).
   services.immich.enable = lib.mkDefault true;
-  services.immich.package = lib.mkDefault pkgs.unstable.immich;
   services.immich.openFirewall = lib.mkDefault true;
   services.immich.host = lib.mkDefault "0.0.0.0";
   services.immich.port = configVars.networking.ports.tcp.immich;

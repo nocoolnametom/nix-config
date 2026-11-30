@@ -191,7 +191,6 @@ in
 
   boot.tmp.cleanOnBoot = true;
   boot.tmp.useTmpfs = true;
-  boot.initrd.systemd.enable = true;
 
   environment.systemPackages = with pkgs; [
     fuse

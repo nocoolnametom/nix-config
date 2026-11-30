@@ -32,10 +32,10 @@ in
   config = {
     services.xserver.enable = lib.mkDefault false;
 
-    services.journald.extraConfig = lib.mkDefault ''
-      SystemMaxUse=500M
-      RuntimeMaxUse=500M
-    '';
+    services.journald.settings.Journal = {
+      SystemMaxUse = lib.mkDefault "500M";
+      RuntimeMaxUse = lib.mkDefault "500M";
+    };
 
     services.chrony.enable = lib.mkDefault true;
     services.chrony.enableNTS = lib.mkDefault true;

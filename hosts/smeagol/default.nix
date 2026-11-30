@@ -92,10 +92,10 @@ in
   ];
 
   # Limit systemd journal size to prevent disk space issues
-  services.journald.extraConfig = ''
-    SystemMaxUse=500M
-    SystemMaxFileSize=50M
-  '';
+  services.journald.settings.Journal = {
+    SystemMaxUse = "500M";
+    SystemMaxFileSize = "50M";
+  };
 
   # NzbGet Server - Current module is very bert-centric
   services.nzbget.enable = true;

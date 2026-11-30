@@ -13,7 +13,7 @@
   ];
 
   # Headless: gpg-agent handles GPG only; standard ssh-agent handles SSH.
-  # pinentry-gtk2 requires a display, which durin doesn't have.
+  # pinentry-qt requires a display, which durin doesn't have.
   services.gpg-agent.enableSshSupport = false;
 
   programs.git.settings.user.email = configVars.gitHubEmail;

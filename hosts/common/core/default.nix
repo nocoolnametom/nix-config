@@ -4,6 +4,7 @@
   config,
   inputs,
   outputs,
+  hostBase,
   configLib,
   configVars,
   ...
@@ -14,12 +15,13 @@
     # Load all sibling .nix files from hosts/common/core
     (configLib.scanPaths ./.)
     ++ [
-      # Ensure we've loaded the Home Manager module
-      inputs.home-manager.nixosModules.home-manager
+      # Ensure we've loaded the Home Manager module. Taken from hostBase (not
+      # inputs) so its release matches this host's nixpkgs; see flake.nix.
+      hostBase.home-manager.nixosModules.home-manager
 
       # Load the stylix module - To use import the
       # common/optional/stylix.nix in your hosts file.
-      inputs.stylix.nixosModules.stylix
+      hostBase.stylix.nixosModules.stylix
     ]
     ++
       # Custom nixosModules as defined in the root flake
@@ -72,11 +74,11 @@
 
   # Ensure HM has access to all outputs of the root flake (like configVars)
   home-manager.extraSpecialArgs = {
-    inherit inputs outputs;
+    inherit inputs outputs hostBase;
   };
 
   # Automatically import stylix home-manager module for all users
-  home-manager.sharedModules = [ inputs.stylix.homeModules.stylix ];
+  home-manager.sharedModules = [ hostBase.stylix.homeModules.stylix ];
 
   # If impermanence is enabled, force clobber conflicting files (safe since non-persisted files are wiped on boot)
   # Otherwise, use normal backup behavior
