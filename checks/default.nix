@@ -110,8 +110,12 @@ in
         enable = true;
         name = "destroyed-symlinks";
         description = "detects symlinks which are changed to regular files with a content of a path which that symlink was pointing to.";
-        package = inputs.pre-commit-hooks.checks.${system}.pre-commit-hooks;
-        entry = "${inputs.pre-commit-hooks.checks.${system}.pre-commit-hooks}/bin/destroyed-symlinks";
+        # Use `packages`, not `checks`: git-hooks.nix builds `checks` by filtering every
+        # bundled tool with a warning on failure, so touching it prints
+        # "Skipping phpstan/purs-tidy because it failed to evaluate" on each eval.
+        # `packages` uses the same filter silently and yields the identical derivation.
+        package = inputs.pre-commit-hooks.packages.${system}.pre-commit-hooks;
+        entry = "${inputs.pre-commit-hooks.packages.${system}.pre-commit-hooks}/bin/destroyed-symlinks";
         types = [ "symlink" ];
       };
 
