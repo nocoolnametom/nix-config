@@ -149,6 +149,15 @@ in
       homeMode = "700";
       packages = cfg.packages;
       openssh.authorizedKeys.keys = map (key: "${keyOptions} ${key}") cfg.dispatcherKeys;
+      # The worker only takes SSH sessions and runs no user services, so it has
+      # no use for a user manager that outlives them. Declared because barliman
+      # picked up an imperative `enable-linger` (2026-11-27): when the OOM killer
+      # took out user@<uid>.service, lingering kept /run/user/<uid> and its dead
+      # D-Bus socket around, and every `nixos-rebuild switch` after that failed
+      # (exit 4) reloading this user's units. `false` makes activation run
+      # `loginctl disable-linger`, so logind stops and cleans up the manager
+      # once the last session ends.
+      linger = false;
     };
 
     # openssh.nix sets AllowGroups with lib.mkDefault [ "wheel" ]. A plain

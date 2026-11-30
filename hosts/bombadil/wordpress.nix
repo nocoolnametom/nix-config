@@ -26,9 +26,10 @@ in
     globalRedirect = inputs.nix-secrets.networking.blog.friends.domain;
   };
   services.phpfpm.pools."wordpress-${inputs.nix-secrets.networking.blog.friends.domain}".phpOptions =
-    ''
-      extension=${pkgs.phpExtensions.imagick}/lib/php/extensions/imagick.so
-    '';
+    {
+      # Attribute-set form; the plain-string form is deprecated in nixpkgs.
+      extension = "${pkgs.phpExtensions.imagick}/lib/php/extensions/imagick.so";
+    };
   services.mysqlBackup = {
     enable = true;
     databases = [

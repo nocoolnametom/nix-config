@@ -30,7 +30,7 @@
     rocm-smi
     rpp
     pkgs.libdrm
-    pkgs.nvtopPackages.amd
+    # nvtop comes from hosts/common/optional/nvtop.nix (amdgpu is detected).
   ];
   environment.variables.ROCM_PATH = "${pkgs.rocmPackages.clr}";
 

@@ -9,7 +9,8 @@
   services.avahi.enable = true;
   services.avahi.nssmdns4 = true;
   services.avahi.nssmdns6 = true;
-  services.avahi.publish.enable = true;
+  # Replaces the obsolete `services.avahi.publish.enable = true`.
+  services.avahi.settings.publish.disable-publishing = false;
   services.avahi.settings.publish.publish-addresses = true;
   services.avahi.settings.publish.publish-workstation = true;
   services.avahi.openFirewall = true; # for a WiFi printer

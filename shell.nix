@@ -68,6 +68,11 @@ let
         exit 2
       fi
 
+      # Lines nix prints that are not about the configuration: unknown nix.conf
+      # settings, and contention between the parallel evals below (shared flake
+      # fetch lock and eval-cache SQLite database).
+      noise='^warning: unknown setting|^waiting for another Nix process to finish|^error \(ignored\): SQLite database .* is busy'
+
       tmp=$(mktemp -d)
       trap 'rm -rf "$tmp"' EXIT INT TERM
 
@@ -81,19 +86,19 @@ let
           attr="''${ATTRS[i]}"
           safe="''${label//\//_}"
           start=$(date +%s)
-          if out=$(nix eval "$attr" --apply 'drv: drv.drvPath' 2>&1); then
+          # stdout (the drvPath) is discarded; stderr holds warnings or the error.
+          if nix eval "$attr" --apply 'drv: drv.drvPath' >/dev/null 2>"$tmp/$safe.stderr"; then
             end=$(date +%s)
             printf '  %-4s  %-30s  (%ds)\n' OK "$label" "$((end-start))"
             printf 'PASS\t%s\n' "$label" >> "$tmp/summary"
-            # A passing eval can still emit `evaluation warning:` lines (e.g.
-            # renamed options); keep them so they're reported, not discarded.
-            printf '%s\n' "$out" | grep -E '^(evaluation )?warning:' \
-              | grep -v '^warning: unknown setting' > "$tmp/$safe.warn" || true
+            # A passing eval can still print warnings (e.g. renamed options),
+            # some spanning several lines; keep all of stderr so they're reported.
+            grep -vE "$noise" "$tmp/$safe.stderr" > "$tmp/$safe.warn" || true
           else
             end=$(date +%s)
             printf '  %-4s  %-30s  (%ds)\n' FAIL "$label" "$((end-start))"
             printf 'FAIL\t%s\n' "$label" >> "$tmp/summary"
-            printf '%s\n' "$out" | grep -v '^warning: unknown setting' > "$tmp/$safe.err" || true
+            grep -vE "$noise" "$tmp/$safe.stderr" > "$tmp/$safe.err" || true
           fi
         ) &
       done
@@ -110,12 +115,12 @@ let
 
       printf '\n==> Done in %ds: %s passed, %s failed\n' "$total" "$passed" "$failed"
 
-      # Warnings don't fail the run, but print them per machine (sorted, de-duped).
+      # Warnings don't fail the run, but print them per machine.
       for warn_file in "$tmp"/*.warn; do
         [ -s "$warn_file" ] || continue
         warn_label=$(basename "$warn_file" .warn)
         printf '\n---- warnings: %s ----\n' "''${warn_label/_//}"
-        sort -u "$warn_file"
+        cat "$warn_file"
       done
 
       if [ "$failed" -gt 0 ]; then

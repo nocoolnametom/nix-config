@@ -29,7 +29,10 @@
     # master is the version that matches nixos-26.11 for now.
     home-manager.url = "github:nix-community/home-manager";
     home-manager.inputs.nixpkgs.follows = "nixpkgs";
-    # Home Manager for the unstable hosts (master always tracks nixos-unstable).
+    # Home Manager for the unstable hosts. Master normally tracks nixos-unstable, but
+    # after a NixOS branch-off it can lag: as of 2026-11-30 nixos-unstable reports
+    # 27.05 while master still reports 26.11, so the unstable hosts print HM's
+    # release-mismatch warning until master bumps. Clears on a later flake update.
     home-manager-unstable.url = "github:nix-community/home-manager";
     home-manager-unstable.inputs.nixpkgs.follows = "nixpkgs-unstable";
 
