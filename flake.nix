@@ -24,11 +24,8 @@
     hardware.url = "github:nixos/nixos-hardware";
 
     # Home Manager for the stable hosts.
-    # TODO: switch to "github:nix-community/home-manager/release-26.11" once that branch
-    # exists. As of 2026-11-30 it does not, and master still reports release 26.11, so
-    # master is the version that matches nixos-26.11 for now.
-    home-manager.url = "github:nix-community/home-manager";
-    home-manager.inputs.nixpkgs.follows = "nixpkgs";
+    home-manager.url = "github:nix-community/home-manager/release-26.11";
+    home-manager.inputs.nixpkgs.follows = "nixpkgs-stable";
     # Home Manager for the unstable hosts. Master normally tracks nixos-unstable, but
     # after a NixOS branch-off it can lag: as of 2026-11-30 nixos-unstable reports
     # 27.05 while master still reports 26.11, so the unstable hosts print HM's
@@ -36,10 +33,8 @@
     home-manager-unstable.url = "github:nix-community/home-manager";
     home-manager-unstable.inputs.nixpkgs.follows = "nixpkgs-unstable";
 
-    # TODO: switch to "github:nix-darwin/nix-darwin/nix-darwin-26.11" once that branch
-    # exists (same situation as home-manager above: master still reports 26.11).
-    nix-darwin.url = "github:nix-darwin/nix-darwin";
-    nix-darwin.inputs.nixpkgs.follows = "nixpkgs";
+    nix-darwin.url = "github:nix-darwin/nix-darwin/nix-darwin-26.11";
+    nix-darwin.inputs.nixpkgs.follows = "nixpkgs-stable";
 
     arion.url = "github:hercules-ci/arion";
     arion.inputs.nixpkgs.follows = "nixpkgs";
@@ -72,7 +67,7 @@
     # Manage KDE Settings and Plasma Desktop via Nix
     plasma-manager.url = "github:nix-community/plasma-manager";
     plasma-manager.inputs.nixpkgs.follows = "nixpkgs";
-    plasma-manager.inputs.home-manager.follows = "home-manager";
+    plasma-manager.inputs.home-manager.follows = "home-manager-unstable";
 
     # San Francisco Fonts | Apple Fonts
     apple-fonts.url = "github:Lyndeno/apple-fonts.nix";
@@ -164,6 +159,7 @@
       lanzaboote,
       hardware,
       home-manager,
+      home-manager-unstable,
       nix-darwin,
       arion,
       stylix,
