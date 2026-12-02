@@ -30,6 +30,8 @@ with lib;
     { name = "modem-dev/tap/hunk"; }
   ];
   homebrew.casks = [
+    # Immurok Authenticator
+    { name = "immurok/tap/immurok"; }
     # SLK Slack TUI
     { name = "gammons/tap/slk"; }
     # Podman should work better than docker on MacOS
