@@ -169,6 +169,7 @@ in
     common/optional/services/gpg-agent.nix
     common/optional/services/smolcoder-web.nix
     common/optional/services/syncthing.nix
+    common/optional/services/hermes-build-team.nix # Hermes Kanban lead/builder/qa profiles
 
     # Hermes Agent - must be imported after inputs are available
     inputs.hermes-agent.homeManagerModules.default

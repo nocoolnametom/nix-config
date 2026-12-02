@@ -324,6 +324,11 @@ in
   # The harness boots changed hosts as throwaway VMs to check them (PLAN.md,
   # Phase 2).
   services.agent-worker.vmTests.enable = true;
+  # Headless-Chromium checker for the Hermes build team's QA profile
+  # (home/tdoggett/common/optional/services/hermes-build-team.nix), whose
+  # shell runs as agent-worker. Added to the user's own packages so the
+  # module's default tool list is kept.
+  users.users.${config.services.agent-worker.user}.packages = [ pkgs.qa-browser ];
 
   # Bluetooth - Framework Desktop extras (base settings from bluetooth.nix)
   hardware.bluetooth.settings.General.Experimental = true;

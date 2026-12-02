@@ -24,6 +24,7 @@ rec {
   journalofdiscourses = pkgs.callPackage ./journalofdiscourses { };
   image-prompt-loop = pkgs.callPackage ./image-prompt-loop { };
   proton-wg-confgen = pkgs.callPackage ./proton-wg-confgen { };
+  qa-browser = pkgs.callPackage ./qa-browser { };
   smolcoder = pkgs.callPackage ./smolcoder { };
   slk = pkgs.callPackage ./slk { };
   slack-watch = pkgs.callPackage ./slack-watch { };

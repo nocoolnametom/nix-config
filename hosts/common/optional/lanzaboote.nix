@@ -20,7 +20,8 @@
   boot.lanzaboote.autoEnrollKeys.allowBrickingMyMachine = lib.mkDefault false;
   boot.lanzaboote.autoEnrollKeys.includeFirmwareBuiltinKeys = lib.mkDefault true;
   boot.lanzaboote.autoEnrollKeys.autoReboot = lib.mkDefault true;
-  boot.lanzaboote.measuredBoot.enable = lib.mkDefault true;
+  # Measured boot keeps causing issues on this system, so it is disabled.
+  boot.lanzaboote.measuredBoot.enable = lib.mkDefault false;
   boot.lanzaboote.measuredBoot.pcrs = lib.mkDefault [
     0
     1

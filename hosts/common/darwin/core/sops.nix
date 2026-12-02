@@ -11,7 +11,10 @@ let
   secretsFile = "${secretspath}/secrets.yaml"; # The secrets file from the nix-secrets input
 
   homeDirectory =
-    if pkgs.stdenv.hostPlatform.isLinux then "/home/${configVars.username}" else "/Users/${configVars.username}";
+    if pkgs.stdenv.hostPlatform.isLinux then
+      "/home/${configVars.username}"
+    else
+      "/Users/${configVars.username}";
 in
 {
   imports = [ inputs.sops-nix.darwinModules.sops ];

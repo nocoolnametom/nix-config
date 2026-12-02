@@ -7,7 +7,10 @@
 }:
 let
   homeDirectory =
-    if pkgs.stdenv.hostPlatform.isLinux then "/home/${configVars.username}" else "/Users/${configVars.username}";
+    if pkgs.stdenv.hostPlatform.isLinux then
+      "/home/${configVars.username}"
+    else
+      "/Users/${configVars.username}";
   yubikey-up =
     let
       yubikeyIds = lib.concatStringsSep " " (
