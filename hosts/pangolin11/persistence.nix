@@ -42,6 +42,13 @@
       # "/var/lib/cups" # Handling via NixOS options
       "/var/lib/docker"
       "/var/lib/fprint"
+      # immurok key pairing and key material (hosts/common/optional/immurok.nix)
+      {
+        directory = "/var/lib/immurok";
+        user = "immurok";
+        group = "immurok";
+        mode = "0700";
+      }
       "/var/lib/comin" # comin deployment state + repo checkout
       "/var/lib/nixos"
       "/var/lib/nixpkgs-downgrade-guard" # newest nixpkgs ever activated here

@@ -358,6 +358,12 @@
           base = hostBases.unstable;
           hostPath = ./hosts/barliman;
         };
+        # Framework Desktop (AI Max+ PRO 495, 192 GB): big-model server + Nix builder
+        # Unstable for the same reason as barliman: nix-amd-ai tracks it.
+        bill = mkNixosHost {
+          base = hostBases.unstable;
+          hostPath = ./hosts/bill;
+        };
         # KAMRUI E2 Mini PC
         durin = mkNixosHost {
           base = hostBases.stable;

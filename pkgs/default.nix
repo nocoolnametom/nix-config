@@ -20,6 +20,7 @@ rec {
   update-cbz-tags = pkgs.callPackage ./update-cbz-tags { };
   mormoncanon = pkgs.callPackage ./mormoncanon { };
   mormonquotes = pkgs.callPackage ./mormonquotes { };
+  my-immurok = pkgs.callPackage ./my-immurok { };
   n8n-oidc = pkgs.callPackage ./n8n-oidc { };
   journalofdiscourses = pkgs.callPackage ./journalofdiscourses { };
   image-prompt-loop = pkgs.callPackage ./image-prompt-loop { };

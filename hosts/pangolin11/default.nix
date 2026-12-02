@@ -51,6 +51,7 @@
     "hosts/common/optional/blinkstick.nix"
     "hosts/common/optional/luxafor-flag.nix"
     "hosts/common/optional/cross-compiling.nix"
+    "hosts/common/optional/nix-remote-builders.nix" # offload builds to bill when at home
     "hosts/common/optional/cosmic.nix"
     # "hosts/common/optional/cosmic-niri.nix"
     "hosts/common/optional/gpg-agent.nix" # GPG-Agent, works with HM module for it
@@ -66,6 +67,7 @@
     "hosts/common/optional/yubikey.nix"
     "hosts/common/optional/bluetooth.nix"
     "hosts/common/optional/foreign-binaries.nix"
+    "hosts/common/optional/immurok.nix" # immurok fingerprint key: sudo/polkit + screen unlock
     "hosts/common/optional/vr.nix"
 
     #################### Users to Create ####################

@@ -1,6 +1,7 @@
 # Remote x86_64-linux builders for cross-architecture Nix evaluation on macOS.
 #
-# Configures a three-tier graduated fallback:
+# Configures a graduated fallback:
+#   0. bill LAN     — Framework Desktop, 16 cores, speed=8 (preferred when at home)
 #   1. smeagol LAN  — powerful AMD desktop, speed=4  (preferred when at home)
 #   2. estel LAN    — weak x86_64 mini PC, speed=2   (fallback when smeagol is down)
 #   3. estel remote — same machine via bombadil proxy, speed=1  (fallback when away)
@@ -30,10 +31,14 @@
 #        sudo /usr/bin/ssh -i /etc/nix/nix-builder-key tdoggett@nix-builder-estel-ext
 #
 {
+  lib,
   configVars,
   ...
 }:
 let
+  # Optional until nix-secrets lists bill, so this module still evaluates without it
+  hasBill = configVars.networking.subnets ? bill;
+  billHost = "${configVars.networking.subnets.bill.name}.${configVars.homelabDomain}";
   smeagolHost = "${configVars.networking.subnets.smeagol.name}.${configVars.homelabDomain}";
   estelHost = "${configVars.networking.subnets.estel.name}.${configVars.homelabDomain}";
 in
@@ -52,50 +57,65 @@ in
   # read this file. Use `sudo /usr/bin/ssh` for manual testing. The nix daemon itself
   # runs via launchd with a minimal PATH pointing to /usr/bin/ssh, so it reads this fine.
   environment.etc."ssh/ssh_config.d/nix-builders.conf" = {
-    text = ''
-      # Primary LAN builder — smeagol (powerful, home network only)
-      Host nix-builder-smeagol
-        HostName ${smeagolHost}
-        User ${configVars.username}
-        IdentityFile /etc/nix/nix-builder-key
-        StrictHostKeyChecking accept-new
-        UserKnownHostsFile /var/root/.ssh/known_hosts
-        ConnectTimeout 10
+    text =
+      lib.optionalString hasBill ''
+        # Primary LAN builder — bill (Framework Desktop, home network only)
+        Host nix-builder-bill
+          HostName ${billHost}
+          User ${configVars.username}
+          IdentityFile /etc/nix/nix-builder-key
+          StrictHostKeyChecking accept-new
+          UserKnownHostsFile /var/root/.ssh/known_hosts
+          ConnectTimeout 10
+      ''
+      + ''
+        # LAN builder — smeagol (powerful, home network only)
+        Host nix-builder-smeagol
+          HostName ${smeagolHost}
+          User ${configVars.username}
+          IdentityFile /etc/nix/nix-builder-key
+          StrictHostKeyChecking accept-new
+          UserKnownHostsFile /var/root/.ssh/known_hosts
+          ConnectTimeout 10
 
-      # LAN fallback — estel direct (weaker, home network only)
-      Host nix-builder-estel
-        HostName ${estelHost}
-        User ${configVars.username}
-        IdentityFile /etc/nix/nix-builder-key
-        StrictHostKeyChecking accept-new
-        UserKnownHostsFile /var/root/.ssh/known_hosts
-        ConnectTimeout 10
+        # LAN fallback — estel direct (weaker, home network only)
+        Host nix-builder-estel
+          HostName ${estelHost}
+          User ${configVars.username}
+          IdentityFile /etc/nix/nix-builder-key
+          StrictHostKeyChecking accept-new
+          UserKnownHostsFile /var/root/.ssh/known_hosts
+          ConnectTimeout 10
 
-      # Remote fallback — estel via bombadil SSH proxy (available from anywhere)
-      Host nix-builder-estel-ext
-        HostName ${configVars.networking.subdomains.estelSshProxy}.${configVars.domain}
-        Port ${toString configVars.networking.ports.tcp.estelSshProxy}
-        User ${configVars.username}
-        IdentityFile /etc/nix/nix-builder-key
-        StrictHostKeyChecking accept-new
-        UserKnownHostsFile /var/root/.ssh/known_hosts
-        ConnectTimeout 10
-    '';
+        # Remote fallback — estel via bombadil SSH proxy (available from anywhere)
+        Host nix-builder-estel-ext
+          HostName ${configVars.networking.subdomains.estelSshProxy}.${configVars.domain}
+          Port ${toString configVars.networking.ports.tcp.estelSshProxy}
+          User ${configVars.username}
+          IdentityFile /etc/nix/nix-builder-key
+          StrictHostKeyChecking accept-new
+          UserKnownHostsFile /var/root/.ssh/known_hosts
+          ConnectTimeout 10
+      '';
   };
 
   # Builder list — nix prefers highest (speed-factor × free-slots):
-  #   at home:     smeagol (4×8=32) > estel-lan (2×4=8) > estel-ext (1×4=4)
+  #   at home:     bill (8×16=128) > smeagol (4×8=32) > estel-lan (2×4=8) > estel-ext (1×4=4)
   #   away:        estel-ext (1×4=4) only (smeagol and estel-lan time out)
   # Advertise both x86_64-linux and i686-linux. x86_64 machines run i686 natively
   # via multilib, so no extra config on the builder side — but nix won't dispatch
   # i686-linux derivations here unless we list the system explicitly. Needed for
   # 32-bit Steam / gamescope on barliman.
   environment.etc."nix/machines" = {
-    text = ''
-      ssh-ng://nix-builder-smeagol    x86_64-linux,i686-linux /etc/nix/nix-builder-key 8 4 benchmark,big-parallel,kvm,nixos-test
-      ssh-ng://nix-builder-estel      x86_64-linux,i686-linux /etc/nix/nix-builder-key 4 2 benchmark,big-parallel,kvm,nixos-test
-      ssh-ng://nix-builder-estel-ext  x86_64-linux,i686-linux /etc/nix/nix-builder-key 4 1 benchmark,big-parallel,kvm,nixos-test
-    '';
+    text =
+      lib.optionalString hasBill ''
+        ssh-ng://nix-builder-bill       x86_64-linux,i686-linux /etc/nix/nix-builder-key 16 8 benchmark,big-parallel,kvm,nixos-test
+      ''
+      + ''
+        ssh-ng://nix-builder-smeagol    x86_64-linux,i686-linux /etc/nix/nix-builder-key 8 4 benchmark,big-parallel,kvm,nixos-test
+        ssh-ng://nix-builder-estel      x86_64-linux,i686-linux /etc/nix/nix-builder-key 4 2 benchmark,big-parallel,kvm,nixos-test
+        ssh-ng://nix-builder-estel-ext  x86_64-linux,i686-linux /etc/nix/nix-builder-key 4 1 benchmark,big-parallel,kvm,nixos-test
+      '';
   };
 
   # Tell nix to use the machines file and allow builders to fetch from substituters.

@@ -14,67 +14,6 @@
   configVars,
   ...
 }:
-let
-  # Lemonade and the auxiliary HF downloader share this cache root. Keep this
-  # aligned with the cacheDir passed to the Lemonade service below.
-  lemonadeCacheDir = "/var/lib/ai-models/lemonade";
-  lemonadeHfCacheDir = "${lemonadeCacheDir}/hf/hub";
-  machineLemonadeCatalogs = pkgs.my-sd-models.machineLemonadeModels or { };
-  machineLemonadeCatalog = lib.attrByPath [ config.networking.hostName ] [ ] machineLemonadeCatalogs;
-  machineLemonadeModels =
-    if builtins.isAttrs machineLemonadeCatalog then
-      machineLemonadeCatalog.models or [ ]
-    else if builtins.isList machineLemonadeCatalog then
-      machineLemonadeCatalog
-    else
-      [ ];
-  # Models not in Lemonade's built-in registry, registered by Hugging Face
-  # checkpoint (lemond exposes them as user.<name>).
-  machineLemonadeCustomModels =
-    if builtins.isAttrs machineLemonadeCatalog then machineLemonadeCatalog.customModels or { } else { };
-  # These downloads are separate from Lemonade's model IDs: they are pinned
-  # snapshots consumed directly by services such as Strata.
-  machineLemonadeSnapshots =
-    if builtins.isAttrs machineLemonadeCatalog then machineLemonadeCatalog.snapshots or [ ] else [ ];
-
-  # Inkling-2-Mini snapshots deferred until nixpkgs catches up
-  # TODO: Re-enable once nixpkgs llama.cpp >= b12600 and strata >= 0.2.20
-  # inklingSnapshots = [ ... ];
-  # allMachineLemonadeSnapshots = machineLemonadeSnapshots ++ inklingSnapshots;
-
-  huggingfaceHub = pkgs.python3Packages."huggingface-hub";
-  snapshotDownloadCommand =
-    snapshot:
-    let
-      # Older locked my-sd-models revisions predate these transfer fields.
-      # Until that input is updated, retain hf's defaults for those records.
-      transport = snapshot.transport or "xet";
-      maxWorkers = snapshot.maxWorkers or 8;
-      # Hugging Face Hub uses Xet automatically when hf-xet is installed.
-      # For snapshots marked `http`, disable that backend for this CLI process.
-      transportEnvironment = lib.optionalString (transport == "http") "HF_HUB_DISABLE_XET=1 ";
-    in
-    "${transportEnvironment}hf download ${
-      lib.escapeShellArgs (
-        [
-          snapshot.repo
-          "--revision"
-          snapshot.revision
-          "--cache-dir"
-          lemonadeHfCacheDir
-          "--max-workers"
-          (toString maxWorkers)
-        ]
-        ++ lib.concatMap (pattern: [
-          "--include"
-          pattern
-        ]) snapshot.include
-      )
-    }";
-  snapshotDownloadCommands =
-    lib.concatMapStringsSep "\n" snapshotDownloadCommand
-      machineLemonadeSnapshots;
-in
 {
   imports = [
     ######################## Every Host Needs This ############################
@@ -101,6 +40,7 @@ in
     "hosts/common/optional/services/agent-worker.nix" # Low-privilege user for the coding agent's shell (PLAN.md)
     "hosts/common/optional/services/comin.nix" # follows this repo's main branch from GitHub and switches to it
     "hosts/common/optional/services/openssh.nix"
+    "hosts/common/optional/services/lemonade.nix" # Lemonade wiring: catalog, keys, snapshots
     "hosts/common/optional/services/open-webui.nix"
     "hosts/common/optional/services/obscura-web-loader.nix"
     "hosts/common/optional/services/podman.nix"
@@ -110,6 +50,7 @@ in
     "hosts/common/optional/amd-unified-memory.nix" # GPU memory limit (option set below)
     "hosts/common/optional/amdgpu_top.nix"
     "hosts/common/optional/cross-compiling.nix"
+    "hosts/common/optional/nix-remote-builders.nix" # offload builds to bill
     "hosts/common/optional/nvtop.nix"
     "hosts/common/optional/bluetooth.nix"
     "hosts/common/optional/foreign-binaries.nix"
@@ -134,9 +75,6 @@ in
   # Send alerts on systemd service failures
   services.systemd-failure-alert.additional-services = [
     "open-webui"
-    "lemond"
-    "lemonade-extra-snapshots"
-    "strata-prepare"
   ];
 
   # Using Rocm instead of Cuda since AMD APU/GPU
@@ -155,12 +93,6 @@ in
 
   # Open-WebUI is a web-frontend for chatting with Lemonade.
   services.open-webui.package = pkgs.open-webui;
-  # Keep all local AI payloads under one root; Lemonade keeps its own tree below it.
-  systemd.tmpfiles.rules = [
-    "d '/var/lib/ai-models' 0755 root root - -"
-    "d '/var/lib/ai-models/lemonade' 0777 root root - -"
-  ];
-
   # Let the iGPU borrow most of system RAM. ONLY enable this together with
   # setting the BIOS iGPU memory (UMA frame buffer) to its minimum - see
   # hosts/common/optional/amd-unified-memory.nix for the reasoning.
@@ -187,119 +119,15 @@ in
     # 128K context, /var/lib/strata pack+mtp paths) are fine for this box.
     strata.enable = true;
 
+    # Shared Lemonade wiring (LAN listener, catalog, keys) comes from
+    # hosts/common/optional/services/lemonade.nix.
     lemonade = {
-      user = configVars.username;
-      autoStart = true;
-      # Listen on LAN interfaces; firewall rules below keep it private.
-      host = "0.0.0.0";
-      # Keep Lemonade under the shared model root, with its own runtime metadata
-      # and index tree.
-      cacheDir = lemonadeCacheDir;
-      # No Tauri desktop app: barliman is headless; avoids the Rust+npm build.
-      desktopApp.enable = false;
       settings = {
         max_loaded_models = 3;
         auto_evict = true;
         auto_evict_threshold_pct = 0.90; # start evicting at 90% VRAM pressure
       };
-      # Machine-specific model list is tracked in my-sd-models. Older
-      # my-sd-models revisions don't have the Lemonade registry yet, so fall back
-      # to an empty list rather than crashing the host evaluation.
-      models = machineLemonadeModels;
-      customModels = machineLemonadeCustomModels;
-      pruneUnlistedModels = false;
-      # Required for browser UI/API access from other machines.
-      allowedOrigins = [
-        "http://${configVars.networking.subnets.barliman.ip}:${toString configVars.networking.ports.tcp.lemonade}"
-        "http://${configVars.networking.subnets.barliman.name}.${configVars.homeLanDomain}:${toString configVars.networking.ports.tcp.lemonade}"
-      ];
     };
-  };
-
-  # Lemonade API key. lemond reads LEMONADE_API_KEY and, once set, requires a
-  # matching `Authorization: Bearer <key>` header on every /api/, /v1/, /v0/,
-  # /mcp and /metrics route (lemonade request_middleware.cpp); an empty key
-  # leaves them open. Clients that reach barliman's endpoint across the LAN
-  # must send it; local clients can keep using a placeholder key until they are
-  # updated to send the real one.
-  #
-  # The value reaches lemond through a rendered sops env file rather than the
-  # unit's Environment= block: sops-nix substitutes config.sops.placeholder only
-  # inside sops.templates, and systemd reads the file as root before dropping to
-  # the tdoggett user, so the default 0400 root-owned file is still readable.
-  sops.secrets."homelab/lemonade/api-key" = { };
-  sops.secrets."homelab/lemonade/admin-key" = { };
-  # lemond reads LEMONADE_ADMIN_API_KEY (not LEMONADE_ADMIN_KEY); the wrong name
-  # is silently ignored and /internal/* then accepts the regular key.
-  sops.templates."lemonade.env" = {
-    content = ''
-      LEMONADE_API_KEY=${config.sops.placeholder."homelab/lemonade/api-key"}
-      LEMONADE_ADMIN_API_KEY=${config.sops.placeholder."homelab/lemonade/admin-key"}
-    '';
-    # The env file is read at process start, so rotating either key must restart lemond.
-    restartUnits = [ "lemond.service" ];
-  };
-  systemd.services.lemond.serviceConfig.EnvironmentFile = config.sops.templates."lemonade.env".path;
-
-  # The model reconciler uses the Lemonade CLI, which reads its API key from the
-  # environment. Give it only the regular key needed for /api/v1 requests.
-  sops.templates."lemonade-model-sync.env".content = ''
-    LEMONADE_API_KEY=${config.sops.placeholder."homelab/lemonade/api-key"}
-  '';
-  sops.templates."lemonade-model-sync.env".restartUnits = [ "lemond-models.service" ];
-  systemd.services.lemond-models.serviceConfig.EnvironmentFile =
-    config.sops.templates."lemonade-model-sync.env".path;
-
-  # Lemonade cannot pull every backend's weights by its catalog model ID. Fetch
-  # the pinned snapshots declared in machineLemonadeModels/<host>.nix directly
-  # into the same HF cache used by Lemonade. Add future direct-download models
-  # to that `snapshots` list; keep their repo, revision, and include patterns in
-  # sync with the service that consumes their files. If a source is gated, add
-  # its token through SOPS here rather than putting credentials in the catalog.
-  systemd.services.lemonade-extra-snapshots = lib.mkIf (machineLemonadeSnapshots != [ ]) {
-    description = "Download pinned Hugging Face snapshots required by host services";
-    wants = [ "network-online.target" ];
-    after = [ "network-online.target" ];
-    path = [ huggingfaceHub ];
-    environment = {
-      # Bound individual Hub HTTP/metadata requests; the outer systemd timeout
-      # below also covers a stalled transfer implementation.
-      HF_HUB_DOWNLOAD_TIMEOUT = "300";
-      HF_HUB_ETAG_TIMEOUT = "60";
-      HF_HUB_DISABLE_UPDATE_CHECK = "1";
-    };
-    unitConfig = {
-      # A successful retry should also re-run Strata prep if its first attempt
-      # failed because a previous download was incomplete.
-      OnSuccess = [ "strata-prepare.service" ];
-      StartLimitIntervalSec = "1d";
-      StartLimitBurst = 3;
-    };
-    serviceConfig = {
-      Type = "oneshot";
-      User = configVars.username;
-      # Large model snapshots can take hours, but must not wait forever. Failed
-      # attempts resume from Hugging Face's .incomplete cache files.
-      TimeoutStartSec = "4h";
-      # Stay "active" after a successful run. strata-prepare Requires this unit,
-      # and without this a finished oneshot is re-run every time strata-prepare
-      # pulls it in (OnSuccess above), until StartLimitBurst is hit.
-      RemainAfterExit = true;
-      Restart = "on-failure";
-      RestartSec = "5min";
-    };
-    script = ''
-      set -euo pipefail
-      ${snapshotDownloadCommands}
-    '';
-  };
-
-  # Require the snapshot fetch to finish before strata-prepare checks its model
-  # path and builds the pack/MTP runtime. A failed download should fail Strata
-  # preparation visibly instead of racing it or silently using another revision.
-  systemd.services.strata-prepare = lib.mkIf (machineLemonadeSnapshots != [ ]) {
-    requires = [ "lemonade-extra-snapshots.service" ];
-    after = [ "lemonade-extra-snapshots.service" ];
   };
 
   # The Hermes worker's model is machinePrimaryLLMs.barliman.worker (Qwen3.6
@@ -359,7 +187,6 @@ in
     firewall.allowedTCPPorts = [
       configVars.networking.ports.tcp.hermes
       configVars.networking.ports.tcp.hermeswebui
-      configVars.networking.ports.tcp.lemonade
     ];
   };
 

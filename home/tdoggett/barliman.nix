@@ -37,6 +37,19 @@ let
 
   hermesHome = config.services.hermes-agent.hermesHome;
 
+  # bill: the big-model server next door (hosts/bill). Only wired once
+  # nix-secrets has its address and my-sd-models has its role list.
+  billPrimaryLLMs =
+    if configVars.networking.subnets ? bill then
+      pkgs.my-sd-models.machinePrimaryLLMs.bill or null
+    else
+      null;
+  billProviders = lib.optionalAttrs (billPrimaryLLMs != null) {
+    bill-lemonade = "http://${configVars.networking.subnets.bill.ip}:${toString configVars.networking.ports.tcp.lemonade}/api/v1";
+  };
+  # Window bill serves its planning model with (hosts/bill/default.nix, recipeOptions)
+  billContextLength = 131072;
+
   # Hermes's config.yaml has two layers:
   #
   #  * services.hermes-agent.settings (below) is re-applied on every switch.
@@ -175,6 +188,18 @@ in
     inputs.hermes-agent.homeManagerModules.default
   ];
 
+  # The build team's lead and QA think on bill's large model; builders stay on
+  # barliman's planning model, so parallel builder cards don't queue behind
+  # one server.
+  services.hermes-build-team = lib.mkIf (billPrimaryLLMs != null) {
+    extraProviders = billProviders;
+    roleModels = lib.genAttrs [ "lead" "qa" ] (_: {
+      provider = "bill-lemonade";
+      model = billPrimaryLLMs.planning;
+      contextLength = billContextLength;
+    });
+  };
+
   programs.hermes = {
     enable = true;
     profiles.default.plugins.enabled = [
@@ -286,7 +311,12 @@ in
         api = lemonadeUrl;
         key_env = "LEMONADE_API_KEY";
       };
-    };
+    }
+    # bill's models in the dashboard's picker (same API key as every Lemonade host)
+    // lib.mapAttrs (_: api: {
+      inherit api;
+      key_env = "LEMONADE_API_KEY";
+    }) billProviders;
 
     # model.provider and model.default are only defaults (see hermesDefaultConfig),
     # so the dashboard's model picker sticks.

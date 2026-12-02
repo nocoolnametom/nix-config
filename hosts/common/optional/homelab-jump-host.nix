@@ -37,6 +37,7 @@ in
       type = lib.types.listOf lib.types.str;
       default = [
         "barliman"
+        "bill"
         "durin"
         "feanor"
         "smeagol"

@@ -57,16 +57,20 @@ let
   # switch, like the worker profile in barliman.nix.
   profileConfig =
     name:
+    let
+      role = cfg.roleModels.${name} or { };
+    in
     yaml.generate "hermes-${name}-config.yaml" (
       {
-        providers.lemonade-local = {
-          api = cfg.providerUrl;
+        # Every Lemonade host shares one API key, so one key_env serves them all.
+        providers = lib.mapAttrs (_: api: {
+          inherit api;
           key_env = "LEMONADE_API_KEY";
-        };
+        }) ({ lemonade-local = cfg.providerUrl; } // cfg.extraProviders);
         model = {
-          provider = "lemonade-local";
-          default = cfg.model;
-          context_length = cfg.contextLength;
+          provider = role.provider or "lemonade-local";
+          default = role.model or cfg.model;
+          context_length = role.contextLength or cfg.contextLength;
         };
         terminal = {
           backend = "ssh";
@@ -313,6 +317,47 @@ in
           or (throw "hermes-build-team.nix: no 'planning' model in my-sd-models' machinePrimaryLLMs for ${osConfig.networking.hostName}; set services.hermes-build-team.model");
       defaultText = lib.literalExpression "machinePrimaryLLMs.<host>.planning";
       description = "Model every role runs on, as the provider names it.";
+    };
+    extraProviders = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      example = {
+        bill-lemonade = "http://<bill>:<lemonade port>/api/v1";
+      };
+      description = ''
+        More OpenAI-compatible endpoints (name -> base URL) that every profile
+        can reach, besides lemonade-local. They use the same LEMONADE_API_KEY.
+      '';
+    };
+    roleModels = lib.mkOption {
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options = {
+            provider = lib.mkOption {
+              type = lib.types.str;
+              description = "Provider name: lemonade-local or one of extraProviders.";
+            };
+            model = lib.mkOption {
+              type = lib.types.str;
+              description = "Model the role runs on, as that provider names it.";
+            };
+            contextLength = lib.mkOption {
+              type = lib.types.ints.positive;
+              default = cfg.contextLength;
+              defaultText = lib.literalExpression "services.hermes-build-team.contextLength";
+              description = "Context window that provider gives the model.";
+            };
+          };
+        }
+      );
+      default = { };
+      example = lib.literalExpression ''
+        { lead = { provider = "bill-lemonade"; model = "Qwen3.5-122B-A10B-MTP-GGUF"; }; }
+      '';
+      description = ''
+        Per-role model overrides (keys: lead, builder, qa). Roles not listed
+        run `model` on lemonade-local.
+      '';
     };
     visionModel = lib.mkOption {
       type = lib.types.nullOr lib.types.str;

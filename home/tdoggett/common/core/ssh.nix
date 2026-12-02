@@ -134,6 +134,15 @@ in
         Port = configVars.networking.ports.tcp.localSsh;
         IdentityFile = identityFilePaths;
       };
+    }
+    # Present once nix-secrets lists bill
+    // lib.optionalAttrs (configVars.networking.subnets ? bill) {
+      "bill" = {
+        header = "Host ${configVars.networking.subnets.bill.name} ${configVars.networking.subnets.bill.name}.${configVars.homeDomain}";
+        HostName = configVars.networking.subnets.bill.ip;
+        Port = configVars.networking.ports.tcp.localSsh;
+        IdentityFile = identityFilePaths;
+      };
     };
 
   };
