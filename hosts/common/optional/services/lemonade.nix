@@ -9,7 +9,7 @@
 #
 #   * the model list: my-sd-models' machineLemonadeModels/<hostname>.nix
 #     (`models`, `customModels`, and `snapshots` for direct Hugging Face
-#     downloads consumed outside Lemonade, e.g. by Strata)
+#     downloads consumed outside Lemonade, e.g. by Strata or as LoRA adapters)
 #   * Lemonade listening on the LAN, with its model tree under
 #     /var/lib/ai-models/lemonade, and the browser origins for this host
 #   * the API keys from sops (homelab/lemonade/{api-key,admin-key}), shared by
@@ -38,8 +38,19 @@ let
     else
       [ ];
   # Models not in Lemonade's built-in registry, registered by Hugging Face
-  # checkpoint (lemond exposes them as user.<name>).
-  customModels = if builtins.isAttrs catalog then catalog.customModels or { } else { };
+  # checkpoint (lemond exposes them as user.<name>). A string in an entry's
+  # recipe_options may say `@hfHub@` for this host's Hugging Face cache, so a
+  # catalog can point llama-server at a pinned snapshot file (e.g. a LoRA
+  # adapter passed with `--lora` in llamacpp_args) without knowing the path.
+  expandHfHub =
+    v: if builtins.isString v then lib.replaceStrings [ "@hfHub@" ] [ hfCacheDir ] v else v;
+  customModels = lib.mapAttrs (
+    _: entry:
+    entry
+    // lib.optionalAttrs (entry ? recipe_options) {
+      recipe_options = lib.mapAttrs (_: expandHfHub) entry.recipe_options;
+    }
+  ) (if builtins.isAttrs catalog then catalog.customModels or { } else { });
   # Pinned snapshots consumed directly by services such as Strata, separate
   # from Lemonade's model IDs.
   snapshots = if builtins.isAttrs catalog then catalog.snapshots or [ ] else [ ];
@@ -76,6 +87,105 @@ let
 
   subnet = configVars.networking.subnets.${hostName};
   port = toString configVars.networking.ports.tcp.lemonade;
+
+  # What Nix declares, for lemonade-check to compare the live server against.
+  # Recipe options as lemond ends up with them: a customModels entry's own
+  # recipe_options, under nix-amd-ai's recipeOptions (unset typed keys pruned).
+  declaredRecipeOptions =
+    lib.recursiveUpdate
+      (lib.mapAttrs' (
+        name: entry: lib.nameValuePair "user.${name}" (entry.recipe_options or { })
+      ) customModels)
+      (
+        lib.mapAttrs (_: lib.filterAttrs (_: v: v != null)) config.hardware.amd-npu.lemonade.recipeOptions
+      );
+  # Models other Nix modules register: nix-amd-ai's Strata model.
+  moduleModels = lib.optional strataEnabled config.hardware.amd-npu.strata.modelName;
+  declared = pkgs.writeText "lemonade-declared.json" (
+    builtins.toJSON {
+      models = models ++ moduleModels;
+      customModels = builtins.attrNames customModels ++ moduleModels;
+      recipeOptions = declaredRecipeOptions;
+      snapshots = map (s: {
+        dir = "${hfCacheDir}/models--${lib.replaceStrings [ "/" ] [ "--" ] s.repo}/snapshots/${s.revision}";
+        inherit (s) repo include;
+      }) snapshots;
+    }
+  );
+
+  # Compares the running Lemonade with this host's declaration. Fails (and so
+  # alerts) only when something Nix asked for is missing; changes made in the
+  # web UI are reported, with what to put in Nix to keep them. Run by the
+  # lemonade-check unit; `journalctl -u lemonade-check` shows the last report.
+  lemonadeCheck = pkgs.writeShellApplication {
+    name = "lemonade-check";
+    runtimeInputs = [
+      pkgs.curl
+      pkgs.jq
+    ];
+    text = ''
+      declared=${declared}
+      config_dir="''${XDG_CONFIG_HOME:-$HOME/.config}/lemonade"
+      status=0
+      indent() { while IFS= read -r line; do printf '  %s\n' "$line"; done; }
+
+      # Downloaded models, from the API rather than `lemonade list`'s table
+      # (the table drops the user. prefix and runs long names into the next
+      # column). Compare without the user. prefix, which the API also drops.
+      live=$(curl -fsS --max-time 60 -H "Authorization: Bearer ''${LEMONADE_API_KEY:-}" \
+        "http://127.0.0.1:${port}/api/v1/models?show_all=true" \
+        | jq -r '.data[] | select(.downloaded) | .id | sub("^user\\."; "")' | sort -u)
+      want=$(jq -r '.models[] | sub("^user\\."; "")' "$declared" | sort -u)
+
+      missing=$(comm -23 <(echo "$want") <(echo "$live"))
+      if [ -n "$missing" ]; then
+        status=1
+        echo "MISSING: declared models not downloaded (lemond-models pulls them):"
+        indent <<<"$missing"
+      fi
+
+      while IFS=$'\t' read -r repo dir pattern; do
+        if ! compgen -G "$dir/$pattern" >/dev/null; then
+          status=1
+          echo "MISSING: snapshot $repo: $pattern (lemonade-extra-snapshots fetches it)"
+        fi
+      done < <(jq -r '.snapshots[] | . as $s | .include[] | [$s.repo, $s.dir, .] | @tsv' "$declared")
+
+      extra=$(comm -13 <(echo "$want") <(echo "$live"))
+      if [ -n "$extra" ]; then
+        echo "UI: downloaded but not in my-sd-models' machineLemonadeModels/${hostName}.nix (add to \`models\`, or delete them):"
+        indent <<<"$extra"
+      fi
+
+      if [ -f "$config_dir/user_models.json" ]; then
+        ui_models=$(jq -r --slurpfile d "$declared" \
+          'keys[] | select(. as $k | $d[0].customModels | index($k) | not)' "$config_dir/user_models.json")
+        if [ -n "$ui_models" ]; then
+          echo "UI: models registered in the web UI, not in \`customModels\` (see $config_dir/user_models.json):"
+          indent <<<"$ui_models"
+        fi
+      fi
+
+      if [ -f "$config_dir/recipe_options.json" ]; then
+        # Per model, the options whose value differs from what Nix declares.
+        drift=$(jq --slurpfile d "$declared" '
+          to_entries
+          | map(.key as $k
+                | ($d[0].recipeOptions[$k] // {}) as $nix
+                | {key: $k, value: (.value | with_entries(select(.value != $nix[.key])))})
+          | map(select(.value != {}))
+          | from_entries' "$config_dir/recipe_options.json")
+        if [ "$drift" != "{}" ]; then
+          echo "UI: recipe options set in the web UI that Nix does not declare (keep them with"
+          echo "    hardware.amd-npu.lemonade.recipeOptions, or customModels.<name>.recipe_options):"
+          indent <<<"$drift"
+        fi
+      fi
+
+      [ "$status" -eq 0 ] && echo "OK: every declared model and snapshot is present"
+      exit "$status"
+    '';
+  };
 in
 {
   # Keep all local AI payloads under one root; Lemonade keeps its own tree below it.
@@ -143,6 +253,9 @@ in
   # credentials in the catalog.
   systemd.services.lemonade-extra-snapshots = lib.mkIf (snapshots != [ ]) {
     description = "Download pinned Hugging Face snapshots required by host services";
+    # On its own, not only when strata-prepare pulls it in: LoRA adapters and
+    # other snapshots are needed on hosts without Strata too.
+    wantedBy = [ "multi-user.target" ];
     wants = [ "network-online.target" ];
     after = [ "network-online.target" ];
     path = [ pkgs.python3Packages."huggingface-hub" ];
@@ -187,8 +300,50 @@ in
     after = [ "lemonade-extra-snapshots.service" ];
   };
 
+  # Daily: fetch whatever is still missing, then report. lemond-models (from
+  # nix-amd-ai) and the snapshot unit otherwise only run at boot and switch,
+  # and lemond-models logs a failed pull without failing, so a download that
+  # broke once would stay missing until the next reboot.
+  systemd.services.lemonade-refresh = {
+    description = "Retry missing Lemonade models and snapshots, then check them";
+    after = [ "lemond.service" ];
+    requires = [ "lemond.service" ];
+    serviceConfig.Type = "oneshot";
+    script =
+      lib.optionalString (snapshots != [ ]) ''
+        # Active (RemainAfterExit) after a good run, so this is a no-op then;
+        # after a failure it gets a fresh attempt.
+        systemctl reset-failed lemonade-extra-snapshots.service || true
+        systemctl start lemonade-extra-snapshots.service || true
+      ''
+      + ''
+        systemctl start --wait lemond-models.service || true
+        systemctl start lemonade-check.service
+      '';
+  };
+  systemd.timers.lemonade-refresh = {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnCalendar = "*-*-* 04:30";
+      RandomizedDelaySec = "30min";
+      Persistent = true;
+    };
+  };
+
+  systemd.services.lemonade-check = {
+    description = "Compare Lemonade's models and settings with the Nix declaration";
+    after = [ "lemond.service" ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = configVars.username;
+      EnvironmentFile = config.sops.templates."lemonade-model-sync.env".path;
+      ExecStart = lib.getExe lemonadeCheck;
+    };
+  };
+
   services.systemd-failure-alert.additional-services = [
     "lemond"
+    "lemonade-check"
   ]
   ++ lib.optional (snapshots != [ ]) "lemonade-extra-snapshots"
   ++ lib.optional strataEnabled "strata-prepare";

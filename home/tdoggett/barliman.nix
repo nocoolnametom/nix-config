@@ -27,7 +27,7 @@ let
   lemonadeUrl = "http://127.0.0.1:${toString configVars.networking.ports.tcp.lemonade}/api/v1";
 
   # Hermes's model, taken from this machine's primaries in my-sd-models. See
-  # the note at services.hermes-agent.settings.model for why it is the
+  # the note at services.hermes-agent.settings.providers for why it is the
   # "planning" role.
   hostName = osConfig.networking.hostName;
   hostPrimaryLLMs = pkgs.my-sd-models.machinePrimaryLLMs.${hostName} or { };
@@ -49,26 +49,53 @@ let
   };
   # Window bill serves its planning model with (hosts/bill/default.nix, recipeOptions)
   billContextLength = 131072;
+  # Window the "hermes" role models are served with, on both hosts
+  # (recipe_options.ctx_size of the *-hermes entries in my-sd-models).
+  hermesRoleContextLength = 262144;
+
+  # The worker profile's model: bill's Hermes-tuned model once bill is wired
+  # up, else barliman's own worker (Qwen3.6 35B-A3B, output cap in
+  # hosts/barliman/default.nix). The -hermes entries carry their own cap.
+  workerModel =
+    if billPrimaryLLMs != null && billPrimaryLLMs ? hermes then
+      {
+        provider = "bill-lemonade";
+        default = billPrimaryLLMs.hermes;
+        context_length = hermesRoleContextLength;
+      }
+    else
+      {
+        provider = "lemonade-local";
+        # machinePrimaryLLMs.barliman.worker in my-sd-models
+        default = pkgs.my-sd-models.machinePrimaryLLMs.barliman.worker;
+        # Matches the model's ctx_size in hosts/barliman/default.nix.
+        context_length = 131072;
+      };
 
   # Hermes's config.yaml has two layers:
   #
   #  * services.hermes-agent.settings (below) is re-applied on every switch.
   #    Upstream's activation deep-merges it over the file on disk, so those
   #    keys always win and the dashboard cannot keep a change to them. Only
-  #    plumbing that has to match the rest of this repo goes there: the Ollama
-  #    endpoint, its context size, and the dashboard's Kanidm login.
+  #    plumbing that has to match the rest of this repo goes there: the
+  #    Lemonade endpoints, the dashboard's address and Kanidm login, ntfy, MCP.
   #
-  #  * hermesDefaultConfig only fills in keys that config.yaml does not have
-  #    yet, on every switch; any value already in the file (set from the
-  #    dashboard, `hermes config set`, or by hand) is left alone. So a fresh
-  #    ~/.hermes starts out with these, a key added here later reaches an
-  #    existing install, and nothing set by hand gets reverted. A *changed*
-  #    value here does not reach an existing install: e.g. a new "planning"
-  #    model in my-sd-models has to be picked in the dashboard.
+  #  * hermesDefaultConfig is everything else Nix has an opinion on, merged
+  #    three-way by pkgs/managed-config-merge on every switch: a key the
+  #    dashboard (or `hermes config set`, or a hand edit) has not changed
+  #    follows Nix, including a *changed* Nix value; a key it has changed is
+  #    kept, and the switch prints it as an override. What Nix last wrote is
+  #    in ~/.hermes/.config.yaml.nix-state.json. To hand a key back to Nix,
+  #    delete it from config.yaml (or set it to the Nix value).
   hermesDefaultConfig = (pkgs.formats.json { }).generate "hermes-default-config.json" {
     model = {
       provider = "lemonade-local";
       default = hermesModel;
+      # The planning model's window on Lemonade (its ctx_size there). Hermes
+      # refuses local servers under 64K. A default rather than pinned: picking
+      # another model in the dashboard writes that model's window here, and a
+      # pin would put the wrong window back on every switch.
+      context_length = 196608;
     };
 
     # Dangerous-command approvals. `approvals.mode: off` is the config-file
@@ -84,40 +111,19 @@ let
       cron_mode = "deny";
       single_query_mode = "deny";
     };
+
+    # Chosen in the dashboard before 2026-12-02 and folded in here, at the
+    # values barliman had, so a fresh ~/.hermes gets them too.
+    agent.reasoning_effort = "medium";
+    dashboard = {
+      theme = "midnight";
+      font = "atkinson-hyperlegible";
+    };
+    checkpoints.enabled = true;
+    security.allow_private_urls = true;
+    browser.allow_private_urls = true;
+    desktop.repo_scan_roots = [ "~/Projects/nocoolnametom/" ];
   };
-
-  # The reverse of upstream's configMergeScript: the file on disk wins, the
-  # defaults only fill gaps. Like upstream's, it rewrites the file with
-  # yaml.dump, so hand-written YAML comments do not survive a switch.
-  hermesFillDefaults = pkgs.writeScript "hermes-fill-config-defaults" ''
-    #!${pkgs.python3.withPackages (ps: [ ps.pyyaml ])}/bin/python3
-    import json, sys, yaml
-    from pathlib import Path
-
-    defaults_path, config_path = sys.argv[1], Path(sys.argv[2])
-    with open(defaults_path) as f:
-        defaults = json.load(f)
-    existing = {}
-    if config_path.exists():
-        with open(config_path) as f:
-            existing = yaml.safe_load(f) or {}
-
-    def fill_missing(on_disk, fallback):
-        result = dict(on_disk)
-        for key, value in fallback.items():
-            if key not in result:
-                result[key] = value
-            elif isinstance(result[key], dict) and isinstance(value, dict):
-                result[key] = fill_missing(result[key], value)
-        return result
-
-    merged = fill_missing(existing, defaults)
-    if merged != existing:
-        config_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(config_path, "w") as f:
-            yaml.dump(merged, f, default_flow_style=False, sort_keys=False)
-        config_path.chmod(0o600)
-  '';
 
   # Keeps slk (the Slack TUI) alive in a detached tmux session so its
   # WebSocket connection to Slack stays open and the SQLite message cache
@@ -188,16 +194,26 @@ in
     inputs.hermes-agent.homeManagerModules.default
   ];
 
-  # The build team's lead and QA think on bill's large model; builders stay on
-  # barliman's planning model, so parallel builder cards don't queue behind
-  # one server.
-  services.hermes-build-team = lib.mkIf (billPrimaryLLMs != null) {
+  # Builders run barliman's Hermes-tuned model (the "hermes" role: Qwen3.8-27B
+  # plus harness-hub's Hermes LoRA, served at its full 262K window). Lead and
+  # QA think on bill's large model once bill exists, so builder cards don't
+  # queue behind the lead's planning on one server.
+  services.hermes-build-team = {
     extraProviders = billProviders;
-    roleModels = lib.genAttrs [ "lead" "qa" ] (_: {
-      provider = "bill-lemonade";
-      model = billPrimaryLLMs.planning;
-      contextLength = billContextLength;
-    });
+    roleModels = {
+      builder = {
+        provider = "lemonade-local";
+        model = hostPrimaryLLMs.hermes or hermesModel;
+        contextLength = hermesRoleContextLength;
+      };
+    }
+    // lib.optionalAttrs (billPrimaryLLMs != null) (
+      lib.genAttrs [ "lead" "qa" ] (_: {
+        provider = "bill-lemonade";
+        model = billPrimaryLLMs.planning;
+        contextLength = billContextLength;
+      })
+    );
   };
 
   programs.hermes = {
@@ -318,13 +334,8 @@ in
       key_env = "LEMONADE_API_KEY";
     }) billProviders;
 
-    # model.provider and model.default are only defaults (see hermesDefaultConfig),
-    # so the dashboard's model picker sticks.
-    settings.model = {
-      # The planning model's window on Lemonade. Hermes refuses local servers
-      # under 64K; this is the window it is told to use.
-      context_length = 196608;
-    };
+    # model.* (provider, default, context_length) are defaults, not pinned -
+    # see hermesDefaultConfig - so the dashboard's model picker sticks.
 
     # ntfy delivers agent/cron output to the importantSlacksTopic topic (the
     # adapter also subscribes, so replies from the phone reach the agent).
@@ -437,15 +448,12 @@ in
               api = lemonadeUrl;
               key_env = "LEMONADE_API_KEY";
             };
-          };
-          model = {
-            provider = "lemonade-local";
-            # machinePrimaryLLMs.barliman.worker in my-sd-models. Its output cap
-            # is set in hosts/barliman/default.nix (recipeOptions).
-            default = pkgs.my-sd-models.machinePrimaryLLMs.barliman.worker;
-            # Matches the model's ctx_size in hosts/barliman/default.nix.
-            context_length = 131072;
-          };
+          }
+          // lib.mapAttrs (_: api: {
+            inherit api;
+            key_env = "LEMONADE_API_KEY";
+          }) billProviders;
+          model = workerModel;
           terminal = {
             backend = "ssh";
             ssh_host = "127.0.0.1";
@@ -897,9 +905,9 @@ in
 
   home.activation = {
     # Before upstream's hermesAgentSetup, so its pinned `settings` still land
-    # on top of these defaults.
-    hermesAgentFillDefaults = lib.hm.dag.entryBetween [ "hermesAgentSetup" ] [ "writeBoundary" ] ''
-      run ${hermesFillDefaults} ${hermesDefaultConfig} ${lib.escapeShellArg "${hermesHome}/config.yaml"}
+    # on top of these defaults. Prints each key the dashboard overrides.
+    hermesAgentManagedDefaults = lib.hm.dag.entryBetween [ "hermesAgentSetup" ] [ "writeBoundary" ] ''
+      run ${lib.getExe pkgs.managed-config-merge} --defaults ${hermesDefaultConfig} ${lib.escapeShellArg "${hermesHome}/config.yaml"}
     '';
 
     # hermesAgentSetup rewrites .managed as "home-manager" on every switch;

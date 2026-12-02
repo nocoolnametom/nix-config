@@ -10,8 +10,8 @@
 #
 #  First boot checklist (things only the real machine can tell us):
 #   * `rocminfo | grep gfx` must say gfx1151. nix-amd-ai only builds for
-#     gfx1150/gfx1151; if the PRO 495 reports something else, the ROCm and
-#     vLLM backends need a nix-amd-ai update (Vulkan still works).
+#     gfx1150/gfx1151; if the PRO 495 reports something else, the ROCm
+#     backend needs a nix-amd-ai update (Vulkan still works).
 #   * `free -g` "total" -> hardware.amdUnifiedMemory.systemMemoryGiB, after
 #     setting the BIOS iGPU memory (UMA frame buffer) to its minimum.
 #   * compare hardware-configuration.nix with nixos-generate-config's output.
@@ -47,7 +47,10 @@
     #################### Host-specific Optional Configs ####################
     "hosts/common/optional/boot/regular_boot.nix" # Don't use with Lanzaboote!
     "hosts/common/optional/homelab-ca.nix" # Install homelab CA certificate
-    "hosts/common/optional/homelab-status-page.nix" # Homelab status page
+    # Disabled until nix-secrets has homelab-ssl/bill/{key,cert} (its TLS cert
+    # for bill.<homeLanDomain>, signed by the homelab CA): the module always
+    # declares both, and validateSopsFiles fails the build without them.
+    # "hosts/common/optional/homelab-status-page.nix" # Homelab status page
     "hosts/common/optional/services/homelab-beszel-agent.nix" # Homelab Beszel monitoring agent
     "hosts/common/optional/gpg-agent.nix"
     "hosts/common/optional/services/comin.nix" # follows this repo's main branch from GitHub and switches to it
@@ -96,7 +99,7 @@
     enableLemonade = true;
     enableROCm = true;
     enableVulkan = true;
-    enableVllm = true;
+    enableVllm = false; # llama.cpp only, as on barliman (see there)
 
     lemonade.settings = {
       # Two big models at once is already ~180 GB; let eviction handle the rest

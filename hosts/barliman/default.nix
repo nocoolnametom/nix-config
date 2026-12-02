@@ -99,9 +99,8 @@
   hardware.amdUnifiedMemory.gpuMemoryGiB = 52;
   hardware.amdUnifiedMemory.systemMemoryGiB = 62; # 64 GB minus the 0.5 GB BIOS carve-out
 
-  # Full AMD AI stack on Strix Halo: ROCm + Vulkan + XDNA-2 NPU + FLM +
-  # vLLM ROCm + Strata (Qwen3.8-Flash-Next with custom attention). All backends
-  # that nix-amd-ai exposes for gfx1151 are wired; lemond routes each model to
+  # AMD AI stack on Strix Halo: ROCm + Vulkan + XDNA-2 NPU + FLM + Strata
+  # (Qwen3.8-Flash-Next with custom attention); lemond routes each model to
   # the backend it was trained/quantised for.
   hardware.amd-npu = {
     enable = true;
@@ -112,7 +111,12 @@
     enableROCm = true;
     enableVulkan = true;
     enableImageGen = true; # sd-cpp: cpu / rocm / vulkan backends
-    enableVllm = true; # vLLM ROCm (gfx1151 prebuilt from lemonade-sdk)
+    # No vLLM (dropped 2026-12-02): for one user on this box llama.cpp is as
+    # fast or faster, takes quantized models (vLLM ran a 4B at FP16, 9 GB),
+    # and gets new architectures sooner (Inkling 2 runs on llama.cpp, in no
+    # vLLM release). vLLM's edge, batching many concurrent requests, isn't
+    # needed here.
+    enableVllm = false;
 
     # Strata: dedicated Qwen3.8-Flash-Next server optimised for Strix Halo.
     # strata.prepare auto-runs to pre-pack the model; defaults (UD-IQ4_XS quant,
@@ -130,7 +134,7 @@
     };
   };
 
-  # The Hermes worker's model is machinePrimaryLLMs.barliman.worker (Qwen3.6
+  # The Hermes worker's model until bill is wired up is machinePrimaryLLMs.barliman.worker (Qwen3.6
   # 35B-A3B on Lemonade's llama.cpp recipe). Its output cap is llama-server's
   # --n-predict as a server default: Hermes leaves max_tokens unset, so the
   # default applies and bounds a looping run. 32768 is the cap the Ollama

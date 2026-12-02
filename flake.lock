@@ -843,11 +843,11 @@
     "hermes-official-plugins": {
       "flake": false,
       "locked": {
-        "lastModified": 1795990434,
-        "narHash": "sha256-YxZ5+TSOeLy4JCdPPpwNwBQBLB2+WevKd8fXcjsXc7E=",
+        "lastModified": 1796241808,
+        "narHash": "sha256-xvhR5uEcZK+qyshlFrYg59YLFLYli+zkB3FdGGzjrV0=",
         "owner": "NousResearch",
         "repo": "hermes-official-plugins",
-        "rev": "6620f7ca295d86cc622e9dc4d5817fd5a695297f",
+        "rev": "3324bf63c7ac534128c842f2bfbe1d24f73fa8db",
         "type": "github"
       },
       "original": {
@@ -900,11 +900,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1796219410,
-        "narHash": "sha256-LN8Kfj4pE3GEi+7C2T863/t/F+x/0eT5kwIbkTTwcHo=",
+        "lastModified": 1796230872,
+        "narHash": "sha256-9a7gXi6n3D0sDrTLAxe7nPuGnORAJLEUD5RdYAnQaIs=",
         "owner": "nix-community",
         "repo": "home-manager",
-        "rev": "f50c9da029f0f2329fafc4425ee50d6c91d3165a",
+        "rev": "143473a3f5ea6e53c3b3160ea2fa1bf0d57c2440",
         "type": "github"
       },
       "original": {
@@ -1029,10 +1029,10 @@
         ]
       },
       "locked": {
-        "lastModified": 1796224209,
-        "narHash": "sha256-ONsUvblnFOaxZNCoBkTs3NJaYve7PkxN2TahLn5Lr/k=",
+        "lastModified": 1796244823,
+        "narHash": "sha256-wnH607plMzaP3+R/DoP0oXLswWFxA7uLoW5LJG+TFuM=",
         "ref": "main",
-        "rev": "8f1917c472679f8980fbd9f3cea7afbbf0c16e4c",
+        "rev": "553ca207abc785c34347f192d3b4a3ea6faa6d44",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@github.com/nocoolnametom/my-sd-models.git"
@@ -1168,10 +1168,10 @@
     },
     "nix-secrets": {
       "locked": {
-        "lastModified": 1796141133,
-        "narHash": "sha256-hEcfrViAGbCGEbbURB1iL9BYryPw8EXQggPEoL1VAnI=",
+        "lastModified": 1796245307,
+        "narHash": "sha256-A47mX6jfXz7B5uLrqhO19IYK9C9eueY4GR1gLYQnfJw=",
         "ref": "main",
-        "rev": "531b7f16a10cf1a133191c77590dc7d7f5e22c3d",
+        "rev": "e4d175a528696cf21109ec9e1287873ebac1e80c",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@github.com/nocoolnametom/nix-secrets.git"
@@ -1259,11 +1259,11 @@
     },
     "nixpkgs-master": {
       "locked": {
-        "lastModified": 1796223967,
-        "narHash": "sha256-NuKPpHbeVZPrnKx8oqSCD/aHnGbnfyE/Obn306e7jTo=",
+        "lastModified": 1796243127,
+        "narHash": "sha256-ASb0icJahBayYdoL/wdzlB667dAI/VdAkiDG1dm/fmA=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "0440a840ece4e3fbc07f7a1fa844b6e51890b254",
+        "rev": "60198ebe7244ca69cd815698a98a9b189b6f52ed",
         "type": "github"
       },
       "original": {
