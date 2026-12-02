@@ -55,7 +55,7 @@ let
 
   # The worker profile's model: bill's Hermes-tuned model once bill is wired
   # up, else barliman's own worker (Qwen3.6 35B-A3B, output cap in
-  # hosts/barliman/default.nix). The -hermes entries carry their own cap.
+  # hosts/barliman/default.nix). The -hermes models have no output cap.
   workerModel =
     if billPrimaryLLMs != null && billPrimaryLLMs ? hermes then
       {
