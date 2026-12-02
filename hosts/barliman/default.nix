@@ -91,8 +91,6 @@
     })
   ];
 
-  # Open-WebUI is a web-frontend for chatting with Lemonade.
-  services.open-webui.package = pkgs.open-webui;
   # Let the iGPU borrow most of system RAM. ONLY enable this together with
   # setting the BIOS iGPU memory (UMA frame buffer) to its minimum - see
   # hosts/common/optional/amd-unified-memory.nix for the reasoning.

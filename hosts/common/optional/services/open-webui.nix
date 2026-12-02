@@ -65,6 +65,19 @@ let
 in
 {
   services.open-webui.enable = lib.mkDefault true;
+  # Open WebUI's PyTorch only does small CPU work here (local embeddings,
+  # reranking); chat and audio go to Lemonade. On a host with rocmSupport or
+  # cudaSupport, pkgs' torch is the GPU build, which no binary cache carries:
+  # ROCm torch needs aotriton (~246K compile steps, hours of building), longer
+  # than comin's 30-minute build timeout. So take open-webui from the same
+  # nixpkgs without the GPU flags: its CPU torch stack is on cache.nixos.org
+  # (open-webui itself is unfree, so Hydra skips it, but it builds quickly).
+  services.open-webui.package =
+    lib.mkDefault
+      (import pkgs.path {
+        system = pkgs.stdenv.hostPlatform.system;
+        config.allowUnfree = true;
+      }).open-webui;
   services.open-webui.host = lib.mkDefault "0.0.0.0";
   services.open-webui.port = lib.mkDefault configVars.networking.ports.tcp.openwebui;
   services.open-webui.openFirewall = lib.mkDefault true;

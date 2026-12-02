@@ -83,6 +83,23 @@ in
         doCheck = false;
       };
 
+      # comin (services.comin.package defaults to pkgs.comin) with the fix for
+      # nlewo/comin#224: a commit pushed while the previous one is still
+      # evaluating or building is never deployed. Its new generation is garbage
+      # collected while the old build is being cancelled, so comin logs "no
+      # generation with uuid ... has been found" and sits idle until another
+      # commit lands or the service restarts. Remove once PR #236 is merged
+      # and the comin input is updated past it (the patch will stop applying).
+      comin = inputs.comin.packages.${final.stdenv.hostPlatform.system}.comin.overrideAttrs (old: {
+        patches = (old.patches or [ ]) ++ [
+          (final.fetchpatch {
+            name = "comin-keep-new-generation-from-gc.patch";
+            url = "https://github.com/nlewo/comin/commit/bd7e8d3fcad76e1a7495c94f60844ddbf0dcf091.patch";
+            hash = "sha256-wgbe0zPKdZcqtz91PnLasM7GyeMROuuGVR0TiYVqLLM=";
+          })
+        ];
+      });
+
       # Bottles ships gamescope and mangohud in its FHS runtime chroot. On jovian
       # machines (barliman, smeagol) both resolve to jovian's overridden versions,
       # which cache.nixos.org has never seen -> forces bottles + its whole gaming
