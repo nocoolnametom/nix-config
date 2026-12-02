@@ -1029,10 +1029,10 @@
         ]
       },
       "locked": {
-        "lastModified": 1796245624,
-        "narHash": "sha256-jmnTe55gYwc7/Nj4Q6C7qAilseO/NRWtRXo6XONPoDc=",
+        "lastModified": 1796247726,
+        "narHash": "sha256-do0eWTuCnooI5QOEaJ24oAFJsuWalSJIkv2NuyRJ6GI=",
         "ref": "main",
-        "rev": "09d209c5339d7f7f701e628b6eb9ec41f67d420b",
+        "rev": "08309b222172085945598b7c7e11e37db35ba5ea",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@github.com/nocoolnametom/my-sd-models.git"
@@ -1259,11 +1259,11 @@
     },
     "nixpkgs-master": {
       "locked": {
-        "lastModified": 1796243127,
-        "narHash": "sha256-ASb0icJahBayYdoL/wdzlB667dAI/VdAkiDG1dm/fmA=",
+        "lastModified": 1796246657,
+        "narHash": "sha256-dQcCRLZVBHH73ddukgkAqER4dkNczL5ZlwCMwY3CNoc=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "60198ebe7244ca69cd815698a98a9b189b6f52ed",
+        "rev": "54171b7578ff2fb5f1454d2d51e4e314038369e5",
         "type": "github"
       },
       "original": {
