@@ -13,49 +13,51 @@
   boot.kernelModules = [ "kvm-amd" ];
   boot.extraModulePackages = [ ];
 
-  fileSystems."/" =
-    { device = "/dev/disk/by-label/nixos";
-      fsType = "btrfs";
-      options = [ "compress=zstd" "noatime" "defaults" "subvol=root" ];
-    };
-
   boot.initrd.luks.devices."cryptroot".device = "/dev/disk/by-uuid/ced1c254-c6b9-4efc-b0d7-1e5b740f146d";
 
+  fileSystems."/" =
+    { device = "/dev/mapper/cryptroot";
+      fsType = "btrfs";
+      options = [ "compress=zstd" "noatime" "defaults" "subvol=root" ];
+      neededForBoot = true;
+    };
+
   fileSystems."/home" =
-    { device = "/dev/disk/by-label/nixos";
+    { device = "/dev/mapper/cryptroot";
       fsType = "btrfs";
       options = [ "compress=zstd" "noatime" "defaults" "subvol=home" ];
     };
 
   fileSystems."/nix" =
-    { device = "/dev/disk/by-label/nixos";
+    { device = "/dev/mapper/cryptroot";
       fsType = "btrfs";
       options = [ "compress=zstd" "noatime" "defaults" "subvol=nix" ];
+      neededForBoot = true;
     };
 
   fileSystems."/persist" =
-    { device = "/dev/disk/by-label/nixos";
+    { device = "/dev/mapper/cryptroot";
       fsType = "btrfs";
       options = [ "compress=zstd" "noatime" "defaults" "subvol=persist" ];
       neededForBoot = true;
     };
 
   fileSystems."/var/log" =
-    { device = "/dev/disk/by-label/nixos";
+    { device = "/dev/mapper/cryptroot";
       fsType = "btrfs";
       options = [ "compress=zstd" "noatime" "defaults" "subvol=log" ];
       neededForBoot = true;
     };
 
   fileSystems."/etc/nixos" =
-    { device = "/dev/disk/by-label/nixos";
+    { device = "/dev/mapper/cryptroot";
       fsType = "btrfs";
       options = [ "compress=zstd" "noatime" "defaults" "subvol=nixos-config" ];
       neededForBoot = true;
     };
 
   fileSystems."/var/lib/ai-models" =
-    { device = "/dev/disk/by-label/nixos";
+    { device = "/dev/mapper/cryptroot";
       fsType = "btrfs";
       options = [ "compress=zstd" "noatime" "defaults" "subvol=ai-models" ];
     };

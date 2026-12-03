@@ -27,7 +27,7 @@
     description = "Restore Bill's root from the blank snapshot";
     wantedBy = [ "initrd.target" ];
     requiredBy = [ "sysroot.mount" ];
-    after = [ "initrd-root-device.target" ];
+    after = [ "systemd-cryptsetup@cryptroot.service" ];
     before = [ "sysroot.mount" ];
     unitConfig.DefaultDependencies = "no";
     serviceConfig = {
@@ -46,7 +46,7 @@
 
       pool=/run/bill-root-rollback
       mkdir -p "$pool"
-      mount -o subvolid=5 ${lib.escapeShellArg config.fileSystems."/".device} "$pool"
+      mount -o subvolid=5 /dev/mapper/cryptroot "$pool"
       trap 'umount "$pool"; rmdir "$pool"' EXIT
 
       btrfs subvolume show "$pool/root-blank" > /dev/null
@@ -110,6 +110,8 @@
         mode = "0750";
       }
       "/var/lib/fwupd"
+      "/var/lib/sbctl"
+      "/var/lib/auto-cryptenroll"
       "/var/lib/NetworkManager"
       "/var/lib/nixos"
       "/var/lib/nixpkgs-downgrade-guard"
