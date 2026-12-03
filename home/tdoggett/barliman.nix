@@ -37,10 +37,13 @@ let
 
   hermesHome = config.services.hermes-agent.hermesHome;
 
-  # bill: the big-model server next door (hosts/bill). Only wired once
-  # nix-secrets has its address and my-sd-models has its role list.
+  # bill: the big-model server next door (hosts/bill). Set to true once bill
+  # is installed and its Lemonade answers: nix-secrets has its address (and
+  # my-sd-models its role list) before the machine exists, so those alone
+  # would point the worker, lead and QA at a server that isn't there.
+  billInService = false;
   billPrimaryLLMs =
-    if configVars.networking.subnets ? bill then
+    if billInService && configVars.networking.subnets ? bill then
       pkgs.my-sd-models.machinePrimaryLLMs.bill or null
     else
       null;
@@ -52,10 +55,13 @@ let
   # Window the "hermes" role models are served with, on both hosts
   # (recipe_options.ctx_size of the *-hermes entries in my-sd-models).
   hermesRoleContextLength = 262144;
+  # Window the "hermesFast" role model (Inkling-2-Mini-GGUF-hermes) is served
+  # with (its recipe_options.ctx_size in my-sd-models)
+  inklingContextLength = 131072;
 
-  # The worker profile's model: bill's Hermes-tuned model once bill is wired
-  # up, else barliman's own worker (Qwen3.6 35B-A3B, output cap in
-  # hosts/barliman/default.nix). The -hermes models have no output cap.
+  # The worker profile's model: the Hermes-tuned model (the "hermes" role) -
+  # bill's once bill is in service, else barliman's own, at its full window.
+  # The -hermes models have no output cap.
   workerModel =
     if billPrimaryLLMs != null && billPrimaryLLMs ? hermes then
       {
@@ -66,10 +72,8 @@ let
     else
       {
         provider = "lemonade-local";
-        # machinePrimaryLLMs.barliman.worker in my-sd-models
-        default = pkgs.my-sd-models.machinePrimaryLLMs.barliman.worker;
-        # Matches the model's ctx_size in hosts/barliman/default.nix.
-        context_length = 131072;
+        default = hostPrimaryLLMs.hermes or hermesModel;
+        context_length = hermesRoleContextLength;
       };
 
   # Hermes's config.yaml has two layers:
@@ -91,11 +95,11 @@ let
     model = {
       provider = "lemonade-local";
       default = hermesModel;
-      # The planning model's window on Lemonade (its ctx_size there). Hermes
-      # refuses local servers under 64K. A default rather than pinned: picking
-      # another model in the dashboard writes that model's window here, and a
-      # pin would put the wrong window back on every switch.
-      context_length = 196608;
+      # No context_length: Lemonade reports each model's served window
+      # (its ctx_size) and Hermes uses it. A value here overrides that for
+      # every model picked in the dashboard: 196608 with Strata (96768) made
+      # Hermes overrun the server instead of compressing in time. Retiring
+      # the key removes it from config.yaml unless it was changed by hand.
     };
 
     # Dangerous-command approvals. `approvals.mode: off` is the config-file
@@ -194,27 +198,48 @@ in
     inputs.hermes-agent.homeManagerModules.default
   ];
 
-  # Builders run barliman's Hermes-tuned model (the "hermes" role: Qwen3.8-27B
-  # plus harness-hub's Hermes LoRA, served at its full 262K window). Lead and
-  # QA think on bill's large model once bill exists, so builder cards don't
-  # queue behind the lead's planning on one server.
-  services.hermes-build-team = {
-    extraProviders = billProviders;
-    roleModels = {
-      builder = {
+  # The team runs on two models, so both stay loaded next to each other in
+  # barliman's ~52 GB of GPU memory (Lemonade holds at most three) instead of
+  # swapping at every hand-off:
+  #  * builders: the "hermes" role (Qwen3.8-27B plus harness-hub's Hermes
+  #    LoRA, 17.7 GB, served at its full 262K window);
+  #  * everyone else, and screenshot reading: the "hermesFast" role
+  #    (Inkling-2-Mini plus its Hermes LoRA, 17.6 GB, 131K window). A
+  #    different model from the builders', so tests and reviews don't share
+  #    their blind spots.
+  # Once bill is in service, the lead, QA and retro (the judgement calls)
+  # move to bill's large model, and builder cards no longer queue behind them.
+  services.hermes-build-team =
+    let
+      fastModel = {
         provider = "lemonade-local";
-        model = hostPrimaryLLMs.hermes or hermesModel;
-        contextLength = hermesRoleContextLength;
+        model = hostPrimaryLLMs.hermesFast;
+        contextLength = inklingContextLength;
       };
-    }
-    // lib.optionalAttrs (billPrimaryLLMs != null) (
-      lib.genAttrs [ "lead" "qa" ] (_: {
-        provider = "bill-lemonade";
-        model = billPrimaryLLMs.planning;
-        contextLength = billContextLength;
-      })
-    );
-  };
+    in
+    {
+      extraProviders = billProviders;
+      visionModel = hostPrimaryLLMs.hermesFast;
+      roleModels = {
+        builder = {
+          provider = "lemonade-local";
+          model = hostPrimaryLLMs.hermes or hermesModel;
+          contextLength = hermesRoleContextLength;
+        };
+        tester = fastModel;
+      }
+      // lib.genAttrs [ "lead" "qa" "retro" ] (
+        _:
+        if billPrimaryLLMs != null then
+          {
+            provider = "bill-lemonade";
+            model = billPrimaryLLMs.planning;
+            contextLength = billContextLength;
+          }
+        else
+          fastModel
+      );
+    };
 
   programs.hermes = {
     enable = true;

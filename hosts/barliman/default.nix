@@ -118,8 +118,14 @@
 
     # Strata: dedicated Qwen3.8-Flash-Next server optimised for Strix Halo.
     # strata.prepare auto-runs to pre-pack the model; defaults (UD-IQ4_XS quant,
-    # 128K context, /var/lib/strata pack+mtp paths) are fine for this box.
+    # /var/lib/strata pack+mtp paths) are fine for this box.
     strata.enable = true;
+    # 96768 rather than the 131072 default: the window picked in Lemonade's UI
+    # (adopted 2026-12-02). Sets both Strata's --max-context and Lemonade's
+    # ctx_size for the model. Strata already aborts for lack of memory when
+    # another big model is loaded alongside it (Lemonade then evicts and
+    # retries), so a bigger window is not free here. Hermes needs >= 64K.
+    strata.contextSize = 96768;
 
     # Shared Lemonade wiring (LAN listener, catalog, keys) comes from
     # hosts/common/optional/services/lemonade.nix.

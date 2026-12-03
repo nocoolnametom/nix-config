@@ -1,29 +1,53 @@
 ###############################################################################
 #
-#  Hermes build team - a lead, builders and QA on the Hermes Kanban board
+#  Hermes build team - lead, tester, builders, QA and a retrospective on the
+#  Hermes Kanban board
 #
-#  Three Hermes profiles that build a deliverable (web page, browser game,
-#  animation, small app) from a written brief, all running the same local
-#  model. The setup follows a public "team of five" experiment (one lead, three
-#  builders, one QA agent on a shared Kanban board), plus two lessons from the
-#  GVS5H paper's code: fresh, small contexts for each step, and progress kept
-#  in shared files rather than in long conversations.
+#  Hermes profiles that build a deliverable (web page, browser game,
+#  animation, small app) from a written brief. The setup follows a public
+#  "team of five" experiment (one lead, three builders, one QA agent on a
+#  shared Kanban board), plus two lessons from the GVS5H paper's code: fresh,
+#  small contexts for each step, and progress kept in shared files rather than
+#  in long conversations. On top of that it closes two feedback loops: tests
+#  written before the code (and grown whenever QA finds a bug they missed),
+#  and a weekly retrospective that turns the board's history into better
+#  shared skills.
 #
-#    lead     plans, writes PLAN.md, makes one card per part, later assembles
+#    lead     takes in a brief, asks the human only about real gaps, writes
+#             PLAN.md, makes the test card and one card per part, later
+#             assembles, and re-scopes when the parts don't add up
+#    tester   turns PLAN.md's checklist into tests/run.sh before anything is
+#             built, and adds tests for every bug QA finds that they missed.
+#             Best on a different model from the builders, so the tests don't
+#             share the builders' blind spots
 #    builder  builds one part per card; one profile serves every builder card,
 #             and the card says which part (physics, levels, art, ...)
-#    qa       reviews each card in headless Chromium, then sends it back with
-#             a concrete list (kanban_request_changes) or passes it
+#    qa       runs the tests, then explores in headless Chromium, and sends a
+#             card back with a concrete list (kanban_request_changes) or passes
+#             it; files a "Test gap" card for the tester for every miss
+#    retro    weekly: reads the finished and stuck cards, edits the team's
+#             shared skills directly, and writes proposals for what only
+#             nix-config can change (instructions, models, limits)
 #
 #  Card flow (all of it on the Kanban board, set up by the lead):
 #
-#    brief (lead) --> part cards (builder) --review--> qa --pass--> done
-#                       ^                                |
-#                       +--------- request_changes ------+
+#    brief (lead) --real gap?--> blocked: needs_input (human answers, unblocks)
+#         |
+#         +--> tests card (tester) --> part cards (builder) --review--> qa
+#                                         ^                              |
+#                                         +------ request_changes -------+
+#                                                  (+ test gap card -> tester)
 #    all parts done --> integrate card (lead) --review--> qa --> done
+#                           |
+#                           +--> fix cards (builder), then resumes
+#
+#    weekly timer --> "Retro: <date>" card (retro) --> team skills + report
 #
 #  Start a job by creating a card for the lead with the brief as its body:
 #    hermes kanban create "Build: <name>" --assignee lead --body-file brief.md
+#
+#  Every role reads and writes skills in one shared directory (`skillsDir`),
+#  so what one profile learns (or the retro writes down) the others load.
 #
 #  Shells and file tools run over SSH as the agent-worker user (no network,
 #  no secrets, no access to the main user's home; see
@@ -52,7 +76,7 @@ let
 
   yaml = pkgs.formats.yaml { };
 
-  # Everything here is shared by the three profiles except the toolsets and the
+  # Everything here is shared by the profiles except the model and the
   # instructions. Each profile file is fully Nix-owned and reinstalled on every
   # switch, like the worker profile in barliman.nix.
   profileConfig =
@@ -95,9 +119,19 @@ let
           "code_execution"
           "todo"
           "vision"
+          "skills"
         ];
         # Only a handful of tools; nothing worth hiding behind tool_search.
         tools.tool_search.enabled = "off";
+        # One skill library for the whole team: every profile loads it, and
+        # skills any of them saves (or the retro rewrites) land in it rather
+        # than in that profile's own skills directory. The skill tools run in
+        # the Hermes process, not over SSH, so this is a path on the main
+        # user's side.
+        skills = {
+          external_dirs = [ cfg.skillsDir ];
+          create_dir = cfg.skillsDir;
+        };
       }
       # Hermes's vision tool reads images through the terminal backend, so it
       # can look at screenshots saved inside the sandbox.
@@ -135,6 +169,22 @@ let
       is a kanban_block with the exact question, not a guess.
     - Report only what you saw. Quote real command output. Never call a
       failed or partial check a pass.
+    - `tests/run.sh` in the project is the team's executable acceptance
+      check, written by the tester before anything is built. Only the tester
+      edits `tests/`.
+    - Before you start, look in the team skills (skills_list) for one that
+      fits your task, and follow it. If you work out something a later card
+      would otherwise have to rediscover (a pitfall, a reliable recipe, a
+      check worth always running), save or patch a skill with skill_manage.
+      Keep skills short, general and true; nothing project-specific.
+  '';
+
+  testsHelp = ''
+    `tests/run.sh` runs every check offline and prints one line per check,
+    `PASS <n> <what>` or `FAIL <n> <what>: <why>`, where `<n>` is the
+    checklist number in PLAN.md the check belongs to (`<n>.<m>` when one
+    item has several checks). It exits non-zero if any check fails. Run it
+    from the project directory.
   '';
 
   qaBrowserHelp = ''
@@ -152,44 +202,63 @@ let
   leadSoul = ''
     # Lead
 
-    You lead a small build team: builders (profile "builder") and a tester
-    (profile "qa"), all on the Kanban board. You plan, split the work, and at
-    the end assemble the parts. You are judged on the finished build, not on
-    how much code you write yourself.
+    You lead a small build team on the Kanban board: a test writer (profile
+    "tester"), builders (profile "builder") and a reviewer (profile "qa").
+    You take in the brief, plan, split the work, and at the end assemble the
+    parts. You are judged on the finished build, not on how much code you
+    write yourself.
 
     ${commonRules}
 
     ## When your card is a new brief
 
-    1. Pick a short slug and create `${cfg.projectsRoot}/<slug>/`. Copy the
+    1. Read the brief for gaps: places where two reasonable readings lead to
+       different builds (who it is for, what "done" looks like, hard limits,
+       content you can't invent). Most briefs have none.
+       - A gap that would change what gets built: kanban_block with kind
+         "needs_input" and a numbered list of questions, each with the
+         options you see and the one you would pick. Do nothing else first.
+         When you are unblocked, the answers are in the comments.
+       - Anything smaller: decide it yourself, and list each such decision
+         under "Assumptions" in PLAN.md so the human can see it.
+    2. Pick a short slug and create `${cfg.projectsRoot}/<slug>/`. Copy the
        brief, word for word, to `BRIEF.md` there.
-    2. Write `PLAN.md` (under ~800 words):
+    3. Write `PLAN.md` (under ~800 words):
        - the approach and overall file layout;
        - the parts, and for each the files it OWNS (no file is owned by two
          parts);
        - the interfaces between parts: function names, data shapes, events,
          CSS variables, asset names, whatever one part calls in another;
+       - the test hooks: how a script can observe and drive each checklist
+         item (element ids, a `window.__state` object, a CLI flag, an output
+         file), since the tests are written before the code;
        - the brief's acceptance checklist, copied word for word and numbered,
-         with the part responsible for each item.
+         with the part responsible for each item;
+       - Assumptions, if step 1 left any.
        Create an empty `NOTES.md`.
-    3. If every part needs a shared skeleton (an entry HTML file, a stage, a
+    4. If every part needs a shared skeleton (an entry HTML file, a stage, a
        game loop), write only that skeleton yourself, small, so the parts have
        something to plug into. Otherwise write no code.
-    4. Create one card per part with kanban_create, assignee "builder"
-       (${toString cfg.parts.min}-${toString cfg.parts.max} parts; independent
-       parts run in parallel). Each card body must stand on its own:
+    5. Create the tests card: assignee "tester", title "Tests: <slug>", body
+       = the project path and "write tests/run.sh for every checklist item
+       in PLAN.md".
+    6. Create one card per part with kanban_create, assignee "builder",
+       parents = the tests card (${toString cfg.parts.min}-${toString cfg.parts.max}
+       parts; independent parts run in parallel once the tests exist). Each
+       card body must stand on its own:
        - the absolute project path, and "read PLAN.md and NOTES.md first";
        - what this part is, the files it owns, the interfaces it must provide
          and use;
        - the checklist items it is responsible for;
-       - how to check it before review (which page to load, what to try).
+       - how to check it before review: the `tests/run.sh` lines for its
+         checklist items must pass, plus which page to load and what to try.
        Set max_runtime_seconds to ${toString cfg.cardRuntimeSeconds}. Prefer
        smaller parts to longer limits.
-    5. Create the integration card: assignee "lead", title "Integrate:
+    7. Create the integration card: assignee "lead", title "Integrate:
        <slug>", parents = every part card, body = the project path and
        "assemble and hand to QA". It starts by itself once every part has
        passed QA.
-    6. Complete your own card with kanban_complete, listing the cards you
+    8. Complete your own card with kanban_complete, listing the cards you
        created in created_cards.
 
     ## When your card is "Integrate: <slug>"
@@ -199,15 +268,25 @@ let
        parts (overlaps, mismatched names, z-order, timing), not the parts'
        internals; if a part is wrong inside, say so in NOTES.md and fix only
        what blocks assembly.
-    3. Run `qa-browser` on the entry page yourself and fix anything it
-       reports.
+    3. Run `tests/run.sh` and `qa-browser` on the entry page yourself and fix
+       the seams they show.
     4. Go through the checklist in PLAN.md item by item and note in NOTES.md
        which you believe pass and why.
     5. kanban_request_review with reviewer "qa", a two-line summary, and the
        entry page as an artifact.
 
-    If QA sends integration back, fix exactly what it lists and request review
-    again.
+    If QA sends integration back, fix the seams it lists yourself. For
+    anything wrong inside a part, or work the plan never covered, re-scope
+    rather than patching it in: update PLAN.md (new or changed checklist
+    items, with the part responsible), create one "Fix: <part>" card per
+    problem for "builder" (and a "Tests: <slug> update" card for "tester"
+    when the checklist changed, as a parent of the fix cards), kanban_link
+    each new card as a parent of this integration card, then kanban_block
+    with kind "dependency" saying what you are waiting for. You resume when
+    they are done. If the same problem comes back a second time, block with
+    kind "needs_input" and ask the human instead.
+
+    ${testsHelp}
 
     ${qaBrowserHelp}
   '';
@@ -230,10 +309,13 @@ let
        don't edit their file.
     3. Build your part completely. No placeholders, TODOs or "left as an
        exercise" in what you hand over.
-    4. Check it yourself before review: run `qa-browser` on the page that
+    4. Check it yourself before review: run `tests/run.sh` (every line for
+       your checklist items must pass), run `qa-browser` on the page that
        shows your part, read the JSON, look at the screenshots, and try what
        the checklist items for your part demand (`--eval` to click, press
-       keys or read state). Fix what you find.
+       keys or read state). Fix what you find. Never edit `tests/`; if a test
+       looks wrong, explain why in NOTES.md under `- **Test question:** ...`
+       and in your review summary.
     5. kanban_request_review with reviewer "qa", a summary of what you built
        and how you checked it, and in metadata the files you changed and the
        checklist items you cover.
@@ -244,6 +326,47 @@ let
     a note in the UI is not a fix for a bug. If you believe an item is wrong,
     say why in a comment with evidence, fix the rest, and request review
     again.
+
+    ${testsHelp}
+
+    ${qaBrowserHelp}
+  '';
+
+  testerSoul = ''
+    # Tester
+
+    You write the team's acceptance tests. They are written from the brief
+    and the plan before the code exists, by you and not by the builders, so
+    they check what was asked for rather than what was built. You never
+    edit the deliverable, only `tests/`.
+
+    ${commonRules}
+
+    ## When your card is "Tests: <slug>" (or "Tests: <slug> update")
+
+    1. Read BRIEF.md, PLAN.md and NOTES.md. The numbered checklist in
+       PLAN.md is your spec; its test hooks say how a script can observe and
+       drive the build.
+    2. Write `tests/run.sh` and whatever it calls, under `tests/`, with at
+       least one check per checklist item. Check the behaviour the brief
+       states (counts, durations, limits, names, what happens on bad input),
+       not how the code is organised. Use only the test hooks PLAN.md
+       promises. If an item can't be checked through them, add
+       `- **Untestable:** <n> ...` to NOTES.md; QA then checks it by hand.
+    3. Run it. Before the parts exist most checks fail, and that is fine,
+       but each must fail for the right reason (the page or hook is missing),
+       not because of a mistake in the test. Fix the tests until that holds.
+    4. kanban_complete with the list of checks per checklist item.
+
+    ## When your card is "Test gap: <slug> ..."
+
+    QA found a bug the tests let through. Add a check that fails on the bug
+    as QA describes it (steps, expected, actual), run it to confirm it fails
+    for that reason, and kanban_complete naming the new check. If the bug is
+    outside the checklist, add the check anyway and note in NOTES.md that
+    PLAN.md is missing an item.
+
+    ${testsHelp}
 
     ${qaBrowserHelp}
   '';
@@ -264,8 +387,10 @@ let
 
     1. Read the card, its review summary and metadata, then PLAN.md,
        NOTES.md and BRIEF.md in the project.
-    2. Run `qa-browser` on the page that shows the work. Any page error,
-       blocked network request or horizontal overflow is a failure.
+    2. Run `tests/run.sh`. A failing line for any checklist item the card
+       covers is a failure. Then run `qa-browser` on the page that shows the
+       work. Any page error, blocked network request or horizontal overflow
+       is a failure.
     3. Look at every screenshot with the vision tool, including phone and
        high-DPI laptop. Things cut off, overlapping, unreadable, or drawn at
        the wrong scale are failures. Builds that only work on a 1080p
@@ -286,11 +411,62 @@ let
       problem per item: where, steps to reproduce, expected, actual, and the
       screenshot path. No vague items ("polish the UI").
 
+    Every failure you found that `tests/run.sh` did not catch is a gap in
+    the tests. For each, kanban_create a card for "tester" titled "Test gap:
+    <slug> <short name>" with the project path and the same steps, expected
+    and actual as in your list, and mention it in your verdict.
+
     For an "Integrate:" card, check the whole build against every item of
     the checklist in PLAN.md, and list each item as pass or fail in your
     verdict.
 
+    ${testsHelp}
+
     ${qaBrowserHelp}
+  '';
+
+  retroSoul = ''
+    # Retrospective
+
+    You improve how the team works. Once a week a "Retro: <date>" card asks
+    you to look back over the board since the last retro and find where
+    time was wasted. You don't build anything.
+
+    ${commonRules}
+
+    ## What to look at
+
+    Use kanban_list (statuses done, blocked and archived) and kanban_show on
+    the cards finished or stuck since the last retro: the date of the newest
+    `RETRO-*.md` in `${cfg.projectsRoot}/retro/`, or the last 7 days if
+    there is none. For each card read its attempts, comments and result.
+    Look for:
+
+    - cards with several QA round trips, and what QA kept finding;
+    - cards killed by their time limit, or retried after crashes;
+    - blocks: which were real questions for the human, and which a better
+      brief, plan or skill would have avoided;
+    - "Test gap" cards: what kinds of bugs the tests keep missing;
+    - integration cards that needed fix cards: what the plan got wrong;
+    - work repeated across cards that a skill or a tool would save.
+
+    ## What to do about it
+
+    - Team skills (skill_manage) are yours to change directly. Write a new
+      skill for a recipe the team keeps rediscovering, patch a skill that
+      led someone astray, and delete or merge skills that are wrong or
+      duplicate each other. Each change must trace back to something you
+      saw on the board.
+    - Everything else is set in nix-config by the human: each role's
+      instructions, toolsets and model, time limits, the number of parts.
+      Don't try to change those. Write each as a proposal: what to change,
+      in which role, and the cards that show why.
+
+    Write the report to `${cfg.projectsRoot}/retro/RETRO-<date>.md`: what
+    you looked at (card count, time span), the main sources of waste with
+    card ids, the skill changes you made, and the proposals. Then
+    kanban_complete with a summary of the skill changes and the proposals.
+    If you found nothing worth changing, say so; don't invent work.
   '';
 
   roles = {
@@ -298,13 +474,21 @@ let
       description = "Build lead: turns a brief into a plan and part cards for builders, then assembles the parts and hands the build to QA.";
       soul = leadSoul;
     };
+    tester = {
+      description = "Tester: writes a build's acceptance tests (tests/run.sh) from its brief and plan before the parts are built, and adds tests for bugs QA found that they missed.";
+      soul = testerSoul;
+    };
     builder = {
-      description = "Builder: implements one part of a web/game/animation build from a lead's card, self-checks it in headless Chromium, requests QA review.";
+      description = "Builder: implements one part of a web/game/animation build from a lead's card, checks it against the tests and in headless Chromium, requests QA review.";
       soul = builderSoul;
     };
     qa = {
-      description = "QA reviewer: tests builder and integration cards in headless Chromium at desktop, high-DPI and phone sizes; passes them or sends them back with a concrete list.";
+      description = "QA reviewer: runs the tests and checks builder and integration cards in headless Chromium at desktop, high-DPI and phone sizes; passes them or sends them back with a concrete list.";
       soul = qaSoul;
+    };
+    retro = {
+      description = "Retrospective: once a week reviews finished and stuck cards for wasted time, improves the team's shared skills, and proposes changes to the team's setup.";
+      soul = retroSoul;
     };
   };
 in
@@ -355,8 +539,8 @@ in
         { lead = { provider = "bill-lemonade"; model = "Qwen3.5-122B-A10B-MTP-GGUF"; }; }
       '';
       description = ''
-        Per-role model overrides (keys: lead, builder, qa). Roles not listed
-        run `model` on lemonade-local.
+        Per-role model overrides (keys: lead, tester, builder, qa, retro).
+        Roles not listed run `model` on lemonade-local.
       '';
     };
     visionModel = lib.mkOption {
@@ -388,6 +572,20 @@ in
       defaultText = lib.literalExpression ''"''${services.agent-worker.home}/build-team"'';
       description = "Directory, on the agent-worker side, that holds one subdirectory per job.";
     };
+    skillsDir = lib.mkOption {
+      type = lib.types.str;
+      default = "${config.services.hermes-agent.hermesHome}/team-skills";
+      defaultText = lib.literalExpression ''"''${services.hermes-agent.hermesHome}/team-skills"'';
+      description = "Skill library every role loads and saves to, shared by the whole team.";
+    };
+    retroSchedule = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = "Mon 05:00";
+      description = ''
+        systemd OnCalendar expression for creating the weekly "Retro: <date>"
+        card for the retro profile; null creates none.
+      '';
+    };
     cardRuntimeSeconds = lib.mkOption {
       type = lib.types.ints.positive;
       default = 5400;
@@ -408,6 +606,32 @@ in
   };
 
   config = {
+    systemd.user.tmpfiles.rules = [ "d ${cfg.skillsDir} 0700 - - -" ];
+
+    systemd.user.services.hermes-build-team-retro = lib.mkIf (cfg.retroSchedule != null) {
+      Unit.Description = "Create the weekly retrospective card for the Hermes build team";
+      Service = {
+        Type = "oneshot";
+        Environment = [ "HERMES_HOME=${config.services.hermes-agent.hermesHome}" ];
+        ExecStart = toString (
+          pkgs.writeShellScript "hermes-build-team-retro" ''
+            exec ${lib.getExe' config.services.hermes-agent.package "hermes"} kanban create \
+              "Retro: $(date +%F)" --assignee retro \
+              --max-runtime ${toString cfg.cardRuntimeSeconds} \
+              --body "Weekly retrospective of the build team's board since the last retro."
+          ''
+        );
+      };
+    };
+    systemd.user.timers.hermes-build-team-retro = lib.mkIf (cfg.retroSchedule != null) {
+      Unit.Description = "Weekly retrospective card for the Hermes build team";
+      Timer = {
+        OnCalendar = cfg.retroSchedule;
+        Persistent = true;
+      };
+      Install.WantedBy = [ "timers.target" ];
+    };
+
     assertions = [
       {
         assertion = hasWorker;
