@@ -1,43 +1,122 @@
-###############################################################################
-#
-# System-Level Persistence (root is reset to an empty snapshot on every boot)
-#
-# Model weights live on their own subvolume (/var/lib/ai-models), and /home,
-# /nix and /var/log are subvolumes too, so none of them are listed here.
-#
-###############################################################################
-
 {
   inputs,
+  config,
   configVars,
-  configLib,
   lib,
+  pkgs,
   ...
 }:
-
 {
-  imports = [
-    inputs.impermanence.nixosModules.impermanence
-    (configLib.relativeToRoot "hosts/common/optional/auto-persist-dirs.nix")
+  imports = [ inputs.impermanence.nixosModules.impermanence ];
+
+  fileSystems."/nix".neededForBoot = true;
+
+  # Do not delete existing Home Manager files when enabling persistence.
+  home-manager.backupCommand = lib.mkForce null;
+
+  assertions = [
+    {
+      assertion =
+        config.fileSystems."/".fsType == "btrfs"
+        && builtins.elem "subvol=root" config.fileSystems."/".options;
+      message = "Bill's root rollback requires the Btrfs root subvolume.";
+    }
   ];
 
+  boot.initrd.systemd.services.rollback-root = {
+    description = "Restore Bill's root from the blank snapshot";
+    wantedBy = [ "initrd.target" ];
+    requiredBy = [ "sysroot.mount" ];
+    after = [ "initrd-root-device.target" ];
+    before = [ "sysroot.mount" ];
+    unitConfig.DefaultDependencies = "no";
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+    };
+    path = [
+      pkgs.btrfs-progs
+      pkgs.coreutils
+      pkgs.findutils
+      pkgs.gnugrep
+      pkgs.util-linux
+    ];
+    script = ''
+      set -euo pipefail
+
+      pool=/run/bill-root-rollback
+      mkdir -p "$pool"
+      mount -o subvolid=5 ${lib.escapeShellArg config.fileSystems."/".device} "$pool"
+      trap 'umount "$pool"; rmdir "$pool"' EXIT
+
+      btrfs subvolume show "$pool/root-blank" > /dev/null
+      btrfs property get -ts "$pool/root-blank" ro | grep -Fx 'ro=true'
+      entries=$(find "$pool/root-blank" -mindepth 1 -maxdepth 1 -print -quit)
+      if [ -n "$entries" ]; then
+        echo "root-blank is not empty; refusing rollback" >&2
+        exit 1
+      fi
+
+      if [ -e "$pool/root-pending" ]; then
+        if [ ! -e "$pool/root" ] && [ -e "$pool/root-initial" ]; then
+          btrfs subvolume show "$pool/root-pending" > /dev/null
+          mv "$pool/root-pending" "$pool/root"
+          sync -f "$pool"
+          exit 0
+        fi
+        echo "root-pending already exists; manual recovery required" >&2
+        exit 1
+      fi
+
+      btrfs subvolume show "$pool/root" > /dev/null
+      btrfs subvolume snapshot "$pool/root-blank" "$pool/root-pending"
+      if [ -e "$pool/root-initial" ]; then
+        btrfs subvolume show "$pool/root-initial" > /dev/null
+        btrfs subvolume delete --recursive --commit-after "$pool/root"
+      else
+        mv "$pool/root" "$pool/root-initial"
+      fi
+      mv "$pool/root-pending" "$pool/root"
+      sync -f "$pool"
+    '';
+  };
+
   environment.persistence."${configVars.persistFolder}" = {
-    enable = lib.mkDefault true;
+    enable = true;
     hideMounts = true;
     directories = [
-      "/etc/NetworkManager/system-connections"
-      "/var/db/sudo/lectured"
+      {
+        directory = "/etc/NetworkManager/system-connections";
+        mode = "0700";
+      }
+      {
+        directory = "/var/db/sudo/lectured";
+        mode = "0700";
+      }
+      {
+        directory = "/var/lib/beszel-agent";
+        user = "beszel-agent";
+        group = "beszel-agent";
+        mode = "0700";
+      }
+      {
+        directory = "/var/lib/bluetooth";
+        mode = "0700";
+      }
       "/var/lib/chrony"
-      "/var/lib/comin" # comin deployment state + repo checkout
-      "/var/lib/fwupd" # LVFS firmware client: pending.db holds queued updates applied at reboot
+      "/var/lib/comin"
+      {
+        directory = "/var/lib/fail2ban";
+        mode = "0750";
+      }
+      "/var/lib/fwupd"
+      "/var/lib/NetworkManager"
       "/var/lib/nixos"
-      "/var/lib/nixpkgs-downgrade-guard" # newest nixpkgs ever activated here
-      "/var/lib/systemd/coredump"
+      "/var/lib/nixpkgs-downgrade-guard"
+      "/var/lib/systemd"
     ];
     files = [
       "/etc/machine-id"
-      # logrotate.status is deliberately not persisted (atomic rename fails on a
-      # bind mount; see hosts/barliman/persistence.nix).
       {
         file = "/etc/ssh/ssh_host_ed25519_key";
         parentDirectory.mode = "0755";
@@ -46,38 +125,22 @@
         file = "/etc/ssh/ssh_host_ed25519_key.pub";
         parentDirectory.mode = "0755";
       }
+      {
+        file = "/etc/ssh/ssh_host_rsa_key";
+        parentDirectory.mode = "0755";
+      }
+      {
+        file = "/etc/ssh/ssh_host_rsa_key.pub";
+        parentDirectory.mode = "0755";
+      }
+      {
+        file = "/etc/ssh/ssh_host_mldsa44_ed25519_key";
+        parentDirectory.mode = "0755";
+      }
+      {
+        file = "/etc/ssh/ssh_host_mldsa44_ed25519_key.pub";
+        parentDirectory.mode = "0755";
+      }
     ];
-  };
-
-  # Impermanence rollback, the systemd-initrd pattern from barliman/bombadil.
-  # The pool spans two drives; initrd-root-device.target is only reached once
-  # udev has seen both members, so the label mounts the whole filesystem.
-  boot.initrd.systemd.services.rollback-root = {
-    description = "Rollback root filesystem to blank snapshot";
-    wantedBy = [ "initrd.target" ];
-    after = [ "initrd-root-device.target" ];
-    before = [ "sysroot.mount" ];
-    unitConfig.DefaultDependencies = "no";
-    serviceConfig.Type = "oneshot";
-    script = ''
-      mkdir -p /mnt
-      mount -o subvol=/ /dev/disk/by-label/bree /mnt
-
-      # Nested subvolumes under /root (systemd-nspawn leftovers, tmp, srv) must go first.
-      btrfs subvolume list -o /mnt/root |
-      cut -f9 -d ' ' |
-      while read subvolume; do
-        echo "deleting /$subvolume subvolume..."
-        btrfs subvolume delete "/mnt/$subvolume"
-      done
-
-      echo "deleting /root subvolume..."
-      btrfs subvolume delete /mnt/root
-
-      echo "restoring blank /root subvolume..."
-      btrfs subvolume snapshot /mnt/root-blank /mnt/root
-
-      umount /mnt
-    '';
   };
 }
