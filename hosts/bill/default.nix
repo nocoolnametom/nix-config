@@ -144,11 +144,6 @@
     "builtin.gpt-oss-120b-mxfp-GGUF".ctx_size = 131072;
   };
 
-  # Defer the large model downloads until the storage pool is ready.
-  systemd.services.lemond-models.wantedBy = lib.mkForce [ ];
-  systemd.services.lemonade-extra-snapshots.wantedBy = lib.mkForce [ ];
-  systemd.timers.lemonade-refresh.wantedBy = lib.mkForce [ ];
-
   # Remote builder: builds run whenever another machine asks, so keep them
   # from starving inference of CPU time and disk bandwidth.
   nix.daemonCPUSchedPolicy = "batch";
