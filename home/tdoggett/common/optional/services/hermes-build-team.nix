@@ -39,7 +39,11 @@
 #                                                  (+ test gap card -> tester)
 #    all parts done --> integrate card (lead) --review--> qa --> done
 #                           |
-#                           +--> fix cards (builder), then resumes
+#                           +--> re-scope: fix cards (builder) --> next
+#                                "Integrate: <slug> (round n)" card; this
+#                                one completes (no waiting on its own
+#                                children: a link the wrong way round
+#                                deadlocks, and a card can't remove links)
 #
 #    weekly timer --> "Retro: <date>" card (retro) --> team skills + report
 #
@@ -125,6 +129,9 @@ let
         ];
         # Only a handful of tools; nothing worth hiding behind tool_search.
         tools.tool_search.enabled = "off";
+        # Board rules the instructions alone didn't hold (see the plugin's
+        # header): reviews go to QA, and no card waits on its own children.
+        plugins.enabled = [ "build-team-guards" ];
         # One skill library for the whole team: every profile loads it, and
         # skills any of them saves (or the retro rewrites) land in it rather
         # than in that profile's own skills directory. The skill tools run in
@@ -183,6 +190,11 @@ let
       lost; only files survive.
     - A real blocker (the brief contradicts itself, something needs a human)
       is a kanban_block with the exact question, not a guess.
+    - A card's `parents` are the cards it waits for: it starts only once
+      every parent is done. Your own card is still running, so a new card
+      that lists it as a parent can't start until you finish. Links can't be
+      removed from inside a card, so get the direction right when you create
+      the card.
     - Report only what you saw. Quote real command output. Never call a
       failed or partial check a pass.
     - `tests/run.sh` in the project is the team's executable acceptance
@@ -293,14 +305,25 @@ let
 
     If QA sends integration back, fix the seams it lists yourself. For
     anything wrong inside a part, or work the plan never covered, re-scope
-    rather than patching it in: update PLAN.md (new or changed checklist
-    items, with the part responsible), create one "Fix: <part>" card per
-    problem for "builder" (and a "Tests: <slug> update" card for "tester"
-    when the checklist changed, as a parent of the fix cards), kanban_link
-    each new card as a parent of this integration card, then kanban_block
-    with kind "dependency" saying what you are waiting for. You resume when
-    they are done. If the same problem comes back a second time, block with
-    kind "needs_input" and ask the human instead.
+    rather than patching it in. Hand the work on instead of waiting for it:
+    1. Update PLAN.md: new or changed checklist items, with the part
+       responsible.
+    2. If the checklist changed, create a "Tests: <slug> update" card for
+       "tester" with no parents.
+    3. Create one "Fix: <part>" card per problem for "builder", parents =
+       the tests update card if there is one, else none.
+    4. Create the next integration card: assignee "lead", title
+       "Integrate: <slug> (round <n>)", parents = every card from steps 2
+       and 3, and a body with the project path and what changed.
+    5. kanban_complete this card, listing the new cards in created_cards and
+       saying in the summary that integration continues on the new card.
+    Never put this card in a new card's parents and never kanban_link to
+    it, and never kanban_block with kind "dependency" to wait for your own
+    fix cards. Board links can't be removed from inside a card, so a
+    link the wrong way round deadlocks both cards until a human steps in.
+    If an "Integrate: <slug> (round <n>)" card already went back for the
+    same problem, block with kind "needs_input" and ask the human instead
+    of starting another round.
 
     ${testsHelp}
 
@@ -697,6 +720,10 @@ in
       lib.mapAttrsToList (name: role: {
         "profiles/${name}/config.yaml" = profileConfig name;
         "profiles/${name}/SOUL.md" = role.soul;
+        "profiles/${name}/plugins/build-team-guards/__init__.py" =
+          ../../../hermes-plugins/build-team-guards/__init__.py;
+        "profiles/${name}/plugins/build-team-guards/plugin.yaml" =
+          ../../../hermes-plugins/build-team-guards/plugin.yaml;
         # Kanban's decompose/assignees read the profile description.
         "profiles/${name}/profile.yaml" = yaml.generate "hermes-${name}-profile.yaml" {
           inherit (role) description;

@@ -14,7 +14,7 @@
 #     backend needs a nix-amd-ai update (Vulkan still works).
 #   * `free -g` "total" -> hardware.amdUnifiedMemory.systemMemoryGiB, after
 #     setting the BIOS iGPU memory (UMA frame buffer) to its minimum.
-#   * compare hardware-configuration.nix with nixos-generate-config's output.
+#   * confirm the installed SSH host key can decrypt the host's SOPS secrets.
 #
 ###############################################################################
 
@@ -37,7 +37,6 @@
     inputs.hardware.nixosModules.framework-desktop-amd-ai-max-300-series
     inputs.nix-amd-ai.nixosModules.default
 
-    ########################### Impermanence ##################################
     ./persistence.nix
   ]
   ++ (map configLib.relativeToRoot [
@@ -53,7 +52,9 @@
     # "hosts/common/optional/homelab-status-page.nix" # Homelab status page
     "hosts/common/optional/services/homelab-beszel-agent.nix" # Homelab Beszel monitoring agent
     "hosts/common/optional/gpg-agent.nix"
-    "hosts/common/optional/services/comin.nix" # follows this repo's main branch from GitHub and switches to it
+    # Enable comin only after this installed-drive configuration reaches main;
+    # the previous main configuration targets a different disk layout.
+    # "hosts/common/optional/services/comin.nix"
     "hosts/common/optional/services/lemonade.nix" # Lemonade wiring: catalog, keys, snapshots
     "hosts/common/optional/services/openssh.nix"
     "hosts/common/optional/services/systemd-failure-pushover.nix"
@@ -66,6 +67,27 @@
     #################### Users to Create ####################
     "hosts/common/users/${configVars.username}"
   ]);
+
+  # The installer uses a separate LUKS partition for swap; both it and root
+  # are unlocked manually at boot.
+  boot.initrd.luks.devices.cryptswap.device =
+    "/dev/disk/by-uuid/e2b288b1-4658-420f-9635-111b01dc57d7";
+
+  services.fwupd.enable = true;
+  hardware.amdgpu.initrd.enable = true;
+  hardware.graphics.extraPackages = with pkgs.rocmPackages; [
+    clr
+    clr.icd
+    rocblas
+    rocrand
+    rocsolver
+    rocminfo
+    rocm-runtime
+    rocm-smi
+    rpp
+    pkgs.libdrm
+  ];
+  environment.variables.ROCM_PATH = "${pkgs.rocmPackages.clr}";
 
   # ROCm instead of CUDA: AMD APU
   hardware.nvidia-container-toolkit.enable = lib.mkForce false;
@@ -83,10 +105,10 @@
   # Let the iGPU borrow most of the 192 GB. ONLY together with the BIOS iGPU
   # memory at its minimum - see hosts/common/optional/amd-unified-memory.nix.
   # 168 GiB fits the largest catalog models (~115-160 GB) with their KV cache,
-  # and leaves ~22 GiB for the OS and remote Nix builds. It is a ceiling, not
+  # and leaves ~20 GiB for the OS and remote Nix builds. It is a ceiling, not
   # a reservation: with no model loaded, builds can use all of it.
   hardware.amdUnifiedMemory.gpuMemoryGiB = 168;
-  hardware.amdUnifiedMemory.systemMemoryGiB = 190; # TODO: confirm with `free -g` on first boot
+  hardware.amdUnifiedMemory.systemMemoryGiB = 188; # `free -g` with minimum BIOS UMA
 
   # Same AMD AI stack as barliman, minus what bill doesn't need: no Strata
   # (barliman runs the small packed Flash-Next; bill serves the full GGUF),
@@ -116,6 +138,11 @@
     "builtin.Qwen3.5-122B-A10B-MTP-GGUF".ctx_size = 131072;
     "builtin.gpt-oss-120b-mxfp-GGUF".ctx_size = 131072;
   };
+
+  # Defer the large model downloads until the storage pool is ready.
+  systemd.services.lemond-models.wantedBy = lib.mkForce [ ];
+  systemd.services.lemonade-extra-snapshots.wantedBy = lib.mkForce [ ];
+  systemd.timers.lemonade-refresh.wantedBy = lib.mkForce [ ];
 
   # Remote builder: builds run whenever another machine asks, so keep them
   # from starving inference of CPU time and disk bandwidth.
