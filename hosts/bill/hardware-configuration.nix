@@ -13,6 +13,7 @@
   boot.kernelModules = [ "kvm-amd" ];
   boot.extraModulePackages = [ ];
 
+  boot.initrd.systemd.tpm2.enable = true;
   boot.initrd.luks.devices."cryptroot".device = "/dev/disk/by-uuid/ced1c254-c6b9-4efc-b0d7-1e5b740f146d";
 
   fileSystems."/" =
