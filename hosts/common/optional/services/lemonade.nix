@@ -145,7 +145,15 @@ let
       fi
 
       while IFS=$'\t' read -r repo dir pattern; do
-        if ! compgen -G "$dir/$pattern" >/dev/null; then
+        # The include pattern is a glob; compgen is not in non-interactive bash.
+        found=
+        for f in "$dir"/$pattern; do
+          if [ -e "$f" ]; then
+            found=1
+            break
+          fi
+        done
+        if [ -z "$found" ]; then
           status=1
           echo "MISSING: snapshot $repo: $pattern (lemonade-extra-snapshots fetches it)"
         fi
