@@ -35,14 +35,17 @@
 #     `nix build nixpkgs#...` (registry lookup) and new, uncached inputs.
 #
 #  What it CAN do: build with Nix (allowed-users, not trusted-users), edit
-#  and `git add` in its own clone, and later reach test targets with an SSH
-#  key it alone holds. Whatever can run `nixos-rebuild test` on a target is
-#  root on that target, so the list of test targets is the real blast radius.
+#  and `git add` in its own clone, and open SSH (port 22 only) to the hosts in
+#  `targets`, with a key it alone holds (`targetKeySecret`). There it logs in
+#  as the account hosts/common/optional/services/agent-target.nix creates: no
+#  sudo, no root-equivalent groups, only the access each target grants. The
+#  list of targets, and what each grants, is the real blast radius.
 #
 ###############################################################################
 
 {
   config,
+  configVars,
   inputs,
   lib,
   pkgs,
@@ -66,6 +69,24 @@ let
           inherit input;
         }) (builtins.attrValues (item.input.inputs or { }));
     }
+  );
+
+  targetAddress =
+    name:
+    configVars.networking.subnets.${name}.ip
+      or (throw "services.agent-worker.targets: no configVars.networking.subnets.${name}.ip");
+  # The worker's own SSH client config: a short name per target. Root-owned
+  # in the store, which OpenSSH accepts for a user's config.
+  targetSshConfig = pkgs.writeText "agent-worker-ssh-config" (
+    lib.concatMapStrings (name: ''
+      Host ${name}
+        HostName ${targetAddress name}
+        User ${cfg.targetUser}
+        IdentityFile ${cfg.home}/.ssh/id_ed25519
+        IdentitiesOnly yes
+        StrictHostKeyChecking accept-new
+
+    '') cfg.targets
   );
 
   # Login from this machine only, and nothing tunnelled through it.
@@ -116,6 +137,39 @@ in
         the key the agent's SSH terminal backend uses. With none, nobody can
         log in as the worker.
       '';
+    };
+
+    targets = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [
+        "durin"
+        "feanor"
+      ];
+      description = ''
+        Hosts (names under configVars.networking.subnets) the worker may SSH
+        to, on port 22 and nothing else. Each must import agent-target.nix,
+        which creates the account the key logs in to. `ssh <name>` works from
+        the worker's shell.
+      '';
+    };
+
+    targetKeySecret = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "homelab/agent-worker/ssh-key";
+      description = ''
+        sops secret holding the private key (OpenSSH ed25519, no passphrase)
+        for the targets, installed as the worker's ~/.ssh/id_ed25519 and
+        readable by it alone. Its public half is agent-target.nix's
+        publicKeyFile.
+      '';
+    };
+
+    targetUser = lib.mkOption {
+      type = lib.types.str;
+      default = "hermes-agent";
+      description = "Account name on the targets (agent-target.nix's `user`).";
     };
 
     packages = lib.mkOption {
@@ -195,11 +249,33 @@ in
         assertion = config.networking.firewall.enable && !config.networking.nftables.enable;
         message = "services.agent-worker blocks the worker's network with iptables rules; it needs networking.firewall with the iptables backend.";
       }
+      {
+        assertion = cfg.targets == [ ] || cfg.targetKeySecret != null;
+        message = "services.agent-worker.targets needs targetKeySecret (the key the worker logs in to them with).";
+      }
+    ];
+
+    sops.secrets = lib.mkIf (cfg.targetKeySecret != null) {
+      ${cfg.targetKeySecret} = {
+        owner = cfg.user;
+        group = cfg.user;
+        mode = "0400";
+        path = "${cfg.home}/.ssh/id_ed25519";
+      };
+    };
+    # `d` also fixes owner and mode if sops created the directory first.
+    systemd.tmpfiles.rules = lib.optionals (cfg.targets != [ ]) [
+      "d ${cfg.home}/.ssh 0700 ${cfg.user} ${cfg.user} -"
+      "L+ ${cfg.home}/.ssh/config - - - - ${targetSshConfig}"
     ];
     networking.firewall.extraCommands = ''
       ip46tables -N agent-worker-out 2>/dev/null || ip46tables -F agent-worker-out
       ip46tables -A agent-worker-out -o lo -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN
-      ip46tables -A agent-worker-out -j REJECT
+      ${
+        lib.concatMapStrings (name: ''
+          iptables -A agent-worker-out -p tcp -d ${targetAddress name} --dport 22 -j RETURN
+        '') cfg.targets
+      }      ip46tables -A agent-worker-out -j REJECT
       ip46tables -D OUTPUT -m owner --uid-owner ${cfg.user} -j agent-worker-out 2>/dev/null || true
       ip46tables -I OUTPUT -m owner --uid-owner ${cfg.user} -j agent-worker-out
     '';

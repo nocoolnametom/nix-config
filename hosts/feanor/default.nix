@@ -86,6 +86,7 @@ in
     "hosts/common/optional/homelab-ca.nix" # Install homelab CA certificate
     "hosts/common/optional/homelab-status-page.nix"
     "hosts/common/optional/services/homelab-beszel-agent.nix"
+    "hosts/common/optional/services/agent-target.nix" # SSH account for the homelab's agents
     "hosts/common/optional/services/kanidm.nix"
     "hosts/common/optional/services/docker.nix"
     "hosts/common/optional/services/docker/podfetch.nix"
@@ -473,4 +474,10 @@ in
   ];
 
   system.stateVersion = "26.05";
+
+  # SSH account for the homelab's agents (from barliman's agent-worker).
+  # Logs only for now. The library is for reading; grant it once it's clear
+  # the media group can't write to it (otherwise give read-only access some
+  # other way) and pick a writablePaths staging area for ingests.
+  services.agent-target.groups = [ "systemd-journal" ];
 }

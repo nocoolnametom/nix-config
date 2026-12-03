@@ -138,14 +138,14 @@
     };
   };
 
-  # The Hermes worker's model until bill is wired up is machinePrimaryLLMs.barliman.worker (Qwen3.6
-  # 35B-A3B on Lemonade's llama.cpp recipe). Its output cap is llama-server's
-  # --n-predict as a server default: Hermes leaves max_tokens unset, so the
-  # default applies and bounds a looping run. 32768 is the cap the Ollama
-  # worker variant used; the longest reply seen was ~7K tokens. Strata
-  # (Qwen3.8-Flash-Next) can't take this flag through lemond, so it isn't used.
+  # machinePrimaryLLMs.barliman.worker (Qwen3.6 35B-A3B on Lemonade's llama.cpp
+  # recipe), served at a 131K window. It used to carry an output cap
+  # (--n-predict 32768) from when it ran Hermes's worker profile; that profile
+  # now runs the uncapped -hermes model, so the cap is gone. llamacpp_args is
+  # set to empty rather than dropped because nix-amd-ai's reconcile merge never
+  # deletes a key from recipe_options.json: without it the old cap would stay.
   hardware.amd-npu.lemonade.recipeOptions."builtin.Qwen3.6-35B-A3B-MTP-GGUF" = {
-    llamacpp_args = "--n-predict 32768";
+    llamacpp_args = "";
     ctx_size = 131072;
   };
 
@@ -160,6 +160,16 @@
   # The harness boots changed hosts as throwaway VMs to check them (PLAN.md,
   # Phase 2).
   services.agent-worker.vmTests.enable = true;
+  # Homelab hosts the agents may SSH to (each imports agent-target.nix, which
+  # sets what the account there can reach), with the key only agent-worker
+  # can read. Its public half: hosts/common/users/<user>/keys/hermes_agent_ed25519.pub.
+  services.agent-worker.targets = [
+    "durin"
+    "feanor"
+    "smeagol"
+    "estel"
+  ];
+  services.agent-worker.targetKeySecret = "homelab/agent-worker/ssh-key";
   # Headless-Chromium checker for the Hermes build team's QA profile
   # (home/tdoggett/common/optional/services/hermes-build-team.nix), whose
   # shell runs as agent-worker. Added to the user's own packages so the

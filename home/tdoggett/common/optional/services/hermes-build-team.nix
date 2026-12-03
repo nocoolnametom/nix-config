@@ -72,6 +72,8 @@ let
       user = "agent-worker";
       home = "/var/lib/agent-worker";
     };
+  # Homelab hosts the worker may SSH to (agent-worker.nix's targets).
+  remoteTargets = worker.targets or [ ];
   hostPrimaryLLMs = pkgs.my-sd-models.machinePrimaryLLMs.${osConfig.networking.hostName} or { };
 
   yaml = pkgs.formats.yaml { };
@@ -151,9 +153,23 @@ let
 
     - The project for a job lives in its own directory under
       `${cfg.projectsRoot}/`. The card body names it. Use absolute paths.
-    - Your shell has no network at all. Everything must work offline: no
-      CDNs, web fonts, remote images or package downloads. Nix builds still
-      work.
+    - Your shell has no internet. Everything must work offline: no CDNs,
+      web fonts, remote images or package downloads. Nix builds still work.
+    ${
+      if remoteTargets == [ ] then
+        "- Your shell can't reach any other machine either."
+      else
+        ''
+          - The one exception: `ssh <host> <command>` reaches these homelab
+            machines: ${lib.concatStringsSep ", " remoteTargets}. You log in
+            as an unprivileged account with no sudo; each machine grants it
+            only some data (try, and report what is denied rather than
+            working around it). Use it to read state, move data and run
+            jobs, never to change a machine's setup: that goes through
+            nix-config, by a human. If a task needs access you don't have,
+            kanban_block with kind "capability" naming the host, the path
+            and what you need to do there.''
+    }
     - You start with a fresh context. Everything you know comes from the card
       (title, body, parent results, comments) and from the project files.
       Read `PLAN.md` and `NOTES.md` in the project before doing anything else.
@@ -561,6 +577,18 @@ in
       defaultText = lib.literalExpression "services.hermes-agent.settings.model.context_length or 131072";
       description = "Context window the server gives the model. Hermes compacts at half of it.";
     };
+    environmentFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = lib.literalExpression ''config.sops.templates."hermes-build-team.env".path'';
+      description = ''
+        Path to an env file holding LEMONADE_API_KEY (the key every provider
+        here uses), installed as each role profile's .env on every switch.
+        Hermes isolates credentials per profile, so a profile without its own
+        .env gets HTTP 401 from Lemonade even though the main profile has the
+        key.
+      '';
+    };
     sshKey = lib.mkOption {
       type = lib.types.str;
       default = "${config.home.homeDirectory}/.ssh/id_agent_worker";
@@ -634,10 +662,32 @@ in
 
     assertions = [
       {
+        assertion = cfg.environmentFile != null;
+        message = "hermes-build-team.nix needs services.hermes-build-team.environmentFile (an env file with LEMONADE_API_KEY): Hermes gives each profile only its own .env, so the roles can't reach Lemonade without it.";
+      }
+      {
         assertion = hasWorker;
         message = "hermes-build-team.nix needs services.agent-worker on the host (hosts/common/optional/services/agent-worker.nix).";
       }
     ];
+
+    # Kanban workers are children of the gateway (hermes-agent.service), and
+    # upstream's unit sets PrivateTmp. A user service can only get a private
+    # /tmp inside a user namespace that maps nothing but the user's own uid,
+    # so there root-owned files look owned by nobody, and OpenSSH refuses
+    # Home Manager's ~/.ssh/config (a symlink into the root-owned store) with
+    # "Bad owner or permissions". Hermes's SSH terminal backend has no way to
+    # skip that file, so with PrivateTmp no role here can open a shell.
+    systemd.user.services.hermes-agent.Service.PrivateTmp = lib.mkForce false;
+
+    # After hermesAgentSetup, which creates the profile directories.
+    home.activation.hermesBuildTeamEnv = lib.mkIf (cfg.environmentFile != null) (
+      lib.hm.dag.entryAfter [ "hermesAgentSetup" ] (
+        lib.concatMapStrings (name: ''
+          run install -m 0600 ${lib.escapeShellArg cfg.environmentFile} ${lib.escapeShellArg "${config.services.hermes-agent.hermesHome}/profiles/${name}/.env"}
+        '') (builtins.attrNames roles)
+      )
+    );
 
     services.hermes-agent.hermesHomeFiles = lib.mkMerge (
       lib.mapAttrsToList (name: role: {

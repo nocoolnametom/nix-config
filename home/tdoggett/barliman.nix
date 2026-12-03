@@ -219,6 +219,7 @@ in
     in
     {
       extraProviders = billProviders;
+      environmentFile = config.sops.templates."hermes-build-team.env".path;
       visionModel = hostPrimaryLLMs.hermesFast;
       roleModels = {
         builder = {
@@ -289,6 +290,12 @@ in
   # slack-sentry profile environment: Hermes v0.23.3 enforces per-profile
   # credential isolation, so this profile needs its own .env with LEMONADE_API_KEY.
   sops.templates."hermes-slack-sentry.env".content = ''
+    LEMONADE_API_KEY=${config.sops.placeholder."homelab/lemonade/api-key"}
+  '';
+
+  # The build team's profiles (lead, tester, builder, qa, retro): the same
+  # per-profile credential isolation, so each gets this as its own .env.
+  sops.templates."hermes-build-team.env".content = ''
     LEMONADE_API_KEY=${config.sops.placeholder."homelab/lemonade/api-key"}
   '';
 
@@ -871,8 +878,9 @@ in
       Type = "oneshot";
       KillMode = "process";
       ExecStart = "${slkBgLauncher}/bin/slk-bg-launcher";
-      # tmux socket in the shared runtime dir, not /tmp: hermes-agent.service
-      # runs with PrivateTmp=yes and could not otherwise see the server.
+      # tmux socket in the shared runtime dir, not /tmp, so it doesn't depend
+      # on hermes-agent.service sharing /tmp (upstream gives it PrivateTmp;
+      # hermes-build-team.nix turns that off).
       Environment = [ "TMUX_TMPDIR=/run/user/1000" ];
     };
     Install.WantedBy = [ "default.target" ];

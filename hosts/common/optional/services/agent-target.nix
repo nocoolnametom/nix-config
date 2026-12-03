@@ -1,0 +1,169 @@
+###############################################################################
+#
+#  agent-target - an SSH account on this host for the homelab's AI agents
+#
+#  The agents' shells run sandboxed as agent-worker on the agent host (see
+#  hosts/common/optional/services/agent-worker.nix). That user holds one SSH
+#  key, and may open SSH connections to the hosts listed in its `targets`
+#  and nowhere else. Importing this module makes a host one of those
+#  targets: it adds the account the key logs in to.
+#
+#  What the account gets, by construction:
+#   - login only with the agent key, only from the agent host's address, and
+#     with no forwarding of ports, agents or X11, so it can't be used as a
+#     hop to anywhere else;
+#   - no sudo, and no group that is root by another name (wheel, docker,
+#     podman, libvirtd, disk, ...): an assertion refuses those;
+#   - the host's limited-access data only when `allowLimitedAccess` says so;
+#   - its own home, and the `writablePaths` the host lists, owned by it.
+#  Everything else is what any unprivileged local user can read.
+#
+#  What it is for: reading state, moving data, running jobs. Not for
+#  changing the host: whatever can run nixos-rebuild here is root here, so
+#  configuration changes go through nix-config (an agent prepares a branch,
+#  a human merges it, comin deploys).
+#
+###############################################################################
+{
+  config,
+  lib,
+  configLib,
+  configVars,
+  ...
+}:
+let
+  cfg = config.services.agent-target;
+
+  # Groups that hand out root, or everything a root could read, under
+  # another name.
+  rootEquivalentGroups = [
+    "wheel"
+    "root"
+    "docker"
+    "podman"
+    "libvirtd"
+    "lxd"
+    "incus-admin"
+    "disk"
+    "kvm"
+    "adm"
+    "shadow"
+    "sudo"
+    "nixbld"
+    "keys"
+  ];
+  # The owner's limited-access tier (see AGENTS.md).
+  limitedAccessGroups = [ "datadat" ];
+
+  # `restrict` turns off every forwarding and the pty; Hermes's SSH backend
+  # runs commands without one.
+  keyOptions = ''from="${lib.concatStringsSep "," cfg.allowFrom}",restrict'';
+in
+{
+  options.services.agent-target = {
+    enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Add the account the homelab's agents log in to over SSH.";
+    };
+
+    user = lib.mkOption {
+      type = lib.types.str;
+      default = "hermes-agent";
+      description = "Name of the account, and of its own group.";
+    };
+
+    home = lib.mkOption {
+      type = lib.types.str;
+      default = "/var/lib/${cfg.user}";
+      defaultText = lib.literalExpression ''"/var/lib/''${services.agent-target.user}"'';
+      description = ''
+        Home directory. It can be ephemeral on impermanence hosts: the
+        account keeps nothing there that has to survive a reboot.
+      '';
+    };
+
+    publicKeyFile = lib.mkOption {
+      type = lib.types.path;
+      default = configLib.relativeToRoot "hosts/common/users/${configVars.username}/keys/hermes_agent_ed25519.pub";
+      defaultText = lib.literalExpression "hosts/common/users/<username>/keys/hermes_agent_ed25519.pub";
+      description = "Public half of the agent-worker's SSH key.";
+    };
+
+    allowFrom = lib.mkOption {
+      type = lib.types.nonEmptyListOf lib.types.str;
+      default = [ configVars.networking.subnets.barliman.ip ];
+      defaultText = lib.literalExpression "[ configVars.networking.subnets.barliman.ip ]";
+      description = "Addresses the agent may log in from: the agent host's.";
+    };
+
+    groups = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "media" ];
+      description = ''
+        Extra groups, for data the agents should reach on this host. A group
+        gives whatever the group has: if its files are group-writable, the
+        agent can change them, so prefer `writablePaths` for write access to
+        a specific place. Root-equivalent groups are refused.
+      '';
+    };
+
+    writablePaths = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "/srv/downloads/agent-staging" ];
+      description = ''
+        Directories created (if missing) and owned by the account, mode 0750,
+        group the account's own: places it may write, such as a staging area
+        next to data it may only read.
+      '';
+    };
+
+    allowLimitedAccess = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Allow the limited-access group in `groups`.";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = !lib.any (g: lib.elem g rootEquivalentGroups) cfg.groups;
+        message = "services.agent-target.groups: ${lib.concatStringsSep ", " (lib.intersectLists rootEquivalentGroups cfg.groups)} would make the agent account root (or able to read what root can).";
+      }
+      {
+        assertion = cfg.allowLimitedAccess || !lib.any (g: lib.elem g limitedAccessGroups) cfg.groups;
+        message = "services.agent-target.groups includes the limited-access group; set allowLimitedAccess = true if that is intended.";
+      }
+      {
+        assertion = config.services.openssh.enable;
+        message = "services.agent-target needs services.openssh on this host.";
+      }
+    ];
+
+    users.groups.${cfg.user} = { };
+    users.users.${cfg.user} = {
+      isNormalUser = true;
+      group = cfg.user;
+      extraGroups = cfg.groups;
+      home = cfg.home;
+      createHome = true;
+      homeMode = "700";
+      openssh.authorizedKeys.keys = [
+        "${keyOptions} ${lib.removeSuffix "\n" (builtins.readFile cfg.publicKeyFile)}"
+      ];
+      # No user services; see the same setting in agent-worker.nix.
+      linger = false;
+    };
+
+    # openssh.nix sets AllowGroups with lib.mkDefault [ "wheel" ]: defining it
+    # at the same priority merges the lists instead of replacing them (which
+    # would lock out every wheel user). AllowUsers merges normally.
+    services.openssh.settings.AllowGroups = lib.mkDefault [ cfg.user ];
+    services.openssh.settings.AllowUsers = map (ip: "${cfg.user}@${ip}") cfg.allowFrom;
+
+    systemd.tmpfiles.rules = map (path: "d ${path} 0750 ${cfg.user} ${cfg.user} -") cfg.writablePaths;
+  };
+}

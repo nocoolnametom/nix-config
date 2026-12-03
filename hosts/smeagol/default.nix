@@ -40,6 +40,7 @@ in
     "hosts/common/optional/homelab-ca.nix" # Install homelab CA certificate
     "hosts/common/optional/homelab-status-page.nix" # Homelab status page
     "hosts/common/optional/services/homelab-beszel-agent.nix" # Homelab Beszel monitoring agent
+    "hosts/common/optional/services/agent-target.nix" # SSH account for the homelab's agents
     "hosts/common/optional/services/comfyui/default.nix"
     "hosts/common/optional/services/docker.nix"
     "hosts/common/optional/services/komodo-periphery.nix" # containers visible in Komodo (feanor)
@@ -462,4 +463,8 @@ in
   system.stateVersion = "25.05";
 
   users.users.root.initialHashedPassword = "$y$j9T$kJlllzou9ACSf/q6LFgPi.$A49llCkktVbbfOHVvdjSRnPD27.jg4xSYaLlG5p9t5A";
+
+  # SSH account for the homelab's agents (from barliman's agent-worker).
+  # Logs only; never the docker group, which is root.
+  services.agent-target.groups = [ "systemd-journal" ];
 }

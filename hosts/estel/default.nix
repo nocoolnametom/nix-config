@@ -38,6 +38,7 @@
     # Audiobookshelf runs on feanor since 2026-10-05, next to its libraries.
     "hosts/common/optional/services/homelab-beszel-hub.nix"
     "hosts/common/optional/services/homelab-beszel-agent.nix"
+    "hosts/common/optional/services/agent-target.nix" # SSH account for the homelab's agents
     "hosts/common/optional/services/homelab-smokeping.nix" # Wi-Fi investigation, see docs/wifi-diagnostics.md
     "hosts/common/optional/services/hue-bridge-watchdog.nix" # power-cycles the Hue bridge via Hubitat when it drops off
     # "hosts/common/optional/services/ddclient.nix" # Disabled - HAProxy routes traffic through bombadil
@@ -294,4 +295,8 @@
   system.stateVersion = "25.05";
 
   users.users.root.initialHashedPassword = "$y$j9T$5SGpsUDjjH9wZ61QMwXf0.$C.cQnNS.mmXLEQ34/cqfpU.LXJ0BydbEFr4oukpn8u/";
+
+  # SSH account for the homelab's agents (from barliman's agent-worker).
+  # Logs only: this host holds the certificates and the public entry point.
+  services.agent-target.groups = [ "systemd-journal" ];
 }

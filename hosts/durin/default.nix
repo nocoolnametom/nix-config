@@ -38,6 +38,7 @@ in
     "hosts/common/optional/homelab-ca.nix" # Install homelab CA certificate
     "hosts/common/optional/homelab-status-page.nix" # Homelab status page
     "hosts/common/optional/services/homelab-beszel-agent.nix" # Homelab Beszel monitoring agent
+    "hosts/common/optional/services/agent-target.nix" # SSH account for the homelab's agents
 
     # GPG Agent with SSH support
     "hosts/common/optional/gpg-agent.nix"
@@ -268,4 +269,14 @@ in
 
   # Root password placeholder (keep, remove, or replace as you prefer)
   users.users.root.initialHashedPassword = "";
+
+  # SSH account for the homelab's agents (from barliman's agent-worker).
+  # media: the downloads under /arkenstone/deluge are deluge:media and
+  # group-writable, which is what moving finished downloads needs. No staging
+  # directory (writablePaths) yet: /arkenstone isn't mounted at the moment,
+  # and tmpfiles would create it on the root disk instead.
+  services.agent-target.groups = [
+    "media"
+    "systemd-journal"
+  ];
 }
