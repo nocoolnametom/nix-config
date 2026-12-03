@@ -52,12 +52,14 @@ let
   };
   # Window bill serves its planning model with (hosts/bill/default.nix, recipeOptions)
   billContextLength = 131072;
-  # Window the "hermes" role models are served with, on both hosts
-  # (recipe_options.ctx_size of the *-hermes entries in my-sd-models).
-  hermesRoleContextLength = 262144;
-  # Window the "hermesFast" role model (Inkling-2-Mini-GGUF-hermes) is served
-  # with (its recipe_options.ctx_size in my-sd-models)
-  inklingContextLength = 131072;
+  # Windows the Hermes-tuned models are served with (recipe_options.ctx_size
+  # of their entries in my-sd-models). barliman's two are 96K, not their
+  # maximum, so the build team's pair fits in GPU memory together; bill has
+  # the memory to serve its own at the full 262K.
+  hermesRoleContextLength = 98304;
+  billHermesContextLength = 262144;
+  # The "hermesFast" role model (Inkling-2-Mini-GGUF-hermes)
+  inklingContextLength = 98304;
 
   # The worker profile's model: the Hermes-tuned model (the "hermes" role) -
   # bill's once bill is in service, else barliman's own, at its full window.
@@ -67,7 +69,7 @@ let
       {
         provider = "bill-lemonade";
         default = billPrimaryLLMs.hermes;
-        context_length = hermesRoleContextLength;
+        context_length = billHermesContextLength;
       }
     else
       {
@@ -199,12 +201,14 @@ in
   ];
 
   # The team runs on two models, so both stay loaded next to each other in
-  # barliman's ~52 GB of GPU memory (Lemonade holds at most three) instead of
-  # swapping at every hand-off:
+  # barliman's GPU memory instead of swapping at every hand-off. Both are
+  # served at 96K with an 8-bit KV cache: together 47.7 GB of 55.8 (85%),
+  # under Lemonade's 90% pressure line (measured 2026-12-03; at 131K the pair
+  # crossed it and evicted each other after every response).
   #  * builders: the "hermes" role (Qwen3.8-27B plus harness-hub's Hermes
-  #    LoRA, 17.7 GB, served at its full 262K window);
+  #    LoRA);
   #  * everyone else, and screenshot reading: the "hermesFast" role
-  #    (Inkling-2-Mini plus its Hermes LoRA, 17.6 GB, 131K window). A
+  #    (Inkling-2-Mini plus its Hermes LoRA). A
   #    different model from the builders', so tests and reviews don't share
   #    their blind spots.
   # Once bill is in service, the lead, QA and retro (the judgement calls)
