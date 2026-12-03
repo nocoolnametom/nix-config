@@ -583,7 +583,7 @@ in
       example = lib.literalExpression ''config.sops.templates."hermes-build-team.env".path'';
       description = ''
         Path to an env file holding LEMONADE_API_KEY (the key every provider
-        here uses), installed as each role profile's .env on every switch.
+        here uses), linked as each role profile's .env on every switch.
         Hermes isolates credentials per profile, so a profile without its own
         .env gets HTTP 401 from Lemonade even though the main profile has the
         key.
@@ -681,10 +681,14 @@ in
     systemd.user.services.hermes-agent.Service.PrivateTmp = lib.mkForce false;
 
     # After hermesAgentSetup, which creates the profile directories.
+    # A symlink, not a copy: a sops template is rendered by sops-nix's user
+    # service, which runs after this activation step, so a template new in
+    # this generation doesn't exist yet when it runs (a copy failed the
+    # switch). The link resolves once it's rendered and follows re-renders.
     home.activation.hermesBuildTeamEnv = lib.mkIf (cfg.environmentFile != null) (
       lib.hm.dag.entryAfter [ "hermesAgentSetup" ] (
         lib.concatMapStrings (name: ''
-          run install -m 0600 ${lib.escapeShellArg cfg.environmentFile} ${lib.escapeShellArg "${config.services.hermes-agent.hermesHome}/profiles/${name}/.env"}
+          run ln -sfn ${lib.escapeShellArg cfg.environmentFile} ${lib.escapeShellArg "${config.services.hermes-agent.hermesHome}/profiles/${name}/.env"}
         '') (builtins.attrNames roles)
       )
     );
