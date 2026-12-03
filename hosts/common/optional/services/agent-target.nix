@@ -15,7 +15,8 @@
 #   - no sudo, and no group that is root by another name (wheel, docker,
 #     podman, libvirtd, disk, ...): an assertion refuses those;
 #   - the host's limited-access data only when `allowLimitedAccess` says so;
-#   - its own home, and the `writablePaths` the host lists, owned by it.
+#   - its own home, and the `writablePaths` the host lists, owned by it;
+#   - use of the Nix daemon as an untrusted user, for `nix shell` tools.
 #  Everything else is what any unprivileged local user can read.
 #
 #  What it is for: reading state, moving data, running jobs. Not for
@@ -171,6 +172,12 @@ in
       # No user services; see the same setting in agent-worker.nix.
       linger = false;
     };
+
+    # Use the Nix daemon without being trusted, so the agents can take a
+    # missing tool from nixpkgs for one command (`nix shell nixpkgs#foo`).
+    # Core allows only @wheel; this list merges with it. Untrusted users
+    # can't change substituters or other daemon settings.
+    nix.settings.allowed-users = [ cfg.user ];
 
     # openssh.nix sets AllowGroups with lib.mkDefault [ "wheel" ]: defining it
     # at the same priority merges the lists instead of replacing them (which

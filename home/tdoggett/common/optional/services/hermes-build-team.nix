@@ -162,6 +162,16 @@ let
       `${cfg.projectsRoot}/`. The card body names it. Use absolute paths.
     - Your shell has no internet. Everything must work offline: no CDNs,
       web fonts, remote images or package downloads. Nix builds still work.
+    - Every machine here runs NixOS, and the Nix daemon fetches from the
+      binary cache for you. For a tool that isn't on your PATH, don't
+      install anything and don't write around it: run it from nixpkgs for
+      that command, `nix shell nixpkgs#<pkg> -c <cmd> ...` (several:
+      `nix shell nixpkgs#a nixpkgs#b -c ...`), or `nix-shell -p <pkg> --run
+      '<cmd>'`. `nixpkgs` is pinned locally, so no download of nixpkgs
+      itself. Find package names with `nix search nixpkgs <word>`. This
+      works the same over ssh on the homelab machines below. Never put the
+      data you work on into the Nix store (`nix store add`, a derivation
+      that copies it in): every user on that machine can read the store.
     ${
       if remoteTargets == [ ] then
         "- Your shell can't reach any other machine either."
