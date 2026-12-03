@@ -14,6 +14,12 @@
   # Do not delete existing Home Manager files when enabling persistence.
   home-manager.backupCommand = lib.mkForce null;
 
+  # systemd-pcrlock saves its policy by writing a temp file and renaming it over
+  # the old one. A rename onto a bind-mounted *file* fails with EBUSY, so the
+  # policy in the TPM moved on while the persisted copy stayed stale. Keep the
+  # policy inside a persisted *directory* instead, where rename works.
+  boot.lanzaboote.measuredBoot.pcrlockPolicy = "/var/lib/pcrlock-policy/pcrlock.json";
+
   assertions = [
     {
       assertion =
@@ -112,6 +118,8 @@
       "/var/lib/fwupd"
       "/var/lib/sbctl"
       "/var/lib/auto-cryptenroll"
+      "/var/lib/pcrlock.d"
+      "/var/lib/pcrlock-policy"
       "/var/lib/NetworkManager"
       "/var/lib/nixos"
       "/var/lib/nixpkgs-downgrade-guard"
