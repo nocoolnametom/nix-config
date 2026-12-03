@@ -476,8 +476,14 @@ in
   system.stateVersion = "26.05";
 
   # SSH account for the homelab's agents (from barliman's agent-worker).
-  # Logs only for now. The library is for reading; grant it once it's clear
-  # the media group can't write to it (otherwise give read-only access some
-  # other way) and pick a writablePaths staging area for ingests.
-  services.agent-target.groups = [ "systemd-journal" ];
+  # datadat: read access to the limited-access library (granted 2026-12-03 for
+  # the manga ingest). Private/ is syncthing:datadat 0750, so this reads but
+  # can't write; placing files in the library stays a step the owner approves.
+  # This covers everything in that tier on feanor, not just Manga: drop it
+  # again once the ingest no longer needs it.
+  services.agent-target.allowLimitedAccess = true;
+  services.agent-target.groups = [
+    "datadat"
+    "systemd-journal"
+  ];
 }
