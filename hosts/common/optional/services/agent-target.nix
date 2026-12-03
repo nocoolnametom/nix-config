@@ -117,7 +117,8 @@ in
       description = ''
         Directories created (if missing) and owned by the account, mode 0750,
         group the account's own: places it may write, such as a staging area
-        next to data it may only read.
+        next to data it may only read. Each is created only once the
+        filesystem holding it is mounted, so paths on `nofail` disks are safe.
       '';
     };
 
@@ -177,6 +178,23 @@ in
     services.openssh.settings.AllowGroups = lib.mkDefault [ cfg.user ];
     services.openssh.settings.AllowUsers = map (ip: "${cfg.user}@${ip}") cfg.allowFrom;
 
-    systemd.tmpfiles.rules = map (path: "d ${path} 0750 ${cfg.user} ${cfg.user} -") cfg.writablePaths;
+    # A service per path rather than tmpfiles: RequiresMountsFor waits for the
+    # disk the path is on, so a path on a `nofail` disk that isn't mounted is
+    # skipped instead of being created on the root filesystem underneath it.
+    systemd.services = lib.listToAttrs (
+      lib.imap0 (
+        i: path:
+        lib.nameValuePair "agent-target-path-${toString i}" {
+          description = "Writable directory for the agent account: ${path}";
+          wantedBy = [ "multi-user.target" ];
+          unitConfig.RequiresMountsFor = [ path ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+          };
+          script = "install -d -m 0750 -o ${cfg.user} -g ${cfg.user} ${lib.escapeShellArg path}";
+        }
+      ) cfg.writablePaths
+    );
   };
 }

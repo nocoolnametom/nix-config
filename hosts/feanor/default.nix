@@ -486,4 +486,8 @@ in
     "datadat"
     "systemd-journal"
   ];
+  # Where agents write finished work bound for the Syncthing library. Same
+  # subvolume as Sync/, so the owner's final mv is a rename, but outside it,
+  # so nothing syncs until the owner moves it in.
+  services.agent-target.writablePaths = [ "/silmaril/syncthing/agent-inbox" ];
 }
