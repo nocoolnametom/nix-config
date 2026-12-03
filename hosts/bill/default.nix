@@ -37,6 +37,9 @@
     inputs.hardware.nixosModules.framework-desktop-amd-ai-max-300-series
     inputs.nix-amd-ai.nixosModules.default
 
+    ############################ Lanzaboote ###################################
+    inputs.lanzaboote.nixosModules.lanzaboote
+
     ./persistence.nix
   ]
   ++ (map configLib.relativeToRoot [
@@ -44,7 +47,7 @@
     "hosts/common/core"
 
     #################### Host-specific Optional Configs ####################
-    "hosts/common/optional/boot/regular_boot.nix" # Don't use with Lanzaboote!
+    "hosts/common/optional/lanzaboote.nix" # Lanzaboote Secure Bootloader
     "hosts/common/optional/homelab-ca.nix" # Install homelab CA certificate
     # Disabled until nix-secrets has homelab-ssl/bill/{key,cert} (its TLS cert
     # for bill.<homeLanDomain>, signed by the homelab CA): the module always
