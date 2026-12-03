@@ -57,6 +57,7 @@ let
 
   # `restrict` turns off every forwarding and the pty; Hermes's SSH backend
   # runs commands without one.
+  agentKey = lib.removeSuffix "\n" (builtins.readFile cfg.publicKeyFile);
   keyOptions = ''from="${lib.concatStringsSep "," cfg.allowFrom}",restrict'';
 in
 {
@@ -85,8 +86,8 @@ in
 
     publicKeyFile = lib.mkOption {
       type = lib.types.path;
-      default = configLib.relativeToRoot "hosts/common/users/${configVars.username}/keys/hermes_agent_ed25519.pub";
-      defaultText = lib.literalExpression "hosts/common/users/<username>/keys/hermes_agent_ed25519.pub";
+      default = configLib.relativeToRoot "hosts/common/users/${configVars.username}/agent-worker-keys/homelab-targets.pub";
+      defaultText = lib.literalExpression "hosts/common/users/<username>/agent-worker-keys/homelab-targets.pub";
       description = "Public half of the agent-worker's SSH key.";
     };
 
@@ -138,6 +139,18 @@ in
         message = "services.agent-target.groups includes the limited-access group; set allowLimitedAccess = true if that is intended.";
       }
       {
+        # The main user's login keys are every file under its keys/ directory
+        # (hosts/common/users/<user>/default.nix). The agent key once sat
+        # there, and logged in as that user - who has sudo - on every host.
+        assertion =
+          !lib.elem agentKey (
+            map (
+              k: lib.removeSuffix "\n" k
+            ) config.users.users.${configVars.username}.openssh.authorizedKeys.keys
+          );
+        message = "services.agent-target: the agent key is also a login key for ${configVars.username}, which would give the agents that account (and its sudo). Keep the key out of hosts/common/users/${configVars.username}/keys/.";
+      }
+      {
         assertion = config.services.openssh.enable;
         message = "services.agent-target needs services.openssh on this host.";
       }
@@ -152,7 +165,7 @@ in
       createHome = true;
       homeMode = "700";
       openssh.authorizedKeys.keys = [
-        "${keyOptions} ${lib.removeSuffix "\n" (builtins.readFile cfg.publicKeyFile)}"
+        "${keyOptions} ${agentKey}"
       ];
       # No user services; see the same setting in agent-worker.nix.
       linger = false;

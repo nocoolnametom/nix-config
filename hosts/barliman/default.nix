@@ -162,7 +162,7 @@
   services.agent-worker.vmTests.enable = true;
   # Homelab hosts the agents may SSH to (each imports agent-target.nix, which
   # sets what the account there can reach), with the key only agent-worker
-  # can read. Its public half: hosts/common/users/<user>/keys/hermes_agent_ed25519.pub.
+  # can read. Its public half: hosts/common/users/<user>/agent-worker-keys/homelab-targets.pub.
   services.agent-worker.targets = [
     "durin"
     "feanor"
