@@ -29,15 +29,20 @@
   # Claude triages what slk sees: LEDs for anything worth seeing, and alerts
   # (phone via ntfy, read aloud in the office) through feanor's n8n. slk itself
   # is kept running by services.slk-watcher.background (darwin config).
+  # Alerts are only read aloud in working hours, outside time off, interviews
+  # and 1:1s (from the calendar), and while someone is at the Mac.
   sops.secrets."homelab/n8n/slack-alerts/webhook-token" = { };
   services.slack-triage = {
-    # Off until the calendar check is in: TODO-slack-triage.md
-    enable = false;
+    enable = true;
+    speech.maxIdleMinutes = 15;
+    # launchd agents don't get the shell's CA bundle, and Claude Code needs it
+    # behind the work network's TLS inspection.
+    environment.NODE_EXTRA_CA_CERTS = "/etc/ssl/certs/ca-certificates.crt";
     ownerName = "Tom";
     selfHandles = configVars.work.slack.selfHandles or [ ];
     selfIds = configVars.work.slack.selfIds or { };
     webhookUrl = "https://${configVars.networking.subdomains.n8n}.${configVars.homeDomain}/webhook/slack-alert";
-    webhookTokenFile = config.sops.secrets."n8n/slack-alerts/webhook-token".path;
+    webhookTokenFile = config.sops.secrets."homelab/n8n/slack-alerts/webhook-token".path;
   };
 
   programs.claude-code.package = pkgs.bleeding.claude-code;

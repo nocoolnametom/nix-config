@@ -323,12 +323,12 @@ in
   # Free registered-Community licence (folders, debug in editor, custom
   # execution data).
   services.n8n.declarative.registrationKeySecret = "homelab/n8n/registration-key";
-  # Triaged Slack alerts: published to ntfy, and read aloud in the office
-  # during working hours (the speaker must be allowed in the Maker API app).
-  # Speech stays off until the Mac triage checks the calendar (meetings, time
-  # off): see TODO-slack-triage.md. Then set it to 653
-  # ("Office speaker").
-  services.n8n.slackAlerts.hubitat.deviceId = null;
+  # Triaged Slack alerts: published to ntfy, and read aloud on the office
+  # speaker during working hours (the speaker must be allowed in the Maker
+  # API app). The sender, the work Mac's Slack triage, already leaves the
+  # spoken text out during meetings and time off; the hours here are a
+  # second check.
+  services.n8n.slackAlerts.hubitat.deviceId = 653;
 
   ######################## Container Layer (Komodo) ###########################
   #

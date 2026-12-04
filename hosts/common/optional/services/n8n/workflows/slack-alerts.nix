@@ -145,7 +145,7 @@ in
 
   config = {
     sops.secrets = {
-      "n8n/slack-alerts/webhook-token" = { };
+      "homelab/n8n/slack-alerts/webhook-token" = { };
       ${ntfyTokenKey} = { };
       "hubitat/maker_api/app_id" = { };
       "hubitat/maker_api/access_token" = { };
@@ -158,7 +158,7 @@ in
         type = "httpHeaderAuth";
         data = {
           name = "Authorization";
-          value = "Bearer ${placeholder."n8n/slack-alerts/webhook-token"}";
+          value = "Bearer ${placeholder."homelab/n8n/slack-alerts/webhook-token"}";
         };
       };
       ${credentialIds.ntfy} = {

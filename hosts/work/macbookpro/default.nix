@@ -106,9 +106,10 @@ in
     sources = {
       slack = {
         bundleIds = [ "com.tinyspeck.slackmacgap" ];
-        # When slk-watcher's background tmux session is alive, slk-watcher
-        # drives Slack LEDs with content-aware colours. Yield to it here so
-        # both agents don't fire on the same notification.
+        # While slk's background tmux session is alive, the Slack triage
+        # (services.slack-triage, Home Manager) drives the Slack LEDs and
+        # blinks only for messages worth seeing. Yield to it here so a plain
+        # Slack notification doesn't blink as well.
         inhibitWhenTmuxSession = "slk-bg";
       };
       email.bundleIds = [ "com.apple.mail" ];
@@ -119,58 +120,18 @@ in
     };
   };
 
-  # Polls slk's SQLite message cache for new messages matching patterns and fires
-  # notify-blink sources distinct from the generic Slack notification.
+  # Keeps slk (the Slack TUI) running so its SQLite message cache stays in
+  # sync. The cache is read by the Slack triage (services.slack-triage in
+  # home/tdoggett/macbookpro.nix), which decides what is worth a blink, a
+  # phone alert or a spoken one.
   #
-  # Requires slk to be open (the TUI syncs the cache; the watcher reads it).
-  # When slk is closed, notification-watcher provides the generic red fallback.
-  #
-  # Source names must exist in `services.notification-leds.sources` (configured in
-  # home/tdoggett/common/optional/notification-leds.nix).
+  # slk-watcher's own blink rules are off (no default source, no sources):
+  # they blinked for every message, and the triage drives the LEDs now. When
+  # slk is not running, notification-watcher's generic Slack blink takes over.
   services.slk-watcher = {
     enable = true;
-    # Check every 30 seconds — responsive without hammering the SQLite file.
-    pollInterval = 30;
-    # Don't re-fire the same source within 60 seconds of the last firing.
-    cooldown = 60;
-    # Fire the generic slack source for every new message so slk is the sole
-    # LED driver when running. notification-watcher yields to this via
-    # inhibitWhenTmuxSession above; when slk stops, notification-watcher
-    # resumes driving the generic red blink automatically.
-    defaultSource = "slack";
-    sources = {
-      # Orange blink when directly @-mentioned or a broadcast goes out.
-      # TODO: fill in your Slack user ID. Find it while slk has synced some channels:
-      #   sqlite3 ~/.local/share/slk/cache.db \
-      #     "SELECT id, name, display_name FROM users WHERE name LIKE '%tdoggett%';"
-      # Once you appear in the cache (after sending a message slk has fetched):
-      #   sqlite3 ~/.local/share/slk/cache.db \
-      #     "SELECT DISTINCT u.id, u.name FROM messages m JOIN users u ON m.user_id = u.id WHERE u.name = 'tdoggett';"
-      mention = {
-        handles = [
-          # "U0YOURSLACKID"   ← replace with your actual Slack user ID
-        ];
-        patterns = [
-          "@here"
-          "@channel"
-        ];
-        notifySource = "slack-mention";
-      };
-
-      # Magenta blink on high-urgency keywords. Extend this list as needed.
-      urgent = {
-        keywords = [
-          "urgent"
-          "outage"
-          "P0"
-          "SEV0"
-          "SEV1"
-          "on fire"
-          "ASAP"
-        ];
-        notifySource = "slack-urgent";
-      };
-    };
+    defaultSource = "";
+    sources = { };
 
     # Keep slk running in a detached tmux session so the message cache stays
     # fresh even when no interactive terminal has slk open.
