@@ -75,9 +75,9 @@
     "/dev/disk/by-uuid/e2b288b1-4658-420f-9635-111b01dc57d7";
 
   boot.lanzaboote.configurationLimit = 4;
-  # Generate update-aware PCR policies; enroll each LUKS volume separately
-  # with its passphrase because its existing TPM token no longer unlocks.
-  boot.lanzaboote.measuredBoot.enable = true;
+  # This firmware's event log causes pcrlock to drop PCRs 4 and 7.
+  # Root and swap use manually enrolled PCR 7 TPM tokens instead.
+  boot.lanzaboote.measuredBoot.enable = false;
 
   services.fwupd.enable = true;
   hardware.amdgpu.initrd.enable = true;
