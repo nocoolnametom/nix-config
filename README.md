@@ -156,6 +156,7 @@ HM-only (in `home/tdoggett/archived/`): vm1
  * [ ] Auto-rebuild personal packages when new stable versions are released
  * [ ] Implement comprehensive documentation and usage examples
  * [ ] Create custom modules for common configuration patterns
+ * [ ] Investigate muting spoken Slack alerts when the office is empty: have the n8n `slack-alerts` workflow read the office motion/presence sensors through Hubitat's Maker API before it speaks (a motion sensor goes inactive when someone sits still, so this wants a true presence sensor or a "motion within N minutes" rule)
 
 ### Infrastructure Improvements 🛠️
  * [ ] Better secrets management workflow
