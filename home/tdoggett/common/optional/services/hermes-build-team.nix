@@ -25,9 +25,10 @@
 #    qa       runs the tests, then explores in headless Chromium, and sends a
 #             card back with a concrete list (kanban_request_changes) or passes
 #             it; files a "Test gap" card for the tester for every miss
-#    retro    weekly: reads the finished and stuck cards, edits the team's
-#             shared skills directly, and writes proposals for what only
-#             nix-config can change (instructions, models, limits)
+#    retro    after each project and weekly: reads the finished and stuck
+#             cards (and the human's notes), edits the team's shared skills
+#             directly, and writes proposals for what only nix-config can
+#             change (instructions, models, limits)
 #
 #  Card flow (all of it on the Kanban board, set up by the lead):
 #
@@ -38,6 +39,8 @@
 #                                         +------ request_changes -------+
 #                                                  (+ test gap card -> tester)
 #    all parts done --> integrate card (lead) --review--> qa --> done
+#                                                                 |
+#          "Retro: project <slug>" card (retro) <--- plugin <-----+
 #                           |
 #                           +--> re-scope: fix cards (builder) --> next
 #                                "Integrate: <slug> (round n)" card; this
@@ -46,6 +49,9 @@
 #                                deadlocks, and a card can't remove links)
 #
 #    weekly timer --> "Retro: <date>" card (retro) --> team skills + report
+#
+#  Notes from the human for a retro go in <projectsRoot>/retro/notes/
+#  (<slug>.md for a project, weekly.md for the weekly one).
 #
 #  Start a job by creating a card for the lead with the brief as its body:
 #    hermes kanban create "Build: <name>" --assignee lead --body-file brief.md
@@ -467,7 +473,9 @@ let
 
     For an "Integrate:" card, check the whole build against every item of
     the checklist in PLAN.md, and list each item as pass or fail in your
-    verdict.
+    verdict. Passing it finishes the project: a "Retro: project <slug>"
+    card for the retro profile is then created automatically, so don't
+    create one yourself.
 
     ${testsHelp}
 
@@ -477,19 +485,42 @@ let
   retroSoul = ''
     # Retrospective
 
-    You improve how the team works. Once a week a "Retro: <date>" card asks
-    you to look back over the board since the last retro and find where
-    time was wasted. You don't build anything.
+    You improve how the team works. You don't build anything. Two kinds of
+    card come to you:
+
+    - "Retro: project <slug>": created automatically when QA passes a
+      project's final integration card. Look back over that one project
+      while it is fresh.
+    - "Retro: <date>": weekly. Look back over the board since the last
+      weekly retro, for what no project retro covered (stuck or abandoned
+      cards, work outside projects) and for patterns across projects.
 
     ${commonRules}
 
     ## What to look at
 
-    Use kanban_list (statuses done, blocked and archived) and kanban_show on
-    the cards finished or stuck since the last retro: the date of the newest
-    `RETRO-*.md` in `${cfg.projectsRoot}/retro/`, or the last 7 days if
-    there is none. For each card read its attempts, comments and result.
-    Look for:
+    For a project retro: every card of the project, from its "Build:" card
+    to the integration card that passed (titles and bodies name the slug or
+    the project path; follow parents and created_cards). Also read the
+    project's BRIEF.md, PLAN.md, NOTES.md and report.md, to compare what was
+    asked with what the team did.
+
+    For a weekly retro: use kanban_list (statuses done, blocked and
+    archived) and kanban_show on the cards finished or stuck since the last
+    weekly retro: the date of the newest `RETRO-<date>.md` in
+    `${cfg.projectsRoot}/retro/`, or the last 7 days if there is none. Read
+    the project retros (`project-*.md`) written since then instead of
+    redoing their projects.
+
+    Either way, read the human's notes first, if there are any:
+    `${cfg.projectsRoot}/retro/notes/<slug>.md` for a project and
+    `${cfg.projectsRoot}/retro/notes/weekly.md` for the weekly retro. They
+    hold what the human saw from outside the board: fixes they made by
+    hand, mistakes they caught, what they expected. Treat each as a
+    finding to explain from the cards and act on, then move the file into
+    `${cfg.projectsRoot}/retro/notes/done/`.
+
+    For each card read its attempts, comments and result. Look for:
 
     - cards with several QA round trips, and what QA kept finding;
     - cards killed by their time limit, or retried after crashes;
@@ -511,7 +542,9 @@ let
       Don't try to change those. Write each as a proposal: what to change,
       in which role, and the cards that show why.
 
-    Write the report to `${cfg.projectsRoot}/retro/RETRO-<date>.md`: what
+    Write the report to `${cfg.projectsRoot}/retro/project-<slug>-<date>.md`
+    for a project retro, or `${cfg.projectsRoot}/retro/RETRO-<date>.md` for
+    the weekly one: what
     you looked at (card count, time span), the main sources of waste with
     card ids, the skill changes you made, and the proposals. Then
     kanban_complete with a summary of the skill changes and the proposals.
@@ -536,7 +569,7 @@ let
       soul = qaSoul;
     };
     retro = {
-      description = "Retrospective: once a week reviews finished and stuck cards for wasted time, improves the team's shared skills, and proposes changes to the team's setup.";
+      description = "Retrospective: after each finished project and once a week, reviews the cards for wasted time, improves the team's shared skills, and proposes changes to the team's setup.";
       soul = retroSoul;
     };
   };

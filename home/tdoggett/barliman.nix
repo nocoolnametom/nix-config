@@ -41,7 +41,7 @@ let
   # is installed and its Lemonade answers: nix-secrets has its address (and
   # my-sd-models its role list) before the machine exists, so those alone
   # would point the worker, lead and QA at a server that isn't there.
-  billInService = false;
+  billInService = true;
   billPrimaryLLMs =
     if billInService && configVars.networking.subnets ? bill then
       pkgs.my-sd-models.machinePrimaryLLMs.bill or null

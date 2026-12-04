@@ -1,5 +1,6 @@
 name: build-team-guards
-version: "0.1.0"
-description: "Board rules for a build team on the Kanban board: a review request with no reviewer (or naming the caller) goes to the qa profile, and a worker can't make its own running card a parent of another card, which would deadlock since workers can't remove links."
+version: "0.2.0"
+description: "Board rules for a build team on the Kanban board: a review request with no reviewer (or naming the caller) goes to the qa profile; a worker can't make its own running card a parent of another card, which would deadlock since workers can't remove links; and when QA passes a project's integration card, a retrospective card for that project is created for the retro profile."
 provides_hooks:
   - pre_tool_call
+  - post_tool_call
