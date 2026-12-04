@@ -475,6 +475,10 @@ in
 
   system.stateVersion = "26.05";
 
+  # Production: changes arrive only through a reviewed merge to main, never a
+  # testing-<hostname> branch (see hosts/common/optional/services/comin.nix).
+  homelabComin.testingBranch = false;
+
   # SSH account for the homelab's agents (from barliman's agent-worker).
   # datadat: read access to the limited-access library (granted 2026-12-03 for
   # the manga ingest). Private/ is syncthing:datadat 0750, so this reads but

@@ -9,7 +9,7 @@
         "ny": "ny",
         "sf-arabic": "sf-arabic",
         "sf-armenian": "sf-armenian",
-        "sf-compact": "sf-compact",
+        "sf-compact": [],
         "sf-georgian": "sf-georgian",
         "sf-hebrew": "sf-hebrew",
         "sf-mono": "sf-mono",
@@ -1168,10 +1168,10 @@
     },
     "nix-secrets": {
       "locked": {
-        "lastModified": 1796317716,
-        "narHash": "sha256-cIi97ICDotY5SWkHTL3RT22X+yq7VukKegrJgAoFGsk=",
+        "lastModified": 1796406553,
+        "narHash": "sha256-0uXlmhnQbY51boTj4zfUHxb1ojIrKhhFY+yLaU2C/hs=",
         "ref": "main",
-        "rev": "0f2ef53692a9aafebcb1899a37d46e85e28d1fdc",
+        "rev": "18357639371f8d49fe8e0150fa0d0efc537d087e",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@github.com/nocoolnametom/nix-secrets.git"
@@ -1734,18 +1734,6 @@
       "original": {
         "type": "file",
         "url": "https://devimages-cdn.apple.com/design/resources/download/SF-Armenian.dmg"
-      }
-    },
-    "sf-compact": {
-      "flake": false,
-      "locked": {
-        "narHash": "sha256-5qI/CsQ4O06tlYKVCw6DDukYEeaWdB6iO6un0XUqTkw=",
-        "type": "file",
-        "url": "https://devimages-cdn.apple.com/design/resources/download/SF-Compact.dmg"
-      },
-      "original": {
-        "type": "file",
-        "url": "https://devimages-cdn.apple.com/design/resources/download/SF-Compact.dmg"
       }
     },
     "sf-georgian": {

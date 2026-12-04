@@ -1,0 +1,62 @@
+# Resets every testing-<hostname> branch to main once a day.
+#
+# comin deploys a host's testing-<hostname> branch with `switch-to-configuration
+# test` while that branch sits on top of main (see
+# hosts/common/optional/services/comin.nix). A branch left there keeps the host
+# on a test configuration until main next moves; a branch main has moved past
+# is ignored by comin but has to be rebased before it is useful again. Resetting
+# them daily means every test starts from current main and none is forgotten.
+#
+# A branch whose newest commit is younger than min_age_hours is left alone, so a
+# test pushed (or rebased) shortly before the run isn't cut off. Branches already
+# equal to main are skipped. --force-with-lease leaves a branch alone if someone
+# pushed to it while this ran.
+name: Reset testing branches
+
+on:
+  schedule:
+    - cron: "0 9 * * *" # 04:00 US Eastern standard time
+  workflow_dispatch:
+    inputs:
+      min_age_hours:
+        description: "Leave branches whose newest commit is younger than this many hours"
+        default: "12"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: reset-testing-branches
+
+jobs:
+  reset:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Reset stale testing branches to main
+        env:
+          MIN_AGE_HOURS: ${{ inputs.min_age_hours || '12' }}
+        run: |
+          set -euo pipefail
+          main=$(git rev-parse origin/main)
+          now=$(date +%s)
+          min_age=$((MIN_AGE_HOURS * 3600))
+
+          git for-each-ref --format='%(refname:strip=3)' 'refs/remotes/origin/testing-*' |
+            while read -r branch; do
+              head=$(git rev-parse "origin/$branch")
+              if [ "$head" = "$main" ]; then
+                echo "$branch: already main"
+                continue
+              fi
+              age=$((now - $(git log -1 --format=%ct "$head")))
+              if [ "$age" -lt "$min_age" ]; then
+                echo "$branch: newest commit $((age / 3600))h old, left alone"
+                continue
+              fi
+              git push --force-with-lease="refs/heads/$branch:$head" origin "$main:refs/heads/$branch"
+              echo "$branch: reset to main (was $((age / 3600))h old)"
+            done

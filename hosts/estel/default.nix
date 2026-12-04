@@ -118,6 +118,9 @@
   ];
 
   ## Imports overrides
+  # Production: changes arrive only through a reviewed merge to main, never a
+  # testing-<hostname> branch (see hosts/common/optional/services/comin.nix).
+  homelabComin.testingBranch = false;
   # The Beszel hub runs under Podman here; Docker has nothing. Komodo's agent
   # watches Podman through its Docker-compatible socket.
   services.komodoAgent.dockerHost = "unix:///run/podman/podman.sock";

@@ -2,7 +2,9 @@
 #
 # comin (github:nlewo/comin) polls the public nix-config repo, and when `main` moves it
 # evaluates nixosConfigurations.<hostname>, builds it and switches. A branch named
-# `testing-<hostname>` is applied with `nixos-rebuild test` instead (undone by a reboot).
+# `testing-<hostname>` is applied with `nixos-rebuild test` instead (undone by a reboot),
+# unless the host sets `homelabComin.testingBranch = false`. A GitHub Action
+# (.github/workflows/reset-testing-branches.yml) resets those branches to main daily.
 #
 # What this module decides for every host that imports it:
 # - `system.autoUpgrade` is turned off. Two things must not both switch the system, and
@@ -70,6 +72,17 @@ in
       description = "Git remote comin polls. The repo is public, so no credential is needed for this.";
     };
 
+    testingBranch = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Whether this host deploys its `testing-<hostname>` branch (with `test`, undone by a
+        reboot). Whoever can push that branch can run any configuration on the host as root,
+        so turn it off on hosts where a change must only arrive through a reviewed merge to
+        `main`.
+      '';
+    };
+
     pollPeriodSeconds = lib.mkOption {
       type = lib.types.ints.positive;
       default = 120;
@@ -87,7 +100,8 @@ in
           branches.main.name = "main";
           # testing-<hostname> is applied with `test`, so a reboot undoes it. A testing
           # branch must not change flake.lock (database migrations are not undone).
-          branches.testing.name = "testing-${config.networking.hostName}";
+          # An empty name means no testing branch.
+          branches.testing.name = lib.optionalString cfg.testingBranch "testing-${config.networking.hostName}";
           poller.period = cfg.pollPeriodSeconds;
         }
       ];

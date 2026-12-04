@@ -951,6 +951,82 @@ lands, `main`'s lock only moves when I run `nix flake update` and commit.
 | Date | Task | What Hermes was missing | Kind | What I did | Fix so it isn't needed next time |
 |---|---|---|---|---|---|
 
+## Phase 6: Hermes opens PRs, comin tests them (decided 2026-12-04)
+
+Goal: Hermes works on nix-config and my-sd-models in its own branches, tests
+on test hosts without a commit to `main`, opens a PR, and pings me. I review,
+squash-merge, and comin deploys `main`. My own pushes to `main` stay
+unrestricted, from any machine.
+
+Decisions:
+- **The rule lives on GitHub, not on barliman.** Hermes gets its own identity
+  (a GitHub App, or a fine-grained token): contents + pull requests write on
+  nix-config and my-sd-models, read-only on nix-secrets (agents never edit
+  secrets). A ruleset on `main` requires a PR, with me on the bypass list. The
+  local "no push to main" restriction on barliman then goes away.
+- **Tests go through comin's `testing-<hostname>` branches, not SSH +
+  `nixos-rebuild test`.** comin applies them with `switch-to-configuration
+  test` (bootloader untouched, a reboot reverts), so Hermes never holds root
+  on any host. Pushing a host's testing branch is root on that host, so only
+  test hosts accept one: `homelabComin.testingBranch = false` on feanor and
+  estel (done 2026-12-04; bombadil doesn't run comin). A testing branch must
+  keep main's `flake.lock` (see Phase 5); enforcing that is comin-rollout
+  task 4. Consider a ruleset on `testing-*` too, if Hermes should only test on
+  some of the remaining hosts.
+- **One card's tests at a time per host.** Worktrees separate files, not
+  hosts: two cards pushing `testing-barliman` overwrite each other. The lead
+  serialises test deploys per host (or each card gets its own test host).
+- **Hermes becomes a system `hermes` service** (see Phase 5 "Known
+  decisions"). Hermes's NixOS module shares the HM module's config merge
+  (`nix/moduleCommon.nix`, `nix/configMergeScript.nix`), so Nix-declared
+  defaults plus web-UI edits keep working. To port: the build-team profiles
+  and their activation steps, the user-level sops secrets, the agent-worker
+  SSH key. Open: how the `hermes` CLI in my own shell reaches the system
+  instance.
+- **Per-card git worktrees.** Hermes supports them natively: `kanban create
+  --workspace worktree --branch <b>`, or `--project <slug>` after `hermes
+  project create`, which anchors each card at `<repo>/.worktrees/<task-id>`
+  on a deterministic branch. They don't work in today's build team: the
+  dispatcher runs `git worktree add` in the Hermes process (my account),
+  while every command runs over SSH as agent-worker, which can't see my
+  home. The cards use `scratch` workspaces and share
+  `/var/lib/agent-worker/build-team/<slug>/`, so parallel builders on one
+  project can overwrite each other. Fix with the system-service move: the
+  clones live where both the dispatcher and the terminal backend see the
+  same path, registered as Hermes projects; part branches merge into one
+  project branch at the Integrate card, which opens the PR.
+- **Notification:** the Integrate card ends with "open the PR, post its link
+  and a summary" through a Hermes messaging platform (Telegram or Slack);
+  GitHub's own PR email is the fallback.
+
+Order:
+- [x] GitHub (2026-12-04): nix-config squash-only with head-branch
+      auto-delete; ruleset "main: PRs only" (repository admin bypasses) and
+      "main: never force-push" (no bypass at all, so comin's main can't be
+      rewritten, by me either). Hermes's GitHub App: ID 6062060; contents and
+      pull requests write, no workflows permission; installed on nix-config
+      and my-sd-models only. Its private key is the sops key
+      `homelab/hermes/github-app-key` in nix-secrets; nothing reads it yet.
+      Hermes reads nix-secrets through a read-only deploy key instead.
+      my-sd-models: `main` deliberately unprotected (private repo; my call).
+- [ ] Remove barliman's local guardrail, `.git/hooks/pre-push.legacy` in my
+      nix-config checkout (blocks pushes to main, force pushes and deletions;
+      pre-commit runs it first). GitHub enforces the main rules now, and an
+      unattended push as me from barliman fails (YubiKey), so Hermes doesn't
+      inherit my bypass.
+- [x] comin testing branches only on test hosts (2026-12-04)
+- [x] Daily reset of `testing-*` branches to main, unless their newest commit
+      is under 12 h old (`.github/workflows/reset-testing-branches.yml`)
+- [ ] Hermes as a system service on barliman, with the repos as Hermes
+      projects and per-card worktrees. After the manga-placement job ends.
+- [ ] Token helper for the system service: mint short-lived installation
+      tokens from the App key (JWT, then installation token) for git pushes
+      and the PR API
+- [ ] Integrate card: push the project branch, open the PR, notify me
+- [ ] Interim, if needed sooner: builders make their own worktrees in
+      agent-worker's clone (`git worktree add`) by instruction in the
+      build-team rules
+
 ## Phase 4: Only if needed
 
 - [ ] Routing with a decision model (Cloudflare's Clef / Clef-Flash), if the

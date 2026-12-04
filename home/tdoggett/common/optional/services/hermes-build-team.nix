@@ -759,6 +759,19 @@ in
       )
     );
 
+    # Hermes seeds its bundled skills into a profile only when the profile is
+    # created through Hermes (or on `hermes update`); these profiles are written
+    # by Nix, so some never got them. A review card always preloads the bundled
+    # `sdlc-review` skill, and without it the worker exits before its first
+    # model call (`kanban_skills_unavailable`), which blocked every QA review.
+    # The sync is idempotent and also refreshes them after a Hermes upgrade.
+    home.activation.hermesBuildTeamSkills = lib.hm.dag.entryAfter [ "hermesAgentSetup" ] (
+      lib.concatMapStrings (name: ''
+        run ${lib.getExe' config.services.hermes-agent.package "hermes"} -p ${lib.escapeShellArg name} skills opt-in --sync >/dev/null \
+          || echo "hermes-build-team: could not seed bundled skills into profile ${name}" >&2
+      '') (builtins.attrNames roles)
+    );
+
     services.hermes-agent.hermesHomeFiles = lib.mkMerge (
       lib.mapAttrsToList (name: role: {
         "profiles/${name}/config.yaml" = profileConfig name;

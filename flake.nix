@@ -72,6 +72,11 @@
     # San Francisco Fonts | Apple Fonts
     apple-fonts.url = "github:Lyndeno/apple-fonts.nix";
     apple-fonts.inputs.nixpkgs.follows = "nixpkgs";
+    # SF Compact is unused, and Apple changes the file behind its fixed URL often
+    # enough to break evaluation fleet-wide (a hash mismatch twice on 2026-12-04).
+    # Following "" points the input at this flake, so the .dmg is never fetched;
+    # appleFonts.sf-compact must not be used.
+    apple-fonts.inputs.sf-compact.follows = "";
 
     # Secrets management
     sops-nix.url = "github:Mic92/sops-nix";
