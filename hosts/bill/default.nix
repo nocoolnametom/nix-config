@@ -55,9 +55,7 @@
     # "hosts/common/optional/homelab-status-page.nix" # Homelab status page
     "hosts/common/optional/services/homelab-beszel-agent.nix" # Homelab Beszel monitoring agent
     "hosts/common/optional/gpg-agent.nix"
-    # Enable comin only after this installed-drive configuration reaches main;
-    # the previous main configuration targets a different disk layout.
-    # "hosts/common/optional/services/comin.nix"
+    "hosts/common/optional/services/comin.nix" # follows this repo's main branch from GitHub and switches to it
     "hosts/common/optional/services/lemonade.nix" # Lemonade wiring: catalog, keys, snapshots
     "hosts/common/optional/services/openssh.nix"
     "hosts/common/optional/services/systemd-failure-pushover.nix"
