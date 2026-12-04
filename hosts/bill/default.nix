@@ -69,12 +69,15 @@
     "hosts/common/users/${configVars.username}"
   ]);
 
-  # The installer uses a separate LUKS partition for swap; both it and root
-  # are unlocked manually at boot.
+  # The installer uses a separate LUKS partition for swap. Both volumes retain
+  # their passphrases as a fallback for TPM unlock.
   boot.initrd.luks.devices.cryptswap.device =
     "/dev/disk/by-uuid/e2b288b1-4658-420f-9635-111b01dc57d7";
 
   boot.lanzaboote.configurationLimit = 4;
+  # Generate update-aware PCR policies; enroll each LUKS volume separately
+  # with its passphrase because its existing TPM token no longer unlocks.
+  boot.lanzaboote.measuredBoot.enable = true;
 
   services.fwupd.enable = true;
   hardware.amdgpu.initrd.enable = true;
