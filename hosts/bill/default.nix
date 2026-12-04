@@ -49,6 +49,8 @@
     #################### Host-specific Optional Configs ####################
     "hosts/common/optional/lanzaboote.nix" # Lanzaboote Secure Bootloader
     "hosts/common/optional/homelab-ca.nix" # Install homelab CA certificate
+    "hosts/common/optional/home-wifi.nix" # Declarative home Wi-Fi profile, the fallback to Ethernet
+    "hosts/common/optional/wifi-watchdog.nix" # Reconnect Wi-Fi; options set below
     # Disabled until nix-secrets has homelab-ssl/bill/{key,cert} (its TLS cert
     # for bill.<homeLanDomain>, signed by the homelab CA): the module always
     # declares both, and validateSopsFiles fails the build without them.
@@ -166,6 +168,18 @@
     firewall.enable = true;
     firewall.allowPing = true;
   };
+
+  # Wi-Fi is the fallback when the Ethernet cable is out. Same MediaTek MT7925
+  # card as barliman, with the same problem: with no country set it kept
+  # dropping its 5 GHz connection to try the router's 6 GHz access point,
+  # failing, and coming back, every ~18 seconds (2026-12-04). Pin it to 5 GHz
+  # and set the country, as on barliman.
+  networking.wifiWatchdog = {
+    driverModule = "mt7925e";
+    disableDriverAspm = true;
+    regulatoryDomain = "US";
+  };
+  networking.homeWifi.band = "a";
 
   # Prevent network disruption during system rebuilds
   systemd.services.NetworkManager.restartIfChanged = false;

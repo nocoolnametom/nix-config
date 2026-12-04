@@ -131,7 +131,10 @@
     # hosts/common/optional/services/lemonade.nix.
     lemonade = {
       settings = {
-        max_loaded_models = 3;
+        # Two: the build team's builder and tester pair (47.7 GB together) is
+        # what this machine's 62 GB holds. A third 27B alongside them ran it
+        # out of memory on 2026-12-04; Hermes chat now uses bill.
+        max_loaded_models = 2;
         auto_evict = true;
         auto_evict_threshold_pct = 0.90; # start evicting at 90% VRAM pressure
       };

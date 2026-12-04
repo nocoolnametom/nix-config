@@ -85,9 +85,12 @@ let
   #    in ~/.hermes/.config.yaml.nix-state.json. To hand a key back to Nix,
   #    delete it from config.yaml (or set it to the Nix value).
   hermesDefaultConfig = (pkgs.formats.json { }).generate "hermes-default-config.json" {
+    # Chat runs on bill's large model when bill is in service (the lead and QA
+    # already keep it loaded there), leaving barliman's memory to the build
+    # team.
     model = {
-      provider = "lemonade-local";
-      default = hermesModel;
+      provider = if billPrimaryLLMs != null then "bill-lemonade" else "lemonade-local";
+      default = if billPrimaryLLMs != null then billPrimaryLLMs.planning else hermesModel;
       # No context_length: Lemonade reports each model's served window
       # (its ctx_size) and Hermes uses it. A value here overrides that for
       # every model picked in the dashboard: 196608 with Strata (96768) made
