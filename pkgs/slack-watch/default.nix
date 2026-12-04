@@ -23,6 +23,6 @@ writeShellApplication {
   meta = {
     description = "Emit Slack candidate events from the live slk SQLite cache";
     license = lib.licenses.mit;
-    platforms = lib.platforms.linux;
+    platforms = lib.platforms.unix;
   };
 }

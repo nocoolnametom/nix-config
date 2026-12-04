@@ -23,7 +23,22 @@
     common/optional/notification-leds.nix
     common/optional/work-email.nix
     common/optional/smolcoder.nix
+    common/optional/services/slack-triage.nix
   ];
+
+  # Claude triages what slk sees: LEDs for anything worth seeing, and alerts
+  # (phone via ntfy, read aloud in the office) through feanor's n8n. slk itself
+  # is kept running by services.slk-watcher.background (darwin config).
+  sops.secrets."homelab/n8n/slack-alerts/webhook-token" = { };
+  services.slack-triage = {
+    # Off until the calendar check is in: TODO-slack-triage.md
+    enable = false;
+    ownerName = "Tom";
+    selfHandles = configVars.work.slack.selfHandles or [ ];
+    selfIds = configVars.work.slack.selfIds or { };
+    webhookUrl = "https://${configVars.networking.subdomains.n8n}.${configVars.homeDomain}/webhook/slack-alert";
+    webhookTokenFile = config.sops.secrets."n8n/slack-alerts/webhook-token".path;
+  };
 
   programs.claude-code.package = pkgs.bleeding.claude-code;
 

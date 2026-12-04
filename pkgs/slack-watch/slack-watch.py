@@ -9,6 +9,9 @@ into candidate events needing attention, and prints or POSTs them as JSON.
                                        (default 5); POST HMAC-signed batches
                                        (generic V2) to SLACK_WATCH_WEBHOOK_URL
                                        when candidates exist
+                                       or, with SLACK_WATCH_EXEC set, run that
+                                       command with each batch on stdin (exit 0
+                                       acknowledges it)
 
 Cursor: messages.rowid. It is the table's B-tree key, so each poll reads
 at most SCAN_LIMIT rows past the cursor without scanning the cache, and a
@@ -54,6 +57,7 @@ chars) intact.
 
 State: ~/.local/state/slack-watch/state.json
 Env:   WEBHOOK_SECRET, SLACK_WATCH_WEBHOOK_URL, SLACK_WATCH_POLL_SECONDS,
+       SLACK_WATCH_EXEC, SLACK_WATCH_EXEC_TIMEOUT (seconds, default 300),
        SLACK_WATCH_SELF_HANDLES (comma-separated Slack handles, no "@"),
        SLACK_WATCH_SELF_IDS (comma-separated TEAM_ID:USER_ID pairs),
        SLACK_WATCH_MAX_AGE_HOURS
@@ -63,6 +67,7 @@ import hmac
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import time
 import urllib.request
@@ -83,6 +88,7 @@ for _pair in os.environ.get("SLACK_WATCH_SELF_IDS", "").replace(" ", ",").split(
     if _team and _user:
         CONFIGURED_SELF_IDS.setdefault(_team, set()).add(_user)
 MAX_AGE = float(os.environ.get("SLACK_WATCH_MAX_AGE_HOURS", "24")) * 3600
+EXEC_TIMEOUT = float(os.environ.get("SLACK_WATCH_EXEC_TIMEOUT", "300"))
 
 SCAN_LIMIT = 500      # rows read past the cursor per poll
 MAX_DEFERRED = 500    # deferred rows tracked at once (oldest dropped first)
@@ -281,6 +287,14 @@ def plan(con, st, now):
 def make_event(con, kind, r):
     # Compare raw timestamps to preserve the (channel_id, ts) index.
     thread_ts = r["thread_ts"] if r["thread_ts"] != r["ts_raw"] else ""
+    domain = con.execute("SELECT domain FROM workspaces WHERE id = ?",
+                         (r["workspace_id"],)).fetchone()
+    link = ""
+    if domain and domain["domain"]:
+        link = (f"https://{domain['domain']}.slack.com/archives/{r['channel_id']}"
+                f"/p{r['ts_raw'].replace('.', '')}")
+        if thread_ts:
+            link += f"?thread_ts={thread_ts}&cid={r['channel_id']}"
     ctx = con.execute(
         """SELECT user_id, text FROM messages
            WHERE channel_id=? AND is_deleted = 0 AND ts < ?
@@ -297,6 +311,7 @@ def make_event(con, kind, r):
         "from": r["uname"] or r["user_id"],
         "ts": time.strftime("%F %T", time.localtime(r["ts"])),
         "thread": bool(r["thread_ts"]),
+        "link": link,
         "text": (r["text"] or "")[:800],
         "context": [
             {"from": c["user_id"], "text": (c["text"] or "")[:200]}
@@ -389,6 +404,22 @@ def post_batch(payload, request_id, url, secret):
         return resp.status
 
 
+def run_batch(payload, request_id, command):
+    """Hand one batch to a local command instead of a webhook: the payload
+    JSON on stdin, SLACK_WATCH_REQUEST_ID in the environment (stable across
+    retries of the same batch). Exit status 0 acknowledges the batch; any
+    other status, or a timeout, retries it unchanged."""
+    env = dict(os.environ, SLACK_WATCH_REQUEST_ID=request_id)
+    try:
+        done = subprocess.run([command], input=json.dumps(payload).encode(),
+                              env=env, timeout=EXEC_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        print(f"slack-watch: {command} timed out after {EXEC_TIMEOUT}s",
+              file=sys.stderr, flush=True)
+        return 504
+    return 200 if done.returncode == 0 else 500
+
+
 def ack_pending(st):
     st["cursor"] = st["pending"]["cursor"]
     st["deferred"] = {int(k): v for k, v in st["pending"]["deferred"].items()}
@@ -431,11 +462,21 @@ def main():
     url = os.environ.get(
         "SLACK_WATCH_WEBHOOK_URL", "http://127.0.0.1:8644/webhooks/slack-events")
     secret = os.environ.get("WEBHOOK_SECRET", "")
+    command = os.environ.get("SLACK_WATCH_EXEC", "")
     poll = float(os.environ.get("SLACK_WATCH_POLL_SECONDS", "5"))
-    if not secret:
-        print("slack-watch: WEBHOOK_SECRET is not set", file=sys.stderr)
-        sys.exit(1)
-    print(f"slack-watch daemon: every {poll:.0f}s -> {url}", file=sys.stderr, flush=True)
+    if command:
+        def deliver(payload, request_id):
+            return run_batch(payload, request_id, command)
+        target = command
+    else:
+        if not secret:
+            print("slack-watch: WEBHOOK_SECRET is not set", file=sys.stderr)
+            sys.exit(1)
+
+        def deliver(payload, request_id):
+            return post_batch(payload, request_id, url, secret)
+        target = url
+    print(f"slack-watch daemon: every {poll:.0f}s -> {target}", file=sys.stderr, flush=True)
 
     while True:
         try:
@@ -460,15 +501,14 @@ def main():
                 save_state(st)
                 # Retry the exact batch under the same X-Request-ID until
                 # the gateway acknowledges it.
-                status = post_batch(st["pending"]["payload"],
-                                    st["pending"]["request_id"], url, secret)
+                status = deliver(st["pending"]["payload"], st["pending"]["request_id"])
                 n = st["pending"]["payload"]["count"]
                 if 200 <= status < 300:
                     ack_pending(st)
                     save_state(st)
-                    print(f"posted {n} events -> HTTP {status}", file=sys.stderr, flush=True)
+                    print(f"delivered {n} events ({status})", file=sys.stderr, flush=True)
                     continue  # more may be waiting above the cursor
-                print(f"POST rejected HTTP {status}; will retry", file=sys.stderr, flush=True)
+                print(f"delivery failed ({status}); will retry", file=sys.stderr, flush=True)
                 time.sleep(min(poll * 4, 60))
         except Exception as e:  # transient DB/HTTP error: never die
             print(f"slack-watch: error: {e}", file=sys.stderr, flush=True)

@@ -103,6 +103,7 @@ in
     "hosts/common/optional/services/navidrome.nix"
     "hosts/common/optional/services/n8n" # webhooks public via estel, editor LAN-only
     "hosts/common/optional/services/n8n/workflows/bouncie-hubitat.nix"
+    "hosts/common/optional/services/n8n/workflows/slack-alerts.nix"
     "hosts/common/optional/services/comin.nix" # follows this repo's main branch from GitHub and switches to it
     "hosts/common/optional/services/openssh.nix"
     "hosts/common/optional/services/syncthing.nix"
@@ -322,6 +323,12 @@ in
   # Free registered-Community licence (folders, debug in editor, custom
   # execution data).
   services.n8n.declarative.registrationKeySecret = "homelab/n8n/registration-key";
+  # Triaged Slack alerts: published to ntfy, and read aloud in the office
+  # during working hours (the speaker must be allowed in the Maker API app).
+  # Speech stays off until the Mac triage checks the calendar (meetings, time
+  # off): see TODO-slack-triage.md. Then set it to 653
+  # ("Office speaker").
+  services.n8n.slackAlerts.hubitat.deviceId = null;
 
   ######################## Container Layer (Komodo) ###########################
   #
