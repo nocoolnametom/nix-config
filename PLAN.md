@@ -1009,19 +1009,39 @@ Order:
       `homelab/hermes/github-app-key` in nix-secrets; nothing reads it yet.
       Hermes reads nix-secrets through a read-only deploy key instead.
       my-sd-models: `main` deliberately unprotected (private repo; my call).
-- [ ] Remove barliman's local guardrail, `.git/hooks/pre-push.legacy` in my
-      nix-config checkout (blocks pushes to main, force pushes and deletions;
-      pre-commit runs it first). GitHub enforces the main rules now, and an
-      unattended push as me from barliman fails (YubiKey), so Hermes doesn't
-      inherit my bypass.
+- [x] Remove barliman's local guardrail, `.git/hooks/pre-push.legacy` in my
+      nix-config checkout (blocked pushes to main, force pushes and deletions;
+      pre-commit ran it first; gone as of 2026-12-05). GitHub enforces the
+      main rules now, and an unattended push as me from barliman fails
+      (YubiKey), so Hermes doesn't inherit my bypass.
 - [x] comin testing branches only on test hosts (2026-12-04)
 - [x] Daily reset of `testing-*` branches to main, unless their newest commit
       is under 12 h old (`.github/workflows/reset-testing-branches.yml`)
 - [ ] Hermes as a system service on barliman, with the repos as Hermes
       projects and per-card worktrees. After the manga-placement job ends.
-- [ ] Token helper for the system service: mint short-lived installation
-      tokens from the App key (JWT, then installation token) for git pushes
-      and the PR API
+      Written 2026-12-05 behind `services.hermes-system.enable` (off) in
+      `hosts/common/optional/services/hermes-system.nix`; with it off the
+      user setup builds unchanged. Flipping it moves the whole Hermes setup
+      to the system: Home Manager keeps declaring the profiles, skills, MCP
+      servers and secret templates, and the system service is built from
+      them. My shell reaches it through the `hermes` CLI on PATH with
+      HERMES_HOME set (I'm in the `hermes` group). Steps:
+      1. Push the flip to `testing-barliman` first (switch-to-configuration
+         test, a reboot reverts it).
+      2. `sudo hermes-migrate-to-system`: stops both setups, copies
+         `~/.hermes` to `/var/lib/hermes/.hermes` (the old state there is
+         moved aside, not deleted), and leaves `~/.hermes` in place as the
+         rollback.
+      3. Flip it on `main`.
+      Still needed: a read-only nix-secrets deploy key as sops
+      `homelab/hermes/nix-secrets-deploy-key` (then uncomment the repo in
+      `hosts/barliman/default.nix`); agent-worker's umask/group bits so
+      worktrees under `/var/lib/hermes-projects` stay writable by both
+      `hermes` and agent-worker.
+- [x] Token helper for the system service (`hermes-github-token`, written
+      2026-12-05, also a git credential helper; untested until the flip):
+      mint short-lived installation tokens from the App key (JWT, then
+      installation token) for git pushes and the PR API
 - [ ] Integrate card: push the project branch, open the PR, notify me
 - [ ] Interim, if needed sooner: builders make their own worktrees in
       agent-worker's clone (`git worktree add`) by instruction in the

@@ -42,6 +42,20 @@ in
   options.programs.hermes = {
     enable = lib.mkEnableOption "Hermes agent configuration management";
 
+    # Data only: nothing in this module reads it. The host's Hermes setup
+    # merges this file into config.yaml itself (pkgs/managed-config-merge), and
+    # a system-level Hermes service built from this user's settings reads it
+    # from here, since a file in a Home Manager config's `let` is out of its
+    # reach.
+    defaultConfigFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = ''
+        JSON file of config.yaml defaults, merged three-way on every switch
+        (keys changed in the dashboard or by hand are kept).
+      '';
+    };
+
     profiles = lib.mkOption {
       type = lib.types.attrsOf (
         lib.types.submodule {

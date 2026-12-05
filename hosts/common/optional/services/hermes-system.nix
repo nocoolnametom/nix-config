@@ -1,0 +1,650 @@
+###############################################################################
+#
+#  Hermes as a system service (PLAN.md, Phase 6)
+#
+#  Runs Hermes as its own `hermes` user (upstream's NixOS module, state in
+#  /var/lib/hermes/.hermes) instead of as a Home Manager user service in the
+#  owner's account. Nothing about Hermes is declared twice: its settings,
+#  profiles, skills, plugins and secret templates stay where they are, in the
+#  owner's Home Manager config (home/<user>/<host>.nix and
+#  hermes-build-team.nix), and this module copies them into the system
+#  service. It adds only what a system service needs instead of the user
+#  units: its own renders of the secret templates, the activation steps, the
+#  retro timer, an SSH key to reach agent-worker, git credentials, and clones
+#  of the repos as Hermes projects.
+#
+#  `enable` is the switch. With it off (the default) this module changes
+#  nothing; with it on, the Home Manager side stops its user units (it reads
+#  this option through osConfig), and the system units take over the same
+#  ports.
+#
+#  Turning it on does not move any state. The system service starts on
+#  whatever is in /var/lib/hermes/.hermes until the owner runs, once:
+#
+#    sudo hermes-migrate-to-system
+#
+#  which stops Hermes, moves the old system state aside, copies
+#  ~<user>/.hermes and the agent-worker key across, re-runs activation and
+#  starts it again. ~<user>/.hermes is left as it was, so turning `enable`
+#  off again brings the user service back on its old state (losing what
+#  happened since the move).
+#
+#  Repos (`projects.repos`) are cloned under `projects.root`, a directory the
+#  service and agent-worker (the build team's shells) both reach, so per-card
+#  git worktrees work, and registered as Hermes projects. nix-config and
+#  my-sd-models are fetched and pushed with short-lived tokens minted from
+#  Hermes's GitHub App key (`hermes-github-token`, also git's credential
+#  helper for the service user); nix-secrets is read-only, through a deploy
+#  key.
+#
+###############################################################################
+{
+  config,
+  lib,
+  pkgs,
+  inputs,
+  configVars,
+  configLib,
+  ...
+}:
+let
+  cfg = config.services.hermes-system;
+  svc = config.services.hermes-agent;
+
+  hmUser = config.home-manager.users.${cfg.fromUser};
+  hm = hmUser.services.hermes-agent;
+  team = if hmUser.services ? hermes-build-team then hmUser.services.hermes-build-team else null;
+
+  user = svc.user;
+  group = svc.group;
+  hermesHome = "${svc.stateDir}/.hermes";
+  hermesBin = lib.getExe' svc.package "hermes";
+  runAsHermes = "${pkgs.util-linux}/bin/runuser -u ${user} --";
+  fromHome = config.users.users.${cfg.fromUser}.home;
+
+  worker = config.services.agent-worker;
+  hasWorker = config.services ? agent-worker && worker.enable;
+
+  # The user's sops templates, rendered again by the system's sops-nix for
+  # the service user. Both sops-nix modules derive a placeholder from the
+  # secret's name alone, so the template text carries over unchanged as long
+  # as the system declares the same secret names.
+  templateSecrets =
+    content:
+    lib.filter (name: lib.hasInfix hmUser.sops.placeholder.${name} content) (
+      builtins.attrNames hmUser.sops.secrets
+    );
+  templates = lib.filterAttrs (_: name: hmUser.sops.templates ? ${name}) {
+    agent = "hermes-agent.env";
+    team = "hermes-build-team.env";
+  };
+  systemTemplateName = kind: "hermes-system/${templates.${kind}}";
+  systemTemplatePath = kind: config.sops.templates.${systemTemplateName kind}.path;
+
+  # `notify-email`, for cron scripts (e.g. qwen4-watch), when the user has it.
+  userHasNotifyEmail = lib.any (p: (p.name or "") == "notify-email") hmUser.home.packages;
+  smtpKeys = [
+    "host"
+    "port"
+    "username"
+    "password"
+    "sendingDomain"
+  ];
+  notifyEmail =
+    import (configLib.relativeToRoot "home/tdoggett/common/optional/services/notify-email-script.nix")
+      {
+        inherit pkgs lib;
+        smtp = lib.genAttrs smtpKeys (key: config.sops.secrets."homelab/smtp/${key}".path);
+        to = configVars.email.user;
+      };
+
+  githubRepos = lib.filterAttrs (_: r: r.access == "github-app") cfg.projects.repos;
+  deployKeyRepos = lib.filterAttrs (_: r: r.access == "deploy-key") cfg.projects.repos;
+
+  # Mints a GitHub App installation token (valid one hour): a JWT signed with
+  # the App's private key, exchanged for a token for the installation on
+  # `github.owner`. With no argument it prints the token; with `get` it is a
+  # git credential helper for https://github.com.
+  githubToken = pkgs.writeShellApplication {
+    name = "hermes-github-token";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.curl
+      pkgs.jq
+      pkgs.openssl
+    ];
+    text = ''
+      mode=''${1:-print}
+      case $mode in
+        store | erase) exit 0 ;;
+        get)
+          host=""
+          while IFS='=' read -r k v; do
+            [ -z "$k" ] && break
+            [ "$k" = host ] && host=$v
+          done
+          [ "$host" = github.com ] || exit 0
+          ;;
+        print) ;;
+        *)
+          echo "usage: hermes-github-token [get|store|erase]" >&2
+          exit 2
+          ;;
+      esac
+
+      key=${config.sops.secrets.${cfg.github.appKeySecret}.path}
+      b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+      now=$(date +%s)
+      header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
+      payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' "$((now - 60))" "$((now + 540))" ${toString cfg.github.appId} | b64url)
+      sig=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$key" -binary | b64url)
+      jwt="$header.$payload.$sig"
+
+      api() {
+        local auth=$1
+        shift
+        curl -fsS -H "Authorization: Bearer $auth" -H "Accept: application/vnd.github+json" \
+          -H "X-GitHub-Api-Version: 2022-11-28" "$@"
+      }
+      installation=$(api "$jwt" https://api.github.com/app/installations \
+        | jq -r --arg owner ${lib.escapeShellArg cfg.github.owner} '.[] | select(.account.login == $owner) | .id' | head -1)
+      if [ -z "$installation" ]; then
+        echo "hermes-github-token: the App is not installed for ${cfg.github.owner}" >&2
+        exit 1
+      fi
+      token=$(api "$jwt" -X POST "https://api.github.com/app/installations/$installation/access_tokens" | jq -r .token)
+
+      if [ "$mode" = get ]; then
+        printf 'username=x-access-token\npassword=%s\n' "$token"
+      else
+        printf '%s\n' "$token"
+      fi
+    '';
+  };
+
+  gitConfig = (pkgs.formats.gitIni { }).generate "hermes-gitconfig" (
+    {
+      user = {
+        inherit (cfg.git) name email;
+      };
+      init.defaultBranch = "main";
+    }
+    // lib.optionalAttrs (cfg.github.appId != null) {
+      credential."https://github.com".helper = lib.getExe githubToken;
+    }
+  );
+
+  deployKeyPath = config.sops.secrets.${cfg.projects.deployKeySecret}.path;
+  sshForDeployKey = "ssh -i ${deployKeyPath} -o IdentitiesOnly=yes -o IdentityAgent=none";
+
+  projectsSync = pkgs.writeShellApplication {
+    name = "hermes-projects-sync";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.git
+      pkgs.openssh
+    ];
+    text = ''
+      export HERMES_HOME=${hermesHome}
+      cd ${cfg.projects.root}
+      status=0
+      ${lib.concatStrings (
+        lib.mapAttrsToList (name: repo: ''
+          if [ -d ${name}/.git ]; then
+            echo "hermes-projects-sync: ${name}: already cloned"
+          ${
+            if repo.access == "github-app" && cfg.github.appId == null then
+              ''
+                else
+                  echo "hermes-projects-sync: ${name}: skipped, no github.appId" >&2
+              ''
+            else if repo.access == "deploy-key" && cfg.projects.deployKeySecret == null then
+              ''
+                else
+                  echo "hermes-projects-sync: ${name}: skipped, no projects.deployKeySecret" >&2
+              ''
+            else
+              ''
+                elif git ${
+                  lib.optionalString (
+                    repo.access == "deploy-key"
+                  ) "-c core.sshCommand=${lib.escapeShellArg sshForDeployKey}"
+                } clone --branch ${repo.branch} ${lib.escapeShellArg repo.url} ${name}; then
+                  git -C ${name} config core.sharedRepository group
+                  ${lib.optionalString (repo.access == "deploy-key") ''
+                    git -C ${name} config core.sshCommand ${lib.escapeShellArg sshForDeployKey}
+                  ''}
+                else
+                  echo "hermes-projects-sync: ${name}: clone failed" >&2
+                  status=1
+              ''
+          }
+          fi
+          if [ -d ${name}/.git ] && ! ${hermesBin} project show ${name} >/dev/null 2>&1; then
+            ${hermesBin} project create ${lib.escapeShellArg repo.description} \
+              ${cfg.projects.root}/${name} --slug ${name} >/dev/null \
+              || echo "hermes-projects-sync: ${name}: could not register the Hermes project" >&2
+          fi
+        '') cfg.projects.repos
+      )}
+      exit "$status"
+    '';
+  };
+
+  migrate = pkgs.writeShellApplication {
+    name = "hermes-migrate-to-system";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.findutils
+      pkgs.gnugrep
+      pkgs.rsync
+      pkgs.systemd
+      pkgs.util-linux
+    ];
+    text = ''
+      src=${fromHome}/.hermes
+      dst=${hermesHome}
+      key=${cfg.agentWorkerKey}
+
+      if [ "$(id -u)" != 0 ]; then
+        echo "run as root: sudo hermes-migrate-to-system" >&2
+        exit 1
+      fi
+      if [ ! -d "$src" ]; then
+        echo "nothing to migrate: $src does not exist" >&2
+        exit 1
+      fi
+      if [ -e "$dst/.migrated-from-user" ] && [ "''${1:-}" != --again ]; then
+        echo "$dst was already migrated ($(cat "$dst/.migrated-from-user")); pass --again to copy $src over it once more" >&2
+        exit 1
+      fi
+
+      cat <<EOF
+      This stops Hermes and replaces the system service's state with a copy of
+      the user service's:
+        $src  ->  $dst
+      What is in $dst now is moved aside, not deleted. $src is not changed.
+      EOF
+      read -r -p "Continue? [y/N] " answer
+      [ "$answer" = y ] || [ "$answer" = Y ] || exit 1
+
+      systemctl stop hermes-agent.service hermes-backend.service 2>/dev/null || true
+      uid=$(id -u ${cfg.fromUser})
+      runuser -u ${cfg.fromUser} -- env XDG_RUNTIME_DIR="/run/user/$uid" \
+        systemctl --user stop hermes-agent.service hermes-backend.service 2>/dev/null || true
+
+      stamp=$(date +%Y%m%d-%H%M%S)
+      if [ -e "$dst" ]; then
+        mv "$dst" "$dst.pre-migration-$stamp"
+        echo "old system state: $dst.pre-migration-$stamp"
+      fi
+      rsync -a --exclude gateway.sock --exclude gateway.pid --exclude '*.lock' \
+        --exclude processes.json "$src/" "$dst/"
+      chown -R ${user}:${group} "$dst"
+      find "$dst" -type d -exec chmod u+rwx,g+rwxs {} +
+      find "$dst" -type f -exec chmod g+rw {} +
+      find "$dst" -name .env -exec chmod 0640 {} +
+
+      if [ -f ${fromHome}/.ssh/id_agent_worker ]; then
+        install -d -o ${user} -g ${group} -m 0700 "$(dirname "$key")"
+        install -o ${user} -g ${group} -m 0600 ${fromHome}/.ssh/id_agent_worker "$key"
+      else
+        echo "warning: no ${fromHome}/.ssh/id_agent_worker; the profiles can't reach agent-worker until $key exists" >&2
+      fi
+
+      echo "$stamp from $src" > "$dst/.migrated-from-user"
+
+      # Re-links the Nix-managed files (profiles, plugins, skills, .env).
+      /run/current-system/activate
+
+      systemctl start hermes-agent.service
+      systemctl start hermes-backend.service 2>/dev/null || true
+      systemctl start hermes-projects-sync.service || true
+
+      echo
+      echo "Done. Files that still name the old location (check, or ignore if they're logs):"
+      grep -rl --exclude-dir=logs --exclude-dir=sessions -e "$src" "$dst" 2>/dev/null | head -20 || true
+    '';
+  };
+in
+{
+  imports = [ inputs.hermes-agent.nixosModules.default ];
+
+  options.services.hermes-system = {
+    enable = lib.mkEnableOption ''
+      Hermes as the system `hermes` service, built from the Home Manager
+      Hermes config of `fromUser`, which then stops its own user units.
+      State moves only when `hermes-migrate-to-system` is run'';
+
+    fromUser = lib.mkOption {
+      type = lib.types.str;
+      default = configVars.username;
+      defaultText = lib.literalExpression "configVars.username";
+      description = "User whose Home Manager Hermes config the service is built from.";
+    };
+
+    stateDir = lib.mkOption {
+      type = lib.types.str;
+      default = "/var/lib/hermes";
+      readOnly = true;
+      description = "Upstream's default services.hermes-agent.stateDir; HERMES_HOME is its .hermes.";
+    };
+
+    agentWorkerKey = lib.mkOption {
+      type = lib.types.str;
+      default = "${cfg.stateDir}/.ssh/id_agent_worker";
+      defaultText = lib.literalExpression ''"''${stateDir}/.ssh/id_agent_worker"'';
+      description = ''
+        The service user's key for agent-worker, the copy of the one the user
+        service had (hermes-migrate-to-system puts it here). Its public half
+        stays in agent-worker's dispatcherKeys.
+      '';
+    };
+
+    git = {
+      name = lib.mkOption {
+        type = lib.types.str;
+        default = "Hermes";
+        description = "Commit author name for the service user.";
+      };
+      email = lib.mkOption {
+        type = lib.types.str;
+        default = "hermes@localhost";
+        description = "Commit author email for the service user (the App's bot address, once known).";
+      };
+    };
+
+    github = {
+      appId = lib.mkOption {
+        type = lib.types.nullOr lib.types.ints.positive;
+        default = null;
+        description = "Hermes's GitHub App ID; null leaves out the token helper and the App-backed clones.";
+      };
+      owner = lib.mkOption {
+        type = lib.types.str;
+        default = configVars.handle;
+        defaultText = lib.literalExpression "configVars.handle";
+        description = "Account the App is installed on.";
+      };
+      appKeySecret = lib.mkOption {
+        type = lib.types.str;
+        default = "homelab/hermes/github-app-key";
+        description = "sops key holding the App's private key (PEM).";
+      };
+    };
+
+    projects = {
+      root = lib.mkOption {
+        type = lib.types.str;
+        default = "/var/lib/hermes-projects";
+        description = ''
+          Where the repos are cloned: group `projects.group`, shared by the
+          service and agent-worker, so a card's worktree is the same path for
+          the dispatcher and for the shell that edits it.
+        '';
+      };
+      group = lib.mkOption {
+        type = lib.types.str;
+        default = "hermes-projects";
+        description = "Group owning `root`: the service user, agent-worker and `fromUser`.";
+      };
+      deployKeySecret = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "homelab/hermes/nix-secrets-deploy-key";
+        description = "sops key with a read-only deploy key, for repos with access = \"deploy-key\".";
+      };
+      repos = lib.mkOption {
+        type = lib.types.attrsOf (
+          lib.types.submodule {
+            options = {
+              url = lib.mkOption {
+                type = lib.types.str;
+                description = "Clone URL: https for access = \"github-app\", ssh for \"deploy-key\".";
+              };
+              access = lib.mkOption {
+                type = lib.types.enum [
+                  "github-app"
+                  "deploy-key"
+                ];
+                description = "How the service authenticates: App tokens (read/write) or the deploy key (read-only).";
+              };
+              branch = lib.mkOption {
+                type = lib.types.str;
+                default = "main";
+                description = "Branch to check out when cloning.";
+              };
+              description = lib.mkOption {
+                type = lib.types.str;
+                description = "Human name of the Hermes project.";
+              };
+            };
+          }
+        );
+        default = { };
+        description = "Repos to clone under `root` (by directory name) and register as Hermes projects.";
+      };
+    };
+  };
+
+  config = lib.mkIf cfg.enable (
+    lib.mkMerge [
+      {
+        assertions = [
+          {
+            assertion = hmUser.services ? hermes-agent;
+            message = "services.hermes-system: ${cfg.fromUser}'s Home Manager config has no services.hermes-agent to build the service from.";
+          }
+          {
+            assertion = cfg.stateDir == svc.stateDir;
+            message = "services.hermes-system assumes upstream's default services.hermes-agent.stateDir.";
+          }
+          {
+            assertion = githubRepos == { } || cfg.github.appId != null;
+            message = "services.hermes-system: repos with access = \"github-app\" need github.appId.";
+          }
+          {
+            assertion = deployKeyRepos == { } || cfg.projects.deployKeySecret != null;
+            message = "services.hermes-system: repos with access = \"deploy-key\" need projects.deployKeySecret.";
+          }
+        ];
+
+        services.hermes-agent = {
+          enable = true;
+          inherit (hm)
+            package
+            environment
+            hermesHomeFiles
+            documents
+            extraPlugins
+            extraPythonPackages
+            extraDependencyGroups
+            extraArgs
+            restart
+            restartSec
+            backend
+            ;
+          # Upstream's Home Manager activation merges plugins.enabled into
+          # config.yaml on every switch (modules/home-manager/hermes-config.nix);
+          # pinned settings do the same here.
+          settings = lib.mkMerge [
+            hm.settings
+            {
+              plugins = {
+                auto_apply = true;
+                enabled = hmUser.programs.hermes.profiles.default.plugins.enabled or [ ];
+              };
+            }
+          ];
+          extraPackages = hm.extraPackages ++ lib.optional userHasNotifyEmail notifyEmail;
+          environmentFiles = lib.optional (templates ? agent) (systemTemplatePath "agent");
+          # The CLI on PATH with HERMES_HOME pointing here, and config.yaml
+          # group-writable, for the owner's shell (in the hermes group).
+          addToSystemPackages = true;
+        };
+
+        # Managed mode off, as for the user service (barliman.nix): with it on,
+        # every config.yaml write from the dashboard is silently refused.
+        systemd.services.hermes-agent.environment = {
+          HERMES_MANAGED = lib.mkForce "false";
+        }
+        # The ntfy adapter's enablement probe reads these from the process
+        # environment, not only from .env.
+        // lib.filterAttrs (name: _: lib.hasPrefix "NTFY_" name) hm.environment;
+        systemd.services.hermes-backend = lib.mkIf (svc.backend.mode != "none") {
+          environment.HERMES_MANAGED = lib.mkForce "false";
+        };
+
+        users.users.${cfg.fromUser}.extraGroups = [ group ];
+
+        # Secret templates for the service user, same text as the user's.
+        sops.secrets =
+          lib.genAttrs (lib.concatMap (
+            kind: templateSecrets hmUser.sops.templates.${templates.${kind}}.content
+          ) (builtins.attrNames templates)) (_: { })
+          // lib.optionalAttrs userHasNotifyEmail (
+            lib.genAttrs (map (key: "homelab/smtp/${key}") smtpKeys) (_: {
+              owner = user;
+            })
+          )
+          // lib.optionalAttrs (cfg.github.appId != null) {
+            ${cfg.github.appKeySecret}.owner = user;
+          }
+          // lib.optionalAttrs (cfg.projects.deployKeySecret != null) {
+            ${cfg.projects.deployKeySecret}.owner = user;
+          };
+        sops.templates = lib.mapAttrs' (
+          kind: name:
+          lib.nameValuePair (systemTemplateName kind) {
+            inherit (hmUser.sops.templates.${name}) content;
+            owner = user;
+            inherit group;
+            mode = "0440";
+          }
+        ) templates;
+
+        systemd.tmpfiles.rules = [
+          "d ${cfg.stateDir}/.ssh 0700 ${user} ${group} - -"
+          "L+ ${cfg.stateDir}/.gitconfig - - - - ${gitConfig}"
+        ]
+        ++ lib.optional (team != null) "d ${team.skillsDir} 2770 ${user} ${group} - -";
+
+        # Before upstream's setup, so its pinned `settings` still land on top
+        # of these defaults (as in the user service's activation).
+        system.activationScripts.hermes-managed-defaults =
+          lib.mkIf (hmUser.programs.hermes.defaultConfigFile or null != null)
+            {
+              deps = [ "users" ];
+              text = ''
+                install -d -o ${user} -g ${group} -m 2770 ${cfg.stateDir} ${hermesHome}
+                ${runAsHermes} ${lib.getExe pkgs.managed-config-merge} \
+                  --defaults ${hmUser.programs.hermes.defaultConfigFile} ${hermesHome}/config.yaml \
+                  || echo "hermes-system: could not merge config.yaml defaults" >&2
+              '';
+            };
+        system.activationScripts.hermes-agent-setup.deps = lib.mkIf (
+          hmUser.programs.hermes.defaultConfigFile or null != null
+        ) [ "hermes-managed-defaults" ];
+
+        system.activationScripts.hermes-system-after-setup = {
+          deps = [ "hermes-agent-setup" ];
+          text = ''
+            # Upstream writes .managed = true for the CLI; managed mode off.
+            install -o ${user} -g ${group} -m 0644 ${pkgs.writeText "hermes-unmanaged" "false"} ${hermesHome}/.managed
+          ''
+          + lib.optionalString (team != null) (
+            lib.concatMapStrings (name: ''
+              ${lib.optionalString (templates ? team) ''
+                if [ -d ${hermesHome}/profiles/${name} ]; then
+                  ln -sfn ${systemTemplatePath "team"} ${hermesHome}/profiles/${name}/.env
+                  chown -h ${user}:${group} ${hermesHome}/profiles/${name}/.env
+                fi
+              ''}
+              # Bundled skills for Nix-written profiles (see hermes-build-team.nix).
+              ${runAsHermes} env HOME=${cfg.stateDir} HERMES_HOME=${hermesHome} ${hermesBin} \
+                -p ${name} skills opt-in --sync >/dev/null 2>&1 \
+                || echo "hermes-system: could not seed bundled skills into profile ${name}" >&2
+            '') team.roleNames
+          );
+        };
+
+        # The profiles' SSH terminal backend and the supervisor log in to
+        # agent-worker with this key. Loopback only, so a new host key is
+        # accepted rather than asked about (the service has nobody to ask).
+        programs.ssh.extraConfig = lib.mkIf hasWorker ''
+          Match host 127.0.0.1,::1 user ${worker.user} localuser ${user}
+            IdentityFile ${cfg.agentWorkerKey}
+            IdentitiesOnly yes
+            IdentityAgent none
+            ForwardAgent no
+            StrictHostKeyChecking accept-new
+        '';
+
+        # Weekly retrospective card (replaces the user timer).
+        systemd.services.hermes-build-team-retro = lib.mkIf (team != null && team.retroSchedule != null) {
+          description = "Create the weekly retrospective card for the Hermes build team";
+          environment = {
+            HOME = cfg.stateDir;
+            HERMES_HOME = hermesHome;
+          };
+          serviceConfig = {
+            Type = "oneshot";
+            User = user;
+            Group = group;
+          };
+          script = ''
+            exec ${hermesBin} kanban create "Retro: $(date +%F)" --assignee retro \
+              --max-runtime ${toString team.cardRuntimeSeconds} \
+              --body "Weekly retrospective of the build team's board since the last retro."
+          '';
+        };
+        systemd.timers.hermes-build-team-retro = lib.mkIf (team != null && team.retroSchedule != null) {
+          description = "Weekly retrospective card for the Hermes build team";
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnCalendar = team.retroSchedule;
+            Persistent = true;
+          };
+        };
+
+        environment.systemPackages = [ migrate ] ++ lib.optional (cfg.github.appId != null) githubToken;
+      }
+
+      # ── Projects: clones the service and agent-worker share ──────────────
+      (lib.mkIf (cfg.projects.repos != { }) {
+        users.groups.${cfg.projects.group}.members = [
+          user
+          cfg.fromUser
+        ]
+        ++ lib.optional hasWorker worker.user;
+
+        systemd.tmpfiles.rules = [ "d ${cfg.projects.root} 2770 ${user} ${cfg.projects.group} - -" ];
+
+        # Git refuses a repository owned by another user; the clones belong to
+        # the service user and agent-worker works in them too.
+        programs.git = {
+          enable = true;
+          config.safe.directory = [ "${cfg.projects.root}/*" ];
+        };
+
+        systemd.services.hermes-projects-sync = {
+          description = "Clone Hermes's project repos and register them as Hermes projects";
+          wantedBy = [ "multi-user.target" ];
+          wants = [ "network-online.target" ];
+          after = [
+            "network-online.target"
+            "hermes-agent.service"
+          ];
+          environment.HOME = cfg.stateDir;
+          serviceConfig = {
+            Type = "oneshot";
+            User = user;
+            Group = cfg.projects.group;
+            UMask = "0007";
+            ExecStart = lib.getExe projectsSync;
+          };
+        };
+      })
+    ]
+  );
+}

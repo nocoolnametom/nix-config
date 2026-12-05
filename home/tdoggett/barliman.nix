@@ -33,6 +33,21 @@ let
 
   hermesHome = config.services.hermes-agent.hermesHome;
 
+  # true once Hermes runs as the system `hermes` service
+  # (hosts/common/optional/services/hermes-system.nix). Everything below is
+  # still declared here either way: that module copies these settings, files
+  # and profiles into the system service. What only fits a user service
+  # (the user units, their activation steps, ~/.hermes) is switched off.
+  hermesSystem = osConfig.services.hermes-system or { };
+  systemMode = hermesSystem.enable or false;
+  # Key the Hermes profiles log in to agent-worker with: the service user's
+  # copy once Hermes runs as a system service.
+  agentWorkerKey =
+    if systemMode then
+      hermesSystem.agentWorkerKey
+    else
+      "${config.home.homeDirectory}/.ssh/id_agent_worker";
+
   # bill: the big-model server next door (hosts/bill). Set to true once bill
   # is installed and its Lemonade answers: nix-secrets has its address (and
   # my-sd-models its role list) before the machine exists, so those alone
@@ -127,7 +142,8 @@ let
     checkpoints.enabled = true;
     security.allow_private_urls = true;
     browser.allow_private_urls = true;
-    desktop.repo_scan_roots = [ "~/Projects/nocoolnametom/" ];
+    desktop.repo_scan_roots =
+      if systemMode then [ "${hermesSystem.projects.root}/" ] else [ "~/Projects/nocoolnametom/" ];
   };
 in
 {
@@ -202,7 +218,10 @@ in
     };
 
   programs.hermes = {
-    enable = true;
+    # Its activation edits ~/.hermes; the system service pins the same plugin
+    # list through its settings instead.
+    enable = !systemMode;
+    defaultConfigFile = hermesDefaultConfig;
     profiles.default.plugins.enabled = [
       "next-prompt"
       "herald-push"
@@ -259,12 +278,17 @@ in
   # the services run (extraPythonPackages included) to home.packages and
   # exports HERMES_HOME, so `hermes config set ...` in a shell edits the
   # services' state. services.hermes-agent alone installs nothing on PATH.
-  programs.hermes-agent.enable = true;
+  # As a system service, the CLI comes from the system instead
+  # (services.hermes-agent.addToSystemPackages).
+  programs.hermes-agent.enable = !systemMode;
 
   # Hermes Agent configuration - runs under tdoggett user via home-manager
   services.hermes-agent = {
-    enable = true;
+    enable = !systemMode;
     gateway.enable = true;
+    # The system service's state directory, so paths derived from it here
+    # (team skills, the retro card's HERMES_HOME) point at the right place.
+    hermesHome = lib.mkIf systemMode "${hermesSystem.stateDir}/.hermes";
 
     # Upstream's Nix flake never wires the release version into the install
     # stamp (the pyproject placeholder 0.0.0 survives all the way to the
@@ -508,7 +532,7 @@ in
             backend = "ssh";
             ssh_host = "127.0.0.1";
             ssh_user = osConfig.services.agent-worker.user;
-            ssh_key = "${config.home.homeDirectory}/.ssh/id_agent_worker";
+            ssh_key = agentWorkerKey;
             # Path on the worker's side; the clone is made there by hand.
             cwd = "${osConfig.services.agent-worker.home}/nix-config";
           };
@@ -768,28 +792,34 @@ in
   # UI reports success while nothing is saved. "false" is upstream's explicit
   # opt-out value (HERMES_MANAGED=false). systemd uses the last assignment of
   # a repeated variable, hence mkAfter.
-  systemd.user.services.hermes-agent.Service.Environment = lib.mkAfter [
-    "HERMES_MANAGED=false"
-    "TMUX_TMPDIR=/run/user/1000"
-    # ntfy platform activation: the adapter's check_requirements() reads
-    # NTFY_TOPIC from the process env (config.yaml `extra.topic` alone is
-    # not enough for the enablement probe). NTFY_TOKEN (secret) arrives
-    # via the sops template folded into ~/.hermes/.env.
-    "NTFY_SERVER_URL=https://${configVars.networking.subdomains.ntfy}.${configVars.homeDomain}"
-    "NTFY_TOPIC=${importantSlacksTopic}"
-    "NTFY_PUBLISH_TOPIC=${importantSlacksTopic}"
-  ];
-  systemd.user.services.hermes-backend.Service.Environment = lib.mkAfter [
-    "HERMES_MANAGED=false"
-    "TMUX_TMPDIR=/run/user/1000"
-  ];
+  systemd.user.services = lib.mkIf (!systemMode) {
+    hermes-agent.Service.Environment = (
+      lib.mkAfter [
+        "HERMES_MANAGED=false"
+        "TMUX_TMPDIR=/run/user/1000"
+        # ntfy platform activation: the adapter's check_requirements() reads
+        # NTFY_TOPIC from the process env (config.yaml `extra.topic` alone is
+        # not enough for the enablement probe). NTFY_TOKEN (secret) arrives
+        # via the sops template folded into ~/.hermes/.env.
+        "NTFY_SERVER_URL=https://${configVars.networking.subdomains.ntfy}.${configVars.homeDomain}"
+        "NTFY_TOPIC=${importantSlacksTopic}"
+        "NTFY_PUBLISH_TOPIC=${importantSlacksTopic}"
+      ]
+    );
+    hermes-backend.Service.Environment = (
+      lib.mkAfter [
+        "HERMES_MANAGED=false"
+        "TMUX_TMPDIR=/run/user/1000"
+      ]
+    );
+  };
 
   # Interactive shells use the same tmux socket as the Hermes units (which set
   # TMUX_TMPDIR themselves, see above), so `tmux attach` from SSH reaches the
   # one server they share.
   home.sessionVariables.TMUX_TMPDIR = "/run/user/1000";
 
-  home.activation = {
+  home.activation = lib.mkIf (!systemMode) {
     # Before upstream's hermesAgentSetup, so its pinned `settings` still land
     # on top of these defaults. Prints each key the dashboard overrides.
     hermesAgentManagedDefaults = lib.hm.dag.entryBetween [ "hermesAgentSetup" ] [ "writeBoundary" ] ''

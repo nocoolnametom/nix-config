@@ -5,6 +5,7 @@
 ###############################################################################
 
 {
+  config,
   inputs,
   configVars,
   configLib,
@@ -48,7 +49,16 @@
       }
       "/var/lib/strata"
       "/var/lib/systemd/coredump"
-    ];
+    ]
+    # Hermes's project clones, once Hermes runs as a system service
+    # (hosts/common/optional/services/hermes-system.nix). /var/lib/hermes is
+    # already above.
+    ++ lib.optional config.services.hermes-system.enable {
+      directory = config.services.hermes-system.projects.root;
+      user = "hermes";
+      group = config.services.hermes-system.projects.group;
+      mode = "2770";
+    };
     files = [
       "/etc/machine-id"
       # "/var/lib/cups/printers.conf" # Handling via NixOS options

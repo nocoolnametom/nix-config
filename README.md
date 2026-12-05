@@ -151,6 +151,7 @@ HM-only (in `home/tdoggett/archived/`): vm1
  * [ ] Create better testing infrastructure and CI/CD pipeline
 
 ### Low Priority 🔮
+ * [ ] Investigate per-user Open WebUI Terminals on barliman with isolation for untrusted users. Evaluate Podman compatibility and network enforcement, or Kubernetes with NetworkPolicy; do not enable shared-network workspaces without verified isolation.
  * [ ] Personal resume site with auto-updating dates via git hooks
  * [ ] Rebuild work repo auto-download scripts as separate flake
  * [ ] Auto-rebuild personal packages when new stable versions are released

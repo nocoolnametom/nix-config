@@ -64,6 +64,26 @@ let
   lemonadeApiBase = "http://127.0.0.1:${toString configVars.networking.ports.tcp.lemonade}/api/v1";
 in
 {
+  imports = [
+    {
+      options.services.open-webui.lemonadeChatModels = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        description = ''
+          Lemonade model IDs exposed through the Open WebUI chat connection.
+          An explicit nonempty list prevents newly installed non-chat or restricted
+          models from appearing automatically. Model access grants are managed in
+          Open WebUI separately.
+        '';
+      };
+    }
+  ];
+
+  assertions = [
+    {
+      assertion = config.services.open-webui.lemonadeChatModels != [ ];
+      message = "Open WebUI's Lemonade chat model list must not be empty.";
+    }
+  ];
   services.open-webui.enable = lib.mkDefault true;
   # Open WebUI's PyTorch only does small CPU work here (local embeddings,
   # reranking); chat and audio go to Lemonade. On a host with rocmSupport or
@@ -99,7 +119,7 @@ in
         enable = true;
         tags = [ ];
         prefix_id = "";
-        model_ids = [ ];
+        model_ids = config.services.open-webui.lemonadeChatModels;
         connection_type = "external";
         auth_type = "bearer";
         forward_cookies = false;

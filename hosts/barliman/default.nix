@@ -38,6 +38,7 @@
     # "hosts/common/optional/lanzaboote.nix" # Lanzaboote Secure Bootloader
     "hosts/common/optional/gpg-agent.nix" # GPG-Agent with SSH support
     "hosts/common/optional/services/agent-worker.nix" # Low-privilege user for the coding agent's shell (PLAN.md)
+    "hosts/common/optional/services/hermes-system.nix" # Hermes as a system service; off until services.hermes-system.enable
     "hosts/common/optional/services/comin.nix" # follows this repo's main branch from GitHub and switches to it
     "hosts/common/optional/services/openssh.nix"
     "hosts/common/optional/services/lemonade.nix" # Lemonade wiring: catalog, keys, snapshots
@@ -72,6 +73,26 @@
   # Native OIDC login through Kanidm (Authentik retires with cirdan).
   services.ssoProvider.openwebui = "kanidm-oidc";
   services.obscuraWebLoader.enable = true;
+
+  # Lemonade's /models endpoint reports custom IDs without their `user.` prefix.
+  # Restricted models also require an Adults-only grant in Open WebUI; this
+  # list alone is not an access control. Maintain Adults membership in Open
+  # WebUI. Unclassified persona models are omitted. The experimental
+  # open-webui-music.py pipe is disabled until ACE-Step can be tested with
+  # enough GPU memory available.
+  services.open-webui.lemonadeChatModels = [
+    "Qwen3.8-27B-GGUF"
+    "Ternary-Bonsai-2-27B-GGUF-Q2_0"
+    "Qwen3.6-35B-A3B-MTP-GGUF"
+    "Llama-3.2-3B-Instruct-GGUF"
+    "Inkling-2-Mini-GGUF"
+    "Qwen3-Coder-Next-GGUF"
+    "Qwen3-Coder-30B-A3B-Instruct-GGUF"
+    "Qwen3.8-Flash-Next-Strata"
+    "Huihui-Qwen3.8-27B-abliterated-GGUF-Q6_K"
+    "Inkling-2-Mini-GGUF-uncensored"
+    "Qwen3.5-9B-Defiant-Fable-GGUF-Q8_0"
+  ];
 
   # Send alerts on systemd service failures
   services.systemd-failure-alert.additional-services = [
@@ -174,6 +195,35 @@
     "estel"
   ];
   services.agent-worker.targetKeySecret = "homelab/agent-worker/ssh-key";
+  # Hermes as the system `hermes` service instead of a user service in my
+  # account (PLAN.md, Phase 6). Off: every push is deployed by comin, so the
+  # move happens only when this is flipped (see the module's header; state
+  # moves with `sudo hermes-migrate-to-system`). Test it first on the
+  # testing-barliman branch, which a reboot undoes.
+  services.hermes-system = {
+    enable = false;
+    github.appId = 6062060; # Hermes's GitHub App (PLAN.md, Phase 6)
+    projects.repos = {
+      nix-config = {
+        url = "https://github.com/${configVars.handle}/nix-config.git";
+        access = "github-app";
+        description = "nix-config";
+      };
+      my-sd-models = {
+        url = "https://github.com/${configVars.handle}/my-sd-models.git";
+        access = "github-app";
+        description = "my-sd-models";
+      };
+      # nix-secrets: read-only, once its deploy key is in sops
+      # (projects.deployKeySecret, e.g. homelab/hermes/nix-secrets-deploy-key):
+      # nix-secrets = {
+      #   url = "git@github.com:${configVars.handle}/nix-secrets.git";
+      #   access = "deploy-key";
+      #   description = "nix-secrets";
+      # };
+    };
+  };
+
   # Headless-Chromium checker for the Hermes build team's QA profile
   # (home/tdoggett/common/optional/services/hermes-build-team.nix), whose
   # shell runs as agent-worker. Added to the user's own packages so the

@@ -69,6 +69,11 @@
 #  Every role reads and writes skills in one shared directory (`skillsDir`),
 #  so what one profile learns (or the retro writes down) the others load.
 #
+#  Running as the system `hermes` service (services.hermes-system on the
+#  host): every option here still applies; that module copies the profiles
+#  and plugins below and replaces the user-level units and activation steps,
+#  which this module then leaves out.
+#
 #  Shells and file tools run over SSH as the agent-worker user (no network,
 #  no secrets, no access to the main user's home; see
 #  hosts/common/optional/services/agent-worker.nix), so the projects live
@@ -86,6 +91,9 @@
 }:
 let
   cfg = config.services.hermes-build-team;
+  # Hermes runs as a system service: its units and state setup come from
+  # hosts/common/optional/services/hermes-system.nix instead.
+  systemMode = osConfig.services.hermes-system.enable or false;
   hasWorker = osConfig.services ? agent-worker && osConfig.services.agent-worker.enable;
   worker =
     osConfig.services.agent-worker or {
@@ -629,6 +637,12 @@ let
 in
 {
   options.services.hermes-build-team = {
+    roleNames = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      readOnly = true;
+      default = builtins.attrNames roles;
+      description = "The team's Hermes profiles, for setup done outside this module (the system service).";
+    };
     model = lib.mkOption {
       type = lib.types.str;
       default =
@@ -710,7 +724,12 @@ in
     };
     sshKey = lib.mkOption {
       type = lib.types.str;
-      default = "${config.home.homeDirectory}/.ssh/id_agent_worker";
+      default =
+        if systemMode then
+          osConfig.services.hermes-system.agentWorkerKey
+        else
+          "${config.home.homeDirectory}/.ssh/id_agent_worker";
+      defaultText = lib.literalExpression ''"''${config.home.homeDirectory}/.ssh/id_agent_worker", or services.hermes-system.agentWorkerKey for the system service'';
       description = "Private key the profiles use to log in as the agent-worker user.";
     };
     projectsRoot = lib.mkOption {
@@ -779,24 +798,26 @@ in
   };
 
   config = {
-    systemd.user.tmpfiles.rules = [ "d ${cfg.skillsDir} 0700 - - -" ];
+    systemd.user.tmpfiles.rules = lib.mkIf (!systemMode) [ "d ${cfg.skillsDir} 0700 - - -" ];
 
-    systemd.user.services.hermes-build-team-retro = lib.mkIf (cfg.retroSchedule != null) {
-      Unit.Description = "Create the weekly retrospective card for the Hermes build team";
-      Service = {
-        Type = "oneshot";
-        Environment = [ "HERMES_HOME=${config.services.hermes-agent.hermesHome}" ];
-        ExecStart = toString (
-          pkgs.writeShellScript "hermes-build-team-retro" ''
-            exec ${lib.getExe' config.services.hermes-agent.package "hermes"} kanban create \
-              "Retro: $(date +%F)" --assignee retro \
-              --max-runtime ${toString cfg.cardRuntimeSeconds} \
-              --body "Weekly retrospective of the build team's board since the last retro."
-          ''
-        );
-      };
-    };
-    systemd.user.timers.hermes-build-team-retro = lib.mkIf (cfg.retroSchedule != null) {
+    systemd.user.services.hermes-build-team-retro =
+      lib.mkIf (!systemMode && cfg.retroSchedule != null)
+        {
+          Unit.Description = "Create the weekly retrospective card for the Hermes build team";
+          Service = {
+            Type = "oneshot";
+            Environment = [ "HERMES_HOME=${config.services.hermes-agent.hermesHome}" ];
+            ExecStart = toString (
+              pkgs.writeShellScript "hermes-build-team-retro" ''
+                exec ${lib.getExe' config.services.hermes-agent.package "hermes"} kanban create \
+                  "Retro: $(date +%F)" --assignee retro \
+                  --max-runtime ${toString cfg.cardRuntimeSeconds} \
+                  --body "Weekly retrospective of the build team's board since the last retro."
+              ''
+            );
+          };
+        };
+    systemd.user.timers.hermes-build-team-retro = lib.mkIf (!systemMode && cfg.retroSchedule != null) {
       Unit.Description = "Weekly retrospective card for the Hermes build team";
       Timer = {
         OnCalendar = cfg.retroSchedule;
@@ -823,14 +844,16 @@ in
     # Home Manager's ~/.ssh/config (a symlink into the root-owned store) with
     # "Bad owner or permissions". Hermes's SSH terminal backend has no way to
     # skip that file, so with PrivateTmp no role here can open a shell.
-    systemd.user.services.hermes-agent.Service.PrivateTmp = lib.mkForce false;
+    systemd.user.services.hermes-agent = lib.mkIf (!systemMode) {
+      Service.PrivateTmp = lib.mkForce false;
+    };
 
     # After hermesAgentSetup, which creates the profile directories.
     # A symlink, not a copy: a sops template is rendered by sops-nix's user
     # service, which runs after this activation step, so a template new in
     # this generation doesn't exist yet when it runs (a copy failed the
     # switch). The link resolves once it's rendered and follows re-renders.
-    home.activation.hermesBuildTeamEnv = lib.mkIf (cfg.environmentFile != null) (
+    home.activation.hermesBuildTeamEnv = lib.mkIf (!systemMode && cfg.environmentFile != null) (
       lib.hm.dag.entryAfter [ "hermesAgentSetup" ] (
         lib.concatMapStrings (name: ''
           run ln -sfn ${lib.escapeShellArg cfg.environmentFile} ${lib.escapeShellArg "${config.services.hermes-agent.hermesHome}/profiles/${name}/.env"}
@@ -844,11 +867,13 @@ in
     # `sdlc-review` skill, and without it the worker exits before its first
     # model call (`kanban_skills_unavailable`), which blocked every QA review.
     # The sync is idempotent and also refreshes them after a Hermes upgrade.
-    home.activation.hermesBuildTeamSkills = lib.hm.dag.entryAfter [ "hermesAgentSetup" ] (
-      lib.concatMapStrings (name: ''
-        run ${lib.getExe' config.services.hermes-agent.package "hermes"} -p ${lib.escapeShellArg name} skills opt-in --sync >/dev/null \
-          || echo "hermes-build-team: could not seed bundled skills into profile ${name}" >&2
-      '') (builtins.attrNames roles)
+    home.activation.hermesBuildTeamSkills = lib.mkIf (!systemMode) (
+      lib.hm.dag.entryAfter [ "hermesAgentSetup" ] (
+        lib.concatMapStrings (name: ''
+          run ${lib.getExe' config.services.hermes-agent.package "hermes"} -p ${lib.escapeShellArg name} skills opt-in --sync >/dev/null \
+            || echo "hermes-build-team: could not seed bundled skills into profile ${name}" >&2
+        '') (builtins.attrNames roles)
+      )
     );
 
     services.hermes-agent.hermesHomeFiles = lib.mkMerge (
