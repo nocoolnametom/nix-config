@@ -65,6 +65,7 @@
     "hosts/common/optional/amdgpu_top.nix"
     "hosts/common/optional/nvtop.nix"
     "hosts/common/optional/llama-cpp.nix" # llama.cpp CLI tools (Vulkan)
+    "hosts/common/optional/llama-cpp-bleeding.nix" # all llama.cpp builds on master's source, for Qwen 4 (temporary)
     "hosts/common/optional/llmfit.nix" # LLM fit estimates, told the real GPU limit
 
     #################### Users to Create ####################
@@ -123,7 +124,7 @@
   # no image generation (barliman has it).
   hardware.amd-npu = {
     enable = true;
-    gpuTarget = "gfx1151"; # TODO: confirm with `rocminfo` on first boot
+    gpuTarget = "gfx1151"; # Ryzen AI Max+ PRO 495 / Radeon 8065S: same GPU as barliman (rocminfo)
     enableNPU = true; # XDNA NPU: kernel module, XRT, udev, memlock
     enableFastFlowLM = true;
     enableLemonade = true;

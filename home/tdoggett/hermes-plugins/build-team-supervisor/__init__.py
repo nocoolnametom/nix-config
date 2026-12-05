@@ -16,6 +16,9 @@ card ran a 7,000-file copy that outlasted its 90-minute limit:
           that id. They are stopped right before a card is (re)spawned, at
           once when the tick reports a card timed out, crashed or stale, and
           by a periodic sweep for any card that no longer has a live agent.
+          The same sweep stops the agent itself when its run has ended but
+          it hasn't (a card blocked mid-turn kept its agent working beside
+          its replacement for 1.5 hours, 2026-12-05).
 
   a stuck card goes to the lead
           After its retries the card was blocked, and nothing on the board
@@ -37,6 +40,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import signal
 import subprocess
 import threading
 import time
@@ -53,7 +57,7 @@ _DEFAULTS = {
     "worker_host": "127.0.0.1",
     "reap_command": "agent-worker-reap",
     "lead_profile": "lead",
-    "triage_runtime_seconds": 1800,
+    "triage_runtime_seconds": 5400,
     "max_triage_rounds": 2,
     "sweep_interval_seconds": 60,
 }
@@ -126,11 +130,88 @@ def _has_live_agent(task: Any) -> bool:
     return True
 
 
+# --- the agent side -----------------------------------------------------------
+
+_AGENT_GRACE_SECONDS = 60       # after a run ends, Hermes's own shutdown goes first
+_AGENT_KILL_AFTER_SECONDS = 30  # TERM, then KILL if it is still there
+_AGENT_LOOKBACK_SECONDS = 2 * 86400
+_agents_termed: dict[int, float] = {}
+
+
+def _is_managed_worker(pid: int) -> bool:
+    try:
+        return b"agent.managed_worker" in Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        return False
+
+
+def _stop_orphaned_agents(conn: Any) -> list[str]:
+    """Stop agents whose run has ended. Returns the cards they belonged to.
+
+    Hermes runs a card's agent in its own `agent.managed_worker` process and
+    records it in a `worker_bound` event (pid plus a start-time fingerprint).
+    The agent watches its run's worker_pid and exits when that process dies,
+    but ending a run clears worker_pid, and the watcher skips a cleared pid:
+    a card blocked while its agent was mid-turn (t_fd3299af, 2026-12-05) left
+    the agent working for 1.5 hours beside the card's replacement.
+    """
+    from hermes_cli.kanban_db_dispatch import _worker_alive
+
+    now = time.time()
+    rows = conn.execute(
+        "SELECT e.task_id, e.payload, r.status, r.ended_at FROM task_events e "
+        "JOIN task_runs r ON r.id = e.run_id "
+        "WHERE e.kind = 'worker_bound' AND e.created_at > ?",
+        (int(now - _AGENT_LOOKBACK_SECONDS),),
+    ).fetchall()
+    live: set[int] = set()  # bound to a run that is still going: never touch
+    ended: dict[int, tuple[str, str]] = {}
+    for task_id, payload, status, ended_at in rows:
+        try:
+            bound = json.loads(payload)
+            pid = int(bound["pid"])
+        except (TypeError, ValueError, KeyError):
+            continue
+        if status == "running" or ended_at is None:
+            live.add(pid)
+        elif now - ended_at >= _AGENT_GRACE_SECONDS:
+            ended[pid] = (task_id, str(bound.get("started_at") or ""))
+
+    stopped = []
+    for pid, (task_id, fingerprint) in ended.items():
+        # The fingerprint guards against a recycled pid; an unverified one is
+        # never signalled, as Hermes's own reclaim does.
+        if (pid in live or not fingerprint or fingerprint == "unverified"
+                or not _worker_alive(pid, fingerprint) or not _is_managed_worker(pid)):
+            _agents_termed.pop(pid, None)
+            continue
+        first = _agents_termed.setdefault(pid, now)
+        sig = signal.SIGKILL if now - first >= _AGENT_KILL_AFTER_SECONDS else signal.SIGTERM
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            continue
+        except OSError as exc:
+            logger.warning("build-team-supervisor: could not stop agent %s of %s: %s", pid, task_id, exc)
+            continue
+        logger.info("build-team-supervisor: stopped agent %s of %s (run ended; %s)",
+                    pid, task_id, signal.Signals(sig).name)
+        stopped.append(task_id)
+    return stopped
+
+
 def _sweep(board: Optional[str]) -> None:
-    """Stop tagged processes whose card has no live agent."""
+    """Stop agents whose run has ended, then tagged processes whose card has no live agent."""
     if not _sweep_lock.acquire(blocking=False):
         return
     try:
+        from hermes_cli import kanban_db_connect as kbc
+
+        try:
+            with kbc.connect_closing(board=board) as conn:
+                _stop_orphaned_agents(conn)
+        except Exception as exc:
+            logger.warning("build-team-supervisor: agent sweep failed: %s", exc)
         out = _reap("--list")
         if not out:
             return

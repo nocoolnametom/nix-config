@@ -747,8 +747,13 @@ in
     triage = {
       runtimeSeconds = lib.mkOption {
         type = lib.types.ints.positive;
-        default = 1800;
-        description = "Runtime limit of a \"Triage:\" card.";
+        default = cfg.cardRuntimeSeconds;
+        defaultText = lib.literalExpression "services.hermes-build-team.cardRuntimeSeconds";
+        description = ''
+          Runtime limit of a "Triage:" card. Triage reads the stuck card's
+          runs and files, which on a busy local model is no quicker than a
+          normal card (30 minutes timed out every time, 2026-12-05).
+        '';
       };
       maxRounds = lib.mkOption {
         type = lib.types.ints.positive;
