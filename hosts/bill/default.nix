@@ -133,8 +133,12 @@
     enableVllm = false; # llama.cpp only, as on barliman (see there)
 
     lemonade.settings = {
-      # Two big models at once is already ~180 GB; let eviction handle the rest
-      max_loaded_models = 2;
+      # Three chat models: the lead's 122B stays loaded while the worker profile
+      # and interactive chats (Qwen 4, the models moved from barliman on
+      # 2026-12-05) share the rest. Two big ones already approach the memory
+      # line, so pressure eviction (below) still decides when three don't fit.
+      # Per model type: audio models don't count against it.
+      max_loaded_models = 3;
       auto_evict = true;
       auto_evict_threshold_pct = 0.90;
     };
@@ -146,6 +150,8 @@
   hardware.amd-npu.lemonade.recipeOptions = {
     "builtin.Qwen3.5-122B-A10B-MTP-GGUF".ctx_size = 131072;
     "builtin.gpt-oss-120b-mxfp-GGUF".ctx_size = 131072;
+    # Moved from barliman 2026-12-05, at the window it was served with there.
+    "builtin.Qwen3.6-35B-A3B-MTP-GGUF".ctx_size = 131072;
   };
 
   # Remote builder: builds run whenever another machine asks, so keep them

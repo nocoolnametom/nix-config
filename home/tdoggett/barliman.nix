@@ -48,19 +48,20 @@ let
     else
       "${config.home.homeDirectory}/.ssh/id_agent_worker";
 
-  # bill: the big-model server next door (hosts/bill). Set to true once bill
-  # is installed and its Lemonade answers: nix-secrets has its address (and
-  # my-sd-models its role list) before the machine exists, so those alone
-  # would point the worker, lead and QA at a server that isn't there.
-  billInService = true;
-  billPrimaryLLMs =
-    if billInService && configVars.networking.subnets ? bill then
-      pkgs.my-sd-models.machinePrimaryLLMs.bill or null
-    else
-      null;
-  billProviders = lib.optionalAttrs (billPrimaryLLMs != null) {
-    bill-lemonade = "http://${configVars.networking.subnets.bill.ip}:${toString configVars.networking.ports.tcp.lemonade}/api/v1";
-  };
+  # bill: the big-model server next door (hosts/bill). Hermes reaches it only
+  # through this machine's Lemonade, whose `bill` cloud provider
+  # (hosts/barliman, hardware.amd-npu.lemonade.settings.cloud_providers)
+  # forwards chat requests for bill.<model> there. So Hermes knows one
+  # Lemonade address, and bill counts as in service exactly when that
+  # provider is configured.
+  billInService = lib.any (provider: provider.name or null == "bill") (
+    osConfig.hardware.amd-npu.lemonade.settings.cloud_providers or [ ]
+  );
+  billPrimaryLLMs = if billInService then pkgs.my-sd-models.machinePrimaryLLMs.bill or null else null;
+  # A bill model's ID as this machine's Lemonade lists it: the provider name
+  # as a prefix, and no `user.` (Lemonade's /models drops it for custom
+  # models, and that list is what the provider forwards to).
+  viaBill = model: "bill.${lib.removePrefix "user." model}";
   # Window bill serves its planning model with (hosts/bill/default.nix, recipeOptions)
   billContextLength = 131072;
   # Windows the Hermes-tuned models are served with (recipe_options.ctx_size
@@ -78,8 +79,8 @@ let
   workerModel =
     if billPrimaryLLMs != null && billPrimaryLLMs ? hermes then
       {
-        provider = "bill-lemonade";
-        default = billPrimaryLLMs.hermes;
+        provider = "lemonade-local";
+        default = viaBill billPrimaryLLMs.hermes;
         context_length = billHermesContextLength;
       }
     else
@@ -109,8 +110,8 @@ let
     # already keep it loaded there), leaving barliman's memory to the build
     # team.
     model = {
-      provider = if billPrimaryLLMs != null then "bill-lemonade" else "lemonade-local";
-      default = if billPrimaryLLMs != null then billPrimaryLLMs.planning else hermesModel;
+      provider = "lemonade-local";
+      default = if billPrimaryLLMs != null then viaBill billPrimaryLLMs.planning else hermesModel;
       # No context_length: Lemonade reports each model's served window
       # (its ctx_size) and Hermes uses it. A value here overrides that for
       # every model picked in the dashboard: 196608 with Strata (96768) made
@@ -184,6 +185,8 @@ in
   #    their blind spots.
   # Once bill is in service, the lead, QA and retro (the judgement calls)
   # move to bill's large model, and builder cards no longer queue behind them.
+  # The builders stay here: on bill they would take one of its few chat-model
+  # slots from the lead and from interactive use.
   services.hermes-build-team =
     let
       fastModel = {
@@ -193,7 +196,6 @@ in
       };
     in
     {
-      extraProviders = billProviders;
       environmentFile = config.sops.templates."hermes-build-team.env".path;
       visionModel = hostPrimaryLLMs.hermesFast;
       roleModels = {
@@ -208,8 +210,8 @@ in
         _:
         if billPrimaryLLMs != null then
           {
-            provider = "bill-lemonade";
-            model = billPrimaryLLMs.planning;
+            provider = "lemonade-local";
+            model = viaBill billPrimaryLLMs.planning;
             contextLength = billContextLength;
           }
         else
@@ -334,12 +336,11 @@ in
         api = lemonadeUrl;
         key_env = "LEMONADE_API_KEY";
       };
-    }
-    # bill's models in the dashboard's picker (same API key as every Lemonade host)
-    // lib.mapAttrs (_: api: {
-      inherit api;
-      key_env = "LEMONADE_API_KEY";
-    }) billProviders;
+      # bill's models are in lemonade-local's list as bill.<model>; there is
+      # no separate bill provider any more. (These settings are merged into
+      # config.yaml, never pruned, so an old `bill-lemonade` entry stays there
+      # until deleted by hand. It still works, straight to bill.)
+    };
 
     # model.* (provider, default, context_length) are defaults, not pinned -
     # see hermesDefaultConfig - so the dashboard's model picker sticks.
@@ -522,11 +523,7 @@ in
               api = lemonadeUrl;
               key_env = "LEMONADE_API_KEY";
             };
-          }
-          // lib.mapAttrs (_: api: {
-            inherit api;
-            key_env = "LEMONADE_API_KEY";
-          }) billProviders;
+          };
           model = workerModel;
           terminal = {
             backend = "ssh";

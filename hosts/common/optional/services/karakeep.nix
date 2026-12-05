@@ -108,7 +108,7 @@ in
   # The ceiling is memory. Those figures were measured on barliman in 2026-10
   # under Ollama, with the 30B-A3B vision model (no longer used); they don't
   # apply to Lemonade's Qwen3-VL-8B. Re-measure before raising this, with
-  # Hermes's "planning" model (Huihui 27B on Lemonade) loaded alongside it.
+  # the build team's two models (barliman's usual load) loaded alongside it.
   services.karakeep.extraEnvironment.INFERENCE_CONTEXT_LENGTH = "65536";
   # No OLLAMA_KEEP_ALIVE: each request resets the model's idle timer to the
   # value it sends, so a short one here would unload the model early.

@@ -80,26 +80,30 @@ in
   # Lemonade's /models endpoint reports custom IDs without their `user.` prefix.
   # Restricted models also require an Adults-only grant in Open WebUI; this
   # list alone is not an access control. Maintain Adults membership in Open
-  # WebUI. Unclassified persona models are omitted. The experimental
-  # open-webui-music.py is separately enabled in Open WebUI after the pipe
-  # source has been updated and the Bill endpoint has been deployed.
+  # WebUI. Unclassified persona models are omitted. The music and sound-effect
+  # pipes are installed and enabled separately in Open WebUI after their source
+  # has been updated and the Bill endpoint has been deployed.
+  #
+  # Open WebUI keys its access grants by model ID, so a model that moves
+  # between the hosts (and gains or loses `bill.`) needs its grant set again.
   services.open-webui.lemonadeChatModels = [
     "Qwen3.8-27B-GGUF"
-    "Ternary-Bonsai-2-27B-GGUF-Q2_0"
-    "Qwen3.6-35B-A3B-MTP-GGUF"
     "Llama-3.2-3B-Instruct-GGUF"
     "Inkling-2-Mini-GGUF"
-    "Qwen3-Coder-Next-GGUF"
-    "Qwen3-Coder-30B-A3B-Instruct-GGUF"
     "Qwen3.8-Flash-Next-Strata"
-    "Huihui-Qwen3.8-27B-abliterated-GGUF-Q6_K"
     "Inkling-2-Mini-GGUF-uncensored"
-    "Qwen3.5-9B-Defiant-Fable-GGUF-Q8_0"
-    # Bill's unique general-access chat models, via local Lemonade's cloud
-    # provider. Duplicates, Hermes adapters and audio models stay out.
+    # Bill's chat models, via local Lemonade's cloud provider. Duplicates,
+    # Hermes adapters and audio models stay out. The coders, Qwen3.6, Bonsai,
+    # Huihui and Defiant Fable moved there from barliman on 2026-12-05.
     "bill.Qwen3.5-122B-A10B-MTP-GGUF"
     "bill.gpt-oss-120b-mxfp-GGUF"
     "bill.Qwen4-35B-A3B-Q8_0-GGUF"
+    "bill.Qwen3-Coder-Next-GGUF"
+    "bill.Qwen3-Coder-30B-A3B-Instruct-GGUF"
+    "bill.Qwen3.6-35B-A3B-MTP-GGUF"
+    "bill.Ternary-Bonsai-2-27B-GGUF-Q2_0"
+    "bill.Huihui-Qwen3.8-27B-abliterated-GGUF-Q6_K"
+    "bill.Qwen3.5-9B-Defiant-Fable-GGUF-Q8_0"
   ];
 
   # Lemonade's cloud backend forwards chat only. Audio goes directly to Bill.
@@ -190,17 +194,6 @@ in
         ];
       };
     };
-  };
-
-  # machinePrimaryLLMs.barliman.worker (Qwen3.6 35B-A3B on Lemonade's llama.cpp
-  # recipe), served at a 131K window. It used to carry an output cap
-  # (--n-predict 32768) from when it ran Hermes's worker profile; that profile
-  # now runs the uncapped -hermes model, so the cap is gone. llamacpp_args is
-  # set to empty rather than dropped because nix-amd-ai's reconcile merge never
-  # deletes a key from recipe_options.json: without it the old cap would stay.
-  hardware.amd-npu.lemonade.recipeOptions."builtin.Qwen3.6-35B-A3B-MTP-GGUF" = {
-    llamacpp_args = "";
-    ctx_size = 131072;
   };
 
   # The Hermes "worker" profile logs in as agent-worker with this key. It is

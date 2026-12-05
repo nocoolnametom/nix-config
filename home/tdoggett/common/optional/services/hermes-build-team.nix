@@ -655,7 +655,7 @@ in
       type = lib.types.attrsOf lib.types.str;
       default = { };
       example = {
-        bill-lemonade = "http://<bill>:<lemonade port>/api/v1";
+        other-lemonade = "http://<host>:<lemonade port>/api/v1";
       };
       description = ''
         More OpenAI-compatible endpoints (name -> base URL) that every profile
@@ -685,7 +685,7 @@ in
       );
       default = { };
       example = lib.literalExpression ''
-        { lead = { provider = "bill-lemonade"; model = "Qwen3.5-122B-A10B-MTP-GGUF"; }; }
+        { lead = { provider = "lemonade-local"; model = "bill.Qwen3.5-122B-A10B-MTP-GGUF"; }; }
       '';
       description = ''
         Per-role model overrides (keys: lead, tester, builder, qa, retro).
