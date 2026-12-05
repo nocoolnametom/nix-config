@@ -1,0 +1,6 @@
+name: build-team-supervisor
+version: "0.1.0"
+description: "Runs in the Kanban dispatcher: stops the processes a card left behind on the worker once the card has no agent (timed out, crashed, finished, or about to be retried), and when a card gives up after its retries, hands it to the lead as a Triage card and notifies the human over ntfy."
+provides_hooks:
+  - kanban_task_claimed
+  - on_kanban_dispatch_tick

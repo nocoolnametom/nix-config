@@ -50,6 +50,16 @@
 #
 #    weekly timer --> "Retro: <date>" card (retro) --> team skills + report
 #
+#    any card gives up after its retries (time limit, crashes)
+#         --> "Triage: <title>" card (lead) + ntfy --> retry with a longer
+#             limit | replace with smaller cards | ask the human
+#
+#  Recovery lives in two plugins (home/tdoggett/hermes-plugins/):
+#  build-team-supervisor runs in the dispatcher (main profile): it stops what
+#  a card left running on the worker once the card has no agent, and opens the
+#  Triage cards. build-team-guards runs in every role and carries out the
+#  lead's triage decision, which the lead's own tools can't.
+#
 #  Notes from the human for a retro go in <projectsRoot>/retro/notes/
 #  (<slug>.md for a project, weekly.md for the weekly one).
 #
@@ -87,6 +97,7 @@ let
   hostPrimaryLLMs = pkgs.my-sd-models.machinePrimaryLLMs.${osConfig.networking.hostName} or { };
 
   yaml = pkgs.formats.yaml { };
+  json = pkgs.formats.json { };
 
   # Everything here is shared by the profiles except the model and the
   # instructions. Each profile file is fully Nix-owned and reinstalled on every
@@ -114,6 +125,9 @@ let
           ssh_user = worker.user;
           ssh_key = cfg.sshKey;
           cwd = cfg.projectsRoot;
+          # Tags every process a card starts on the worker with the card's id,
+          # so build-team-supervisor can stop what a dead card left running.
+          env_passthrough = lib.optional ((worker.taskEnvVar or null) != null) worker.taskEnvVar;
         };
         # Unattended Kanban workers can't answer prompts; the sandbox is the limit.
         approvals.mode = "off";
@@ -203,7 +217,15 @@ let
     - Your card has a time limit. If you are running out, write your progress
       and what is left to `NOTES.md`, then hand the card on (review or
       block). A card that hits its limit is killed and its conversation is
-      lost; only files survive.
+      lost; only files survive. Everything your card started on the worker
+      is stopped with it, background jobs included: nothing outlives its card.
+    - Work that may take more than about half your card's limit (copying
+      thousands of files, long builds, big batch jobs) must be a script that
+      can be stopped at any point and resumes where it left off, keeping its
+      progress in a file and taking a lock (`flock -n <project>/.<job>.lock
+      <cmd>`) so two runs can never overlap. Run it in batches inside the
+      limit, and if it can't finish in time, say how far it got in NOTES.md
+      and hand the card on; a retry picks it up from there.
     - A real blocker (the brief contradicts itself, something needs a human)
       is a kanban_block with the exact question, not a guess.
     - A card's `parents` are the cards it waits for: it starts only once
@@ -297,7 +319,11 @@ let
        - how to check it before review: the `tests/run.sh` lines for its
          checklist items must pass, plus which page to load and what to try.
        Set max_runtime_seconds to ${toString cfg.cardRuntimeSeconds}. Prefer
-       smaller parts to longer limits.
+       smaller parts to longer limits. Size each card to finish well inside
+       that: if a step is a long job (thousands of files, a big copy or
+       conversion), estimate its time from a small sample first, and split it
+       into cards of a few batches each, or say in the card that the job must
+       resume across retries.
     7. Create the integration card: assignee "lead", title "Integrate:
        <slug>", parents = every part card, body = the project path and
        "assemble and hand to QA". It starts by itself once every part has
@@ -340,6 +366,33 @@ let
     If an "Integrate: <slug> (round <n>)" card already went back for the
     same problem, block with kind "needs_input" and ask the human instead
     of starting another round.
+
+    ## When your card is "Triage: <title>"
+
+    A card gave up after its retries and is blocked; your card's body says
+    which, with its runs, last error and brief. Whatever those runs left
+    running has already been stopped. Find out why it failed (read the
+    project's NOTES.md and files, and kanban_show the stuck card), then
+    decide, and complete your card with kanban_complete, the decision in
+    `metadata` as `{"triage": {...}}`. The board carries it out; you can't
+    unblock or change the stuck card yourself.
+
+    - It was close, or the work resumes where it stopped:
+      `{"triage": {"action": "retry", "max_runtime_seconds": <n>, "note":
+      "<what the next run must do differently>"}}`. The longest limit
+      allowed is ${toString cfg.maxRuntimeCapSeconds} s. Leave out
+      max_runtime_seconds to retry with the same limit.
+    - It was too big for one card: kanban_create the smaller cards that
+      replace it first (no parents on your own card), then
+      `{"triage": {"action": "replace", "cards": ["<id>", ...], "note":
+      "..."}}`. Everything that waited on the stuck card then waits on
+      these, and the stuck card is closed as superseded.
+    - It needs a decision or access only the human has:
+      `{"triage": {"action": "human", "question": "<the exact question>"}}`.
+
+    Write what you found to the project's NOTES.md either way. Retry at most
+    once without changing anything: if the same thing will just happen
+    again, change the plan or ask.
 
     ${testsHelp}
 
@@ -685,6 +738,27 @@ in
       default = 5400;
       description = "Runtime limit the lead puts on each part card.";
     };
+    maxRuntimeCapSeconds = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 4 * cfg.cardRuntimeSeconds;
+      defaultText = lib.literalExpression "4 * services.hermes-build-team.cardRuntimeSeconds";
+      description = "Longest limit the lead may give a stuck card it retries from triage.";
+    };
+    triage = {
+      runtimeSeconds = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 1800;
+        description = "Runtime limit of a \"Triage:\" card.";
+      };
+      maxRounds = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 2;
+        description = ''
+          Triage cards per stuck card. When a card gives up again after this
+          many, it goes straight to the human (ntfy) instead.
+        '';
+      };
+    };
     parts = {
       min = lib.mkOption {
         type = lib.types.ints.positive;
@@ -780,12 +854,39 @@ in
           ../../../hermes-plugins/build-team-guards/__init__.py;
         "profiles/${name}/plugins/build-team-guards/plugin.yaml" =
           ../../../hermes-plugins/build-team-guards/plugin.yaml;
+        "profiles/${name}/plugins/build-team-guards/config.json" =
+          json.generate "build-team-guards-config.json"
+            {
+              max_runtime_cap_seconds = cfg.maxRuntimeCapSeconds;
+            };
         # Kanban's decompose/assignees read the profile description.
         "profiles/${name}/profile.yaml" = yaml.generate "hermes-${name}-profile.yaml" {
           inherit (role) description;
           description_auto = false;
         };
       }) roles
+      ++ [
+        # The dispatcher runs in the main profile's gateway, so the supervisor
+        # is installed there (see the plugin's header).
+        {
+          "plugins/build-team-supervisor/__init__.py" =
+            ../../../hermes-plugins/build-team-supervisor/__init__.py;
+          "plugins/build-team-supervisor/plugin.yaml" =
+            ../../../hermes-plugins/build-team-supervisor/plugin.yaml;
+          "plugins/build-team-supervisor/config.json" = json.generate "build-team-supervisor-config.json" {
+            ssh = lib.getExe pkgs.openssh;
+            ssh_key = cfg.sshKey;
+            worker_user = worker.user;
+            worker_host = "127.0.0.1";
+            reap_command = "/etc/profiles/per-user/${worker.user}/bin/agent-worker-reap";
+            lead_profile = "lead";
+            triage_runtime_seconds = cfg.triage.runtimeSeconds;
+            max_triage_rounds = cfg.triage.maxRounds;
+            sweep_interval_seconds = 60;
+          };
+        }
+      ]
     );
+    programs.hermes.profiles.default.plugins.enabled = [ "build-team-supervisor" ];
   };
 }

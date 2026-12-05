@@ -91,6 +91,65 @@ let
 
   # Login from this machine only, and nothing tunnelled through it.
   keyOptions = ''from="127.0.0.1,::1",no-agent-forwarding,no-port-forwarding,no-X11-forwarding'';
+
+  # Lists or stops the worker's processes by the task tag (taskEnvVar) they
+  # inherited from the SSH session that started them. Run as the worker, so
+  # it can only see and signal the worker's own processes.
+  reapScript = pkgs.writeShellApplication {
+    name = "agent-worker-reap";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.gnugrep
+      pkgs.gnused
+    ];
+    text = ''
+      var=${lib.escapeShellArg cfg.taskEnvVar}
+
+      usage() {
+        echo "usage: agent-worker-reap --list | <task-id>..." >&2
+        echo "  --list      print '<task-id> <pid>' for every tagged process" >&2
+        echo "  <task-id>   SIGTERM that task's processes, SIGKILL what is left after 10 s" >&2
+        exit 2
+      }
+
+      # "<task> <pid>" for each process carrying the tag. Only this user's
+      # processes have a readable environ; grep -s skips the rest.
+      tagged() {
+        grep -azsH -m1 "^$var=" /proc/[0-9]*/environ \
+          | tr '\0' '\n' \
+          | sed -n "s|^/proc/\([0-9]*\)/environ:$var=\(.*\)$|\2 \1|p" \
+          || true
+      }
+
+      pids_of() {
+        tagged | while read -r task pid; do
+          [ "$task" = "$1" ] && printf '%s\n' "$pid"
+        done
+        return 0
+      }
+
+      [ $# -ge 1 ] || usage
+      if [ "$1" = "--list" ]; then
+        tagged
+        exit 0
+      fi
+
+      for task in "$@"; do
+        [[ "$task" =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "invalid task id: $task" >&2; exit 2; }
+        mapfile -t pids < <(pids_of "$task")
+        [ ''${#pids[@]} -gt 0 ] || continue
+        kill -TERM "''${pids[@]}" 2>/dev/null || true
+        for _ in $(seq 20); do
+          mapfile -t left < <(pids_of "$task")
+          [ ''${#left[@]} -eq 0 ] && break
+          sleep 0.5
+        done
+        mapfile -t left < <(pids_of "$task")
+        [ ''${#left[@]} -gt 0 ] && kill -KILL "''${left[@]}" 2>/dev/null || true
+        echo "reaped $task: ''${#pids[@]} process(es)"
+      done
+    '';
+  };
 in
 {
   options.services.agent-worker = {
@@ -126,6 +185,19 @@ in
         built from the worker's own config: whatever that config puts in it
         then runs with the worker's limits (no network, no secrets, no other
         homes).
+      '';
+    };
+
+    taskEnvVar = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = "HERMES_KANBAN_TASK";
+      description = ''
+        Environment variable that sshd accepts from the dispatcher (the
+        agent's SSH backend forwards it with SendEnv) to tag every process a
+        task starts with that task's id. `agent-worker-reap` uses the tag to
+        stop what a task left running once its agent is gone: an agent killed
+        at its time limit takes only its own process with it, and commands it
+        started over SSH would otherwise run on. null accepts no variable.
       '';
     };
 
@@ -201,7 +273,7 @@ in
       home = cfg.home;
       createHome = true;
       homeMode = "700";
-      packages = cfg.packages;
+      packages = cfg.packages ++ lib.optional (cfg.taskEnvVar != null) reapScript;
       openssh.authorizedKeys.keys = map (key: "${keyOptions} ${key}") cfg.dispatcherKeys;
       # The worker only takes SSH sessions and runs no user services, so it has
       # no use for a user manager that outlives them. Declared because barliman
@@ -223,6 +295,13 @@ in
       "${cfg.user}@127.0.0.1"
       "${cfg.user}@::1"
     ];
+    # A Match block runs to the end of the file, so keep it last.
+    services.openssh.extraConfig = lib.mkIf (cfg.taskEnvVar != null) (
+      lib.mkAfter ''
+        Match User ${cfg.user}
+          AcceptEnv ${cfg.taskEnvVar}
+      ''
+    );
 
     # The worker evaluates this flake but can't download (see the header), so
     # every input has to be in the store already. The nightly GC deleted the
