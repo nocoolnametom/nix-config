@@ -14,6 +14,9 @@
   configVars,
   ...
 }:
+let
+  billLemonadeApiBase = "http://${configVars.networking.subnets.bill.ip}:${toString configVars.networking.ports.tcp.lemonade}/api/v1";
+in
 {
   imports = [
     ######################## Every Host Needs This ############################
@@ -78,8 +81,8 @@
   # Restricted models also require an Adults-only grant in Open WebUI; this
   # list alone is not an access control. Maintain Adults membership in Open
   # WebUI. Unclassified persona models are omitted. The experimental
-  # open-webui-music.py pipe is disabled until ACE-Step can be tested with
-  # enough GPU memory available.
+  # open-webui-music.py is separately enabled in Open WebUI after the pipe
+  # source has been updated and the Bill endpoint has been deployed.
   services.open-webui.lemonadeChatModels = [
     "Qwen3.8-27B-GGUF"
     "Ternary-Bonsai-2-27B-GGUF-Q2_0"
@@ -92,6 +95,25 @@
     "Huihui-Qwen3.8-27B-abliterated-GGUF-Q6_K"
     "Inkling-2-Mini-GGUF-uncensored"
     "Qwen3.5-9B-Defiant-Fable-GGUF-Q8_0"
+    # Bill's unique general-access chat models, via local Lemonade's cloud
+    # provider. Duplicates, Hermes adapters and audio models stay out.
+    "bill.Qwen3.5-122B-A10B-MTP-GGUF"
+    "bill.gpt-oss-120b-mxfp-GGUF"
+    "bill.Qwen4-35B-A3B-Q8_0-GGUF"
+  ];
+
+  # Lemonade's cloud backend forwards chat only. Audio goes directly to Bill.
+  # Both hosts already share this API key; the
+  # connection sends it over plaintext HTTP on the LAN.
+  sops.templates."lemonade-bill.env" = {
+    content = ''
+      LEMONADE_BILL_API_KEY=${config.sops.placeholder."homelab/lemonade/api-key"}
+    '';
+    restartUnits = [ "lemond.service" ];
+  };
+  systemd.services.lemond.serviceConfig.EnvironmentFile = lib.mkForce [
+    config.sops.templates."lemonade.env".path
+    config.sops.templates."lemonade-bill.env".path
   ];
 
   # Send alerts on systemd service failures
@@ -159,6 +181,13 @@
         max_loaded_models = 2;
         auto_evict = true;
         auto_evict_threshold_pct = 0.90; # start evicting at 90% VRAM pressure
+        cloud_providers = [
+          {
+            name = "bill";
+            base_url = billLemonadeApiBase;
+            allow_insecure_http = true;
+          }
+        ];
       };
     };
   };

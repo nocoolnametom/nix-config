@@ -62,6 +62,14 @@ let
   ];
   managedConfigKeysSql = lib.concatMapStringsSep ", " (key: "'${key}'") managedConfigKeys;
   lemonadeApiBase = "http://127.0.0.1:${toString configVars.networking.ports.tcp.lemonade}/api/v1";
+  audioHost = lemonadeDefaults.audioHost or config.networking.hostName;
+  lemonadeAudioApiBase =
+    if audioHost == config.networking.hostName then
+      lemonadeApiBase
+    else
+      "http://${
+        configVars.networking.subnets.${audioHost}.ip
+      }:${toString configVars.networking.ports.tcp.lemonade}/api/v1";
 in
 {
   imports = [
@@ -74,6 +82,11 @@ in
           models from appearing automatically. Model access grants are managed in
           Open WebUI separately.
         '';
+      };
+      options.services.open-webui.lemonadeAudioApiBase = lib.mkOption {
+        type = lib.types.nonEmptyStr;
+        default = lemonadeAudioApiBase;
+        description = "Lemonade API base URL used for audio models.";
       };
     }
   ];
@@ -114,6 +127,7 @@ in
     WEB_SEARCH_TRUST_ENV = "false";
     WEB_LOADER_CONCURRENT_REQUESTS = "10";
     OPENAI_API_BASE_URLS = lemonadeApiBase;
+    LEMONADE_MUSIC_API_BASE_URL = config.services.open-webui.lemonadeAudioApiBase;
     OPENAI_API_CONFIGS = builtins.toJSON {
       "0" = {
         enable = true;
@@ -134,18 +148,18 @@ in
     SUBAGENTS_BACKGROUND_ENABLED = "true";
     AUDIO_STT_ENGINE = "";
     AUDIO_STT_MODEL = sttDefaults.model;
-    AUDIO_STT_OPENAI_API_BASE_URL = "${lemonadeApiBase}";
+    AUDIO_STT_OPENAI_API_BASE_URL = config.services.open-webui.lemonadeAudioApiBase;
     AUDIO_TTS_ENGINE = "openai";
     AUDIO_TTS_MODEL = ttsDefaults.model;
     AUDIO_TTS_VOICE = ttsDefaults.voice;
-    AUDIO_TTS_OPENAI_API_BASE_URL = "${lemonadeApiBase}";
+    AUDIO_TTS_OPENAI_API_BASE_URL = config.services.open-webui.lemonadeAudioApiBase;
     AUDIO_REALTIME_ENABLED = "false";
     AUDIO_REALTIME_AUTH_TYPE = "api_key";
     AUDIO_REALTIME_PROVIDER = "openai";
     AUDIO_REALTIME_MODEL = realtimeDefaults.model;
     AUDIO_REALTIME_TRANSCRIPTION_MODEL = realtimeDefaults.transcriptionModel;
     AUDIO_REALTIME_VOICE = realtimeDefaults.voice;
-    AUDIO_REALTIME_OPENAI_API_BASE_URL = "${lemonadeApiBase}";
+    AUDIO_REALTIME_OPENAI_API_BASE_URL = config.services.open-webui.lemonadeAudioApiBase;
   };
 
   # Authentik OIDC secrets

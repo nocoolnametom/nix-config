@@ -5,6 +5,7 @@ version: 1.0.0
 """
 
 import io
+import os
 from urllib.parse import urlparse
 
 import aiohttp
@@ -36,6 +37,10 @@ class Pipe:
         if not enabled or len(matches) != 1 or matches[0] >= len(keys) or not keys[matches[0]]:
             raise RuntimeError("The enabled local Lemonade connection is not configured.")
 
+        music_api_base = os.environ.get("LEMONADE_MUSIC_API_BASE_URL")
+        if not music_api_base:
+            raise RuntimeError("The Lemonade music server is not configured.")
+
         user = await Users.get_user_by_id(__user__["id"])
         if user is None:
             raise RuntimeError("Open WebUI could not identify the requesting user.")
@@ -44,7 +49,7 @@ class Pipe:
         timeout = aiohttp.ClientTimeout(total=900, connect=10)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.post(
-                f"{urls[index].rstrip('/')}/audio/generations",
+                f"{music_api_base.rstrip('/')}/audio/generations",
                 headers={"Authorization": f"Bearer {keys[index]}"},
                 json={"model": "ACE-Step-Music", "prompt": prompt.strip(), "duration": 30},
             ) as response:
