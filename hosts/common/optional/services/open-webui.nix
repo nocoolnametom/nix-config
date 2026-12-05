@@ -195,12 +195,16 @@ in
   sops.templates."open-webui.conf".restartUnits = [ "open-webui.service" ];
   services.open-webui.environmentFile = lib.mkDefault config.sops.templates."open-webui.conf".path;
 
-  systemd.services.open-webui.preStart = lib.mkAfter ''
-    database="${config.services.open-webui.stateDir}/data/webui.db"
-    if [ -f "$database" ]; then
-      ${pkgs.sqlite}/bin/sqlite3 "$database" <<'SQL'
-    DELETE FROM config WHERE key IN (${managedConfigKeysSql});
-    SQL
-    fi
-  '';
+  # The upstream preStart migration exits early once data/ exists. Run this as
+  # a separate command so that its exit cannot skip configuration reconciliation.
+  systemd.services.open-webui.serviceConfig.ExecStartPre = lib.mkAfter [
+    (pkgs.writeShellScript "open-webui-reconcile-config" ''
+      database="${config.services.open-webui.stateDir}/data/webui.db"
+      if [ -f "$database" ]; then
+        ${pkgs.sqlite}/bin/sqlite3 "$database" <<'SQL'
+      DELETE FROM config WHERE key IN (${managedConfigKeysSql});
+      SQL
+      fi
+    '')
+  ];
 }
