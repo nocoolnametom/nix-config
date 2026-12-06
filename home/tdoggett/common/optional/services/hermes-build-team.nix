@@ -69,6 +69,27 @@
 #  Every role reads and writes skills in one shared directory (`skillsDir`),
 #  so what one profile learns (or the retro writes down) the others load.
 #
+#  Where skills live, and how to change them:
+#    * Bundled skills (`sdlc-review` and the rest of upstream's set) come from
+#      the hermes-agent package, not from this repo. `skills opt-in --sync`
+#      (below) copies them into each profile's own skills directory, one copy
+#      per profile, and tracks each copy's origin hash. A copy edited in place
+#      is kept as "user-modified" and never updated again, and the edit exists
+#      only in that profile: a card run by the lead that patches `sdlc-review`
+#      never reaches the qa profile, which is the one that preloads it. A
+#      profile's own copy also wins over a same-named skill in `skillsDir`.
+#      So do not edit a bundled skill.
+#    * Team skills are NEW skills, named differently from every bundled one.
+#      `skill_manage` creates them in `skillsDir` (`skills.create_dir`), where
+#      every profile loads them. Agents may patch them; they are local state:
+#      not in git and not backed up, so `skillsDir` is the only copy.
+#    * To change how a role works, write a team skill and point that role's
+#      prompt (below, in git) at it. The skill body can then change without a
+#      rebuild while the pointer stays reviewed.
+#    * A team skill worth keeping is adopted by a person: copied from
+#      `skillsDir` into this repo through a PR. The retro lists the new and
+#      changed ones. Back `skillsDir` up before wiping ~/.hermes.
+#
 #  Running as the system `hermes` service (services.hermes-system on the
 #  host): every option here still applies; that module copies the profiles
 #  and plugins below and replaces the user-level units and activation steps,
