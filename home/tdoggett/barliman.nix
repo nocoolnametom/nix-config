@@ -524,6 +524,14 @@ in
               key_env = "LEMONADE_API_KEY";
             };
           };
+          # Fallback to barliman's local lemonade if bill is unavailable
+          fallback_providers = [
+            {
+              provider = "custom";
+              model = pkgs.my-sd-models.machinePrimaryLLMs.barliman.worker;
+              base_url = lemonadeUrl;
+            }
+          ];
           model = workerModel;
           terminal = {
             backend = "ssh";

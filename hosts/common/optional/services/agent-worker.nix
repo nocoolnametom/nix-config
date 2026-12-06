@@ -272,7 +272,7 @@ in
       group = cfg.user;
       home = cfg.home;
       createHome = true;
-      homeMode = "700";
+      homeMode = "770";
       packages = cfg.packages ++ lib.optional (cfg.taskEnvVar != null) reapScript;
       openssh.authorizedKeys.keys = map (key: "${keyOptions} ${key}") cfg.dispatcherKeys;
       # The worker only takes SSH sessions and runs no user services, so it has
