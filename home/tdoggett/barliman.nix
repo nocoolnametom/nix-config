@@ -140,6 +140,26 @@ let
       theme = "midnight";
       font = "atkinson-hyperlegible";
     };
+    # Kanban board safety brake (2026-12-06 incident: the embedded dispatcher
+    # and auto-decompose fanned ~48 cards out to ~150 and ran up to 8 workers at
+    # once on a one-model-at-a-time local Lemonade). Cards now run only when
+    # started by hand (`hermes kanban unblock <id>`, then
+    # `hermes kanban dispatch --max 1`). Three-way merged like the rest of this
+    # file: a fresh ~/.hermes starts frozen, and a deliberate hand edit
+    # (`hermes config set kanban.dispatch_in_gateway true`) is kept across
+    # switches. All of these are read once at gateway start, so a changed value
+    # takes effect on the next hermes-agent restart.
+    kanban = {
+      dispatch_in_gateway = false;
+      auto_decompose = false;
+      review_dispatch = false;
+      # Concurrent workers on the local model.
+      max_in_progress = 2;
+      # Block a card after this many consecutive crashes/timeouts. Measured:
+      # of 32 cards completed since 2026-12-03, none needed more than two
+      # failures first, and each failed attempt costs ~75 min.
+      failure_limit = 2;
+    };
     checkpoints.enabled = true;
     security.allow_private_urls = true;
     browser.allow_private_urls = true;
