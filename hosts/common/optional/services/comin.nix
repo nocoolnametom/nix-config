@@ -61,6 +61,30 @@ let
       https://api.pushover.net/1/messages.json \
       && ${pkgs.coreutils}/bin/touch "$marker"
   '';
+
+  # Lanzaboote builds its boot menu only from /nix/var/nix/profiles/system-*-link, but comin
+  # records its deployments in system-profiles/comin-*. Without this a reboot comes back on
+  # the last generation that was installed by hand, however many deploys ago (bill rebooted
+  # onto a config without its Wi-Fi profile and could not fetch the fix). Register each
+  # successful switch in the main profile and regenerate the boot entries, as
+  # nixos-rebuild switch does. `test` deployments (testing branches) must stay out of it.
+  bootEntrySync = pkgs.writeShellScript "comin-boot-entry-sync" ''
+    set -eu
+    [ "''${COMIN_STATUS:-}" = "done" ] || exit 0
+    case "''${COMIN_GIT_REF:-}" in */testing-*) exit 0 ;; esac
+    target=$(${pkgs.coreutils}/bin/readlink -f /run/current-system)
+    [ "$(${pkgs.coreutils}/bin/readlink -f /nix/var/nix/profiles/system)" = "$target" ] && exit 0
+    ${config.nix.package}/bin/nix-env -p /nix/var/nix/profiles/system --set "$target"
+    "$target/bin/switch-to-configuration" boot
+  '';
+
+  deploymentHooks =
+    lib.optional pushoverEnabled failureAlert
+    ++ lib.optional (config.boot.lanzaboote.enable or false) bootEntrySync;
+  # comin takes one command, so run the hooks in turn; one failing must not skip the rest.
+  deploymentHook = pkgs.writeShellScript "comin-deployment-hook" (
+    lib.concatMapStringsSep "\n" (hook: "${hook} || true") deploymentHooks
+  );
 in
 {
   imports = [ inputs.comin.nixosModules.comin ];
@@ -109,7 +133,7 @@ in
       buildAttemptsLimit = 3;
       buildRetryTimer = 120;
       postBuildCommand = lib.mkIf pushoverEnabled failureAlert;
-      postDeploymentCommand = lib.mkIf pushoverEnabled failureAlert;
+      postDeploymentCommand = lib.mkIf (deploymentHooks != [ ]) deploymentHook;
     };
 
     # Set at normal priority on purpose: headless-server.nix enables auto-upgrade with
