@@ -152,6 +152,11 @@
     "builtin.gpt-oss-120b-mxfp-GGUF".ctx_size = 131072;
     # Moved from barliman 2026-12-05, at the window it was served with there.
     "builtin.Qwen3.6-35B-A3B-MTP-GGUF".ctx_size = 131072;
+    # Qwen4-35B-A3B: native 1M context, but 256K is a good default.
+    # With 168 GiB GPU memory and ~60 GB for Q8_0 weights, 256K context
+    # (~5.4 GB cache) leaves plenty of room. Can expand on-demand for
+    # tasks that need longer context (docs/agent-tasks/qwen4-on-bill.md).
+    "user.Qwen4-35B-A3B-Q8_0-GGUF".ctx_size = 262144;
   };
 
   # Remote builder: builds run whenever another machine asks, so keep them

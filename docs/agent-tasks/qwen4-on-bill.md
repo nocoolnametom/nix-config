@@ -53,3 +53,51 @@ waiting, since that means carrying an override of someone else's flake.
 Thinking: temperature 1.0, top_p 0.95, top_k 20. Non-thinking: temperature 0.7,
 top_p 0.8, top_k 20, presence_penalty 1.5. `reasoning_effort`: xhigh, high
 (default), low, off.
+
+## Context window sizing
+
+Qwen4-35B-A3B has a **native 1M token context** (1,048,576 tokens), but don't
+set it to maximum by default — memory costs are real:
+
+**KV cache memory** (with 2 KV heads, head size 256):
+- 32K context: ~0.67 GB
+- 128K context: ~2.7 GB
+- 256K context: ~5.4 GB
+- 512K context: ~10.7 GB
+- 1M context: ~21.5 GB (16-bit) or ~10.7 GB (8-bit quantization)
+
+**Model weights** (Q8_0): ~60 GB
+
+**Total at 1M context**: ~70-80 GB — exceeds bill's available memory.
+
+### Recommended approach
+
+1. **Default to 128K-256K** — covers 95% of use cases, fits comfortably
+   ```nix
+   # In bill's lemonade configuration or model entry
+   ctx_size = 131072;  # 128K
+   ```
+
+2. **Use 8-bit KV cache quantization** to halve memory:
+   ```bash
+   -ctk q8_0 -ctv q8_0  # Minimal quality loss, halves cache size
+   ```
+
+3. **Allow on-demand expansion** — Hermes or users can request larger contexts
+   for specific tasks (long documents, entire codebases) without changing the
+   default.
+
+### Memory budget check
+
+Before enabling Qwen4 on bill:
+- Check `max_loaded_models` (currently 2 with LRU eviction)
+- Verify the 122B model's memory footprint (~128 GiB GTT)
+- Ensure Qwen4's Q8_0 weights (~60 GB) + chosen context fits alongside other
+  loaded models
+
+### Alternative: Smaller quants
+
+If memory is tight, consider:
+- **Q4_K_XL**: ~24.7 GB weights, leaves more room for context
+- **Q6_K_XL**: ~30.5 GB weights, good quality/memory balance
+- **Q2_0 (ternary)**: ~13 GB weights, extreme compression (test quality first)
