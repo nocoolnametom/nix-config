@@ -528,7 +528,7 @@ in
           fallback_providers = [
             {
               provider = "custom";
-              model = pkgs.my-sd-models.machinePrimaryLLMs.barliman.worker;
+              model = pkgs.my-sd-models.machinePrimaryLLMs.barliman.hermes;
               base_url = lemonadeUrl;
             }
           ];

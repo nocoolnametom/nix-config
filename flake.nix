@@ -197,9 +197,12 @@
       configVars = import ./vars { inherit inputs lib; };
       configLib = import ./lib { inherit lib; };
       configurationRevision = self.rev or self.dirtyRev or null;
-      # Hermes version: sync this with the hermes-agent input tag in flake.nix
-      # (currently: github:NousResearch/hermes-agent/v0.23.3)
-      hermesVersion = "0.23.3";
+      # Hermes version: the single source of truth is the `hermes-agent` input's
+      # tag (inputs.hermes-agent.url). Flake inputs don't expose their ref, so
+      # read it back from flake.lock ("v0.23.6" -> "0.23.6").
+      hermesVersion = lib.removePrefix "v" (
+        (builtins.fromJSON (builtins.readFile ./flake.lock)).nodes.hermes-agent.original.ref
+      );
       # The two bases a NixOS host can be built on. Each bundles a nixpkgs with the
       # Home Manager and Stylix that match its release, because those projects check
       # (and warn) when their release differs from the system's nixpkgs.
@@ -266,7 +269,7 @@
       homeModules = import ./modules/home-manager;
 
       # Custom modifications/overrides to upstream packages.
-      overlays = import ./overlays { inherit inputs outputs; };
+      overlays = import ./overlays { inherit inputs outputs hermesVersion; };
 
       # Custom packages to be shared or upstreamed. Only the ones whose
       # meta.platforms include this system: without the filter, `nix flake

@@ -51,6 +51,8 @@
     # Lemonade desktop app (Tauri client). Connects to a remote lemond over the network.
     inputs.nix-amd-ai.packages.${pkgs.stdenv.hostPlatform.system}.lemonade.tauri-app
     # Hermes Agent desktop app (Electron). Add the remote Hermes as a connection in the app.
+    # The remote Hermes connection itself is persisted via
+    # home/tdoggett/persistence/pangolin11.nix (.hermes); no manual setup needed.
     inputs.hermes-agent.packages.${pkgs.stdenv.hostPlatform.system}.desktop
     orion-browser-flake
     megasync

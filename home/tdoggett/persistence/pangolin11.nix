@@ -82,6 +82,14 @@
           ".config/Code" # vscode/cursor
           ".Immersed" # immersed
 
+          # Hermes Agent (CLI + Desktop): saved remote gateway connections
+          # (gateway-connections.json), OAuth tokens, kanban.db, auth.json,
+          # logs. Contains secrets, so keep it owner-only.
+          {
+            directory = ".hermes";
+            mode = "0700";
+          }
+
           # Foundational infrastructure (used system-wide)
           {
             directory = ".gnupg";
