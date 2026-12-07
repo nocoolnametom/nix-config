@@ -21,6 +21,12 @@
 #      (configVars.github.app, key in sops), never the user's own keys;
 #    - opens a pull request, or reports the open one for that branch.
 #
+#  With --test-host (the `git_test_deploy` tool) it instead pushes the branch
+#  to `testing-<host>` for comin to apply with `nixos-rebuild test`: only for
+#  `testDeploy.repo` and `testDeploy.hosts`, only a branch on top of GitHub's
+#  current main, and never over another test still on that branch (pushed
+#  with a lease, so a branch that moved meanwhile is refused too).
+#
 #  A GitHub ruleset on the default branch that the App can't bypass is the
 #  second layer; this module is the first.
 #
@@ -67,6 +73,7 @@ let
     text = ''
       usage() {
         echo "usage: hermes-git-publish --repo-path PATH --branch NAME --title TITLE [--base BRANCH] [--draft] [--origin TEXT] < body" >&2
+        echo "       hermes-git-publish --repo-path PATH --branch NAME --test-host HOST" >&2
         exit 2
       }
       fail() {
@@ -79,7 +86,10 @@ let
       roots=(${lib.escapeShellArgs repoRoots})
       allowed=${lib.escapeShellArg (lib.concatStringsSep "\n" cfg.repos)}
 
-      repo_path="" branch="" title="" base=main draft=false origin=""
+      test_hosts=(${lib.escapeShellArgs cfg.testDeploy.hosts})
+      test_repo=${lib.escapeShellArg cfg.testDeploy.repo}
+
+      repo_path="" branch="" title="" base=main draft=false origin="" test_host=""
       while [ $# -gt 0 ]; do
         case $1 in
           --repo-path) repo_path=''${2:-}; shift 2 ;;
@@ -88,11 +98,22 @@ let
           --base) base=''${2:-}; shift 2 ;;
           --origin) origin=''${2:-}; shift 2 ;;
           --draft) draft=true; shift ;;
+          --test-host) test_host=''${2:-}; shift 2 ;;
           *) usage ;;
         esac
       done
-      [ -n "$repo_path" ] && [ -n "$branch" ] && [ -n "$title" ] || usage
+      [ -n "$repo_path" ] && [ -n "$branch" ] || usage
+      [ -n "$test_host" ] || [ -n "$title" ] || usage
       body=$(cat)
+
+      # Test mode: push the branch to testing-<host> instead of opening a pull
+      # request; comin on that host applies it with `nixos-rebuild test`.
+      if [ -n "$test_host" ]; then
+        host_ok=false
+        for h in "''${test_hosts[@]}"; do [ "$h" = "$test_host" ] && host_ok=true; done
+        $host_ok || fail "'$test_host' is not a test host (allowed: ''${test_hosts[*]:-none})"
+        [ "$base" = main ] || fail "a test deploy builds on main (comin applies only a testing branch on top of main)"
+      fi
 
       # Names go into a command line on the worker side, so only plain ones.
       safe='^[A-Za-z0-9._/@+-]+$'
@@ -127,6 +148,7 @@ let
       url=$(in_worker "git -C '$repo_path' remote get-url origin") || fail "$repo_path is not a git clone with an 'origin' remote"
       slug=$(sed -E -e 's#^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)##' -e 's#/$##' -e 's#\.git$##' <<<"$url")
       grep -qxF -- "$slug" <<<"$allowed" || fail "origin '$url' is not an allowed repository (allowed: $(tr '\n' ' ' <<<"$allowed"))"
+      [ -z "$test_host" ] || [ "$slug" = "$test_repo" ] || fail "test deploys are only for $test_repo"
       in_worker "git -C '$repo_path' rev-parse --verify --quiet 'refs/heads/$branch'" >/dev/null \
         || fail "no local branch '$branch' in $repo_path; commit your work on it first"
       in_worker "git -C '$repo_path' rev-parse --verify --quiet 'refs/remotes/origin/$base'" >/dev/null \
@@ -156,6 +178,35 @@ let
       git -C "$mirror" fetch -q "$bundle" "+refs/heads/$branch:refs/publish/$branch"
       ahead=$(git -C "$mirror" rev-list --count "refs/remotes/origin/$base..refs/publish/$branch")
       [ "$ahead" -gt 0 ] || fail "'$branch' has nothing that isn't already on $base"
+
+      if [ -n "$test_host" ]; then
+        testing=testing-$test_host
+        git -C "$mirror" merge-base --is-ancestor refs/remotes/origin/main "refs/publish/$branch" \
+          || fail "'$branch' is not on top of GitHub's current main; rebase it onto origin/main first (comin ignores a testing branch that isn't)"
+        # Who holds the testing branch now: nobody (missing, or main or behind
+        # it, as the daily reset leaves it), this same branch (an earlier push
+        # of it, or the exact commit this tool last pushed for it, so a
+        # rebased card can test again), or another test, never overwritten.
+        mkdir -p "$state/testing"
+        holder="$state/testing/$test_host"
+        current=""
+        if git -C "$mirror" fetch -q "$remote" "+refs/heads/$testing:refs/remotes/origin/$testing" 2>/dev/null; then
+          current=$(git -C "$mirror" rev-parse "refs/remotes/origin/$testing")
+          git -C "$mirror" merge-base --is-ancestor "$current" refs/remotes/origin/main \
+            || git -C "$mirror" merge-base --is-ancestor "$current" "refs/publish/$branch" \
+            || [ "$(cat "$holder" 2>/dev/null)" = "$current $branch" ] \
+            || fail "$testing is in use by another test (it has commits that are on neither main nor '$branch'); wait until it is merged or reset, or ask the human"
+        fi
+        # The lease: refused if the branch moved since it was read just now.
+        if ! out=$(git -C "$mirror" push --porcelain --force-with-lease="refs/heads/$testing:$current" \
+          "$remote" "refs/publish/$branch:refs/heads/$testing" 2>&1); then
+          fail "push to $testing was rejected: $(tail -3 <<<"$out")"
+        fi
+        echo "$(git -C "$mirror" rev-parse "refs/publish/$branch") $branch" >"$holder"
+        sha=$(git -C "$mirror" rev-parse --short "refs/publish/$branch")
+        echo "Pushed '$branch' ($sha, $ahead commit(s) on top of main) to $testing. comin on $test_host applies it within a few minutes with nixos-rebuild test (a reboot, or the daily reset of $testing to main, undoes it). Verify on the host over SSH: \`journalctl -u comin --since -30min | grep -E 'commit $sha|deployment ended|error'\` must show the commit deployed without error, then check the change itself. Nothing is merged: open the pull request with git_publish when the test passes."
+        exit 0
+      fi
 
       # No --force and no '+': GitHub refuses anything but a fast-forward.
       if ! out=$(git -C "$mirror" push --porcelain "$remote" "refs/publish/$branch:refs/heads/$branch" 2>&1); then
@@ -222,6 +273,24 @@ in
         prefixes and only when a card id (`t_` and hex) follows.
       '';
     };
+    testDeploy = {
+      repo = lib.mkOption {
+        type = lib.types.str;
+        default = "${configVars.handle}/nix-config";
+        defaultText = lib.literalExpression ''"''${configVars.handle}/nix-config"'';
+        description = "The repository whose `testing-<host>` branches comin watches.";
+      };
+      hosts = lib.mkOption {
+        type = lib.types.listOf (lib.types.strMatching "[A-Za-z0-9._-]+");
+        default = [ ];
+        example = [ "durin" ];
+        description = ''
+          Hosts whose `testing-<host>` branch git_test_deploy may push. List
+          only hosts where comin's testing branch is enabled and that the
+          worker can reach to verify the result.
+        '';
+      };
+    };
     appId = lib.mkOption {
       type = lib.types.either lib.types.ints.positive lib.types.str;
       default = configVars.github.app.id;
@@ -282,6 +351,7 @@ in
             command = lib.getExe publish;
             branch_prefix = cfg.branchPrefix;
             project_branch_prefixes = cfg.projectBranchPrefixes;
+            test_hosts = cfg.testDeploy.hosts;
             inherit (cfg) repos;
           };
         }

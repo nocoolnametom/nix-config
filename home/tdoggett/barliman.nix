@@ -259,6 +259,16 @@ in
       "my-sd-models"
       "my-wordpress-plugins"
     ];
+    # git_test_deploy: push a card branch to testing-<host> for comin to try
+    # with `nixos-rebuild test` before the PR. Only hosts with comin's
+    # testing branch on that the worker can check afterwards: its SSH targets
+    # (agent-target.nix reads the comin journal). feanor and estel have
+    # testing off; barliman isn't a target (its sandbox can't read comin's
+    # socket or the journal).
+    testDeploy.hosts = [
+      "durin"
+      "smeagol"
+    ];
   };
 
   # Outside liveness for the gateway and the board, and a daily backup of
@@ -635,7 +645,8 @@ in
             # skills_list / skill_view, so it can read the team skills below
             # (without it, skills.external_dirs is never used).
             "skills"
-            # git_publish (hermes-git-publish.nix): push a hermes/* branch, open a PR.
+            # git_publish (hermes-git-publish.nix): push a hermes/* branch, open a PR;
+            # also git_test_deploy, which tries a branch on testing-<host>.
             "git_publish"
             # fix_done, from the plugin below. An enabled plugin's tools show up
             # even when not listed; listed anyway, so this list stays complete.
@@ -821,7 +832,14 @@ in
          each card with the model-routing skill (code and Nix: worker).
          Link code cards to the repo's project (`--project nix-config`, etc.)
          so each gets its own worktree; they publish through git_publish as
-         pull requests. Create the cards blocked, with parents for order.
+         pull requests. A nix-config change that a machine can show working
+         gets a test step before its pull request: git_test_deploy to that
+         host's testing-<host> branch (durin or smeagol; comin applies it
+         with `nixos-rebuild test`, undone by a reboot or the daily reset),
+         then the worker checks the result over SSH (comin's journal shows
+         the commit deployed, then the change itself), and says in the pull
+         request what it verified. One test per host at a time.
+         Create the cards blocked, with parents for order.
       2. Run cards one at a time: kanban_unblock it, then
          `hermes kanban dispatch --max 1` in your terminal (the gateway's
          own dispatcher is off on purpose). Never more than one running.
@@ -835,14 +853,16 @@ in
          this chat in one or two sentences with your recommendation, and
          leave the card blocked (the board watch also pages him). When he
          answers, comment the answer on the card and continue.
-      5. Tom reviews and merges every pull request; nothing deploys before
-         that. After a merge, check the deploy on barliman (`comin status`,
-         failed units) and say what you verified.
+      5. Tom reviews and merges every pull request; nothing reaches main
+         before that (a testing-<host> deploy is temporary). After a merge,
+         check the deploy on barliman (`comin status`, failed units) and say
+         what you verified.
 
       Keep Tom's view short: what's running, what's waiting on him, what's
       done and verified.
 
-      You never push, merge or deploy, never create or edit secrets, and
+      You never push, merge or deploy yourself (test deploys are the
+      worker's, through its tool), never create or edit secrets, and
       never unblock a card that failed twice without a change Tom approved.
     '';
 

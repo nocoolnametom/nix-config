@@ -13,6 +13,11 @@ host instead and calls the `command` named in config.json beside this file
      --force: a branch that diverged on GitHub is refused;
   4. opens a pull request, or reports the one already open for that branch.
 
+When config.json lists `test_hosts`, a second tool, git_test_deploy, sends a
+branch to `testing-<host>` instead, where comin applies it with
+`nixos-rebuild test` so the change can be checked on a real machine before the
+pull request is opened.
+
 The rules live in that command, not here, so they hold however it is called.
 """
 
@@ -81,11 +86,61 @@ def _schema() -> dict[str, Any]:
     }
 
 
+def _test_schema(hosts: list[str]) -> dict[str, Any]:
+    return {
+        "name": "git_test_deploy",
+        "description": (
+            "Try a nix-config branch on a real machine before opening its pull request: pushes the "
+            "branch to 'testing-<host>' on GitHub, and comin on that host applies it within a few "
+            "minutes with nixos-rebuild test (a reboot, or the daily reset of that branch, undoes it). "
+            "The branch must be committed and rebased onto the current origin/main, and must follow "
+            "the same naming rules as git_publish. Refused if another test is still on that host's "
+            "testing branch. Then verify over SSH: comin's journal (`journalctl -u comin`) must show "
+            f"the pushed commit deployed without error, then check the change itself. Nothing is merged. Hosts: {', '.join(hosts)}."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "repo_path": {
+                    "type": "string",
+                    "description": "Absolute path of the nix-config clone in your shell (run `pwd` in it).",
+                },
+                "branch": {"type": "string", "description": "Local branch to test (as for git_publish)."},
+                "host": {"type": "string", "enum": hosts, "description": "Machine to apply it on."},
+            },
+            "required": ["repo_path", "branch", "host"],
+        },
+    }
+
+
 def _origin() -> str:
     profile = (os.environ.get("HERMES_PROFILE") or "").strip()
     task = (os.environ.get("HERMES_KANBAN_TASK") or "").strip()
     parts = [f"profile {profile}" if profile else "", f"card {task}" if task else ""]
     return ", ".join(p for p in parts if p)
+
+
+def _run(cmd: list[str], body: str, tool: str) -> str:
+    try:
+        out = subprocess.run(cmd, input=body, capture_output=True, text=True, timeout=TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        return json.dumps({"error": f"{tool} timed out after {TIMEOUT_SECONDS} s; nothing is known to be pushed."})
+    except OSError as exc:
+        return json.dumps({"error": f"{tool} could not run: {exc}"})
+    text = "\n".join(s for s in (out.stdout.strip(), out.stderr.strip()) if s)
+    return json.dumps({"result": text} if out.returncode == 0 else {"error": text or f"exit {out.returncode}"})
+
+
+def _handle_test(args: dict, **_: Any) -> str:
+    cfg = _config()
+    cmd = [
+        cfg["command"],
+        "--repo-path", str(args.get("repo_path", "")),
+        "--branch", str(args.get("branch", "")),
+        "--test-host", str(args.get("host", "")),
+        "--origin", _origin(),
+    ]
+    return _run(cmd, "", "git_test_deploy")
 
 
 def _handle(args: dict, **_: Any) -> str:
@@ -100,20 +155,7 @@ def _handle(args: dict, **_: Any) -> str:
     ]
     if args.get("draft"):
         cmd.append("--draft")
-    try:
-        out = subprocess.run(
-            cmd,
-            input=str(args.get("body", "")),
-            capture_output=True,
-            text=True,
-            timeout=TIMEOUT_SECONDS,
-        )
-    except subprocess.TimeoutExpired:
-        return json.dumps({"error": f"git_publish timed out after {TIMEOUT_SECONDS} s; nothing is known to be published."})
-    except OSError as exc:
-        return json.dumps({"error": f"git_publish could not run: {exc}"})
-    text = "\n".join(s for s in (out.stdout.strip(), out.stderr.strip()) if s)
-    return json.dumps({"result": text} if out.returncode == 0 else {"error": text or f"exit {out.returncode}"})
+    return _run(cmd, str(args.get("body", "")), "git_publish")
 
 
 def register(ctx) -> None:
@@ -126,3 +168,14 @@ def register(ctx) -> None:
         description=schema["description"],
         emoji="🚀",
     )
+    hosts = _config().get("test_hosts") or []
+    if hosts:
+        test = _test_schema(hosts)
+        ctx.register_tool(
+            name="git_test_deploy",
+            toolset="git_publish",
+            schema=test,
+            handler=_handle_test,
+            description=test["description"],
+            emoji="🧪",
+        )

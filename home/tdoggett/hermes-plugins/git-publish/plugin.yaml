@@ -3,3 +3,4 @@ version: "0.1.0"
 description: "Publish a branch from the agent's sandboxed git clone to GitHub and open a pull request for it. The sandbox has no network and holds no credentials: the push and the pull request are made on the host, with a short-lived GitHub App token, and only for allowed repositories and branch names (never the default branch, never a force push)."
 provides_tools:
   - git_publish
+  - git_test_deploy
