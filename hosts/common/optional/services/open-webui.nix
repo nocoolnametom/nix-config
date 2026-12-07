@@ -70,6 +70,51 @@ let
       "http://${
         configVars.networking.subnets.${audioHost}.ip
       }:${toString configVars.networking.ports.tcp.lemonade}/api/v1";
+
+  # Declared tools: open-webui-tools/declare-tools.py, run with Open WebUI's
+  # own Python modules against its database.
+  owuPackage = config.services.open-webui.package;
+  owuDependencies = owuPackage.dependencies or [ ];
+  owuPython = (builtins.head owuDependencies).pythonModule;
+  # Lemonade servers by model-id prefix: this host's, and the cloud providers
+  # it forwards to (a model `bill.X` is X on the provider named bill).
+  lemonadeCloudProviders =
+    lib.attrByPath
+      [
+        "hardware"
+        "amd-npu"
+        "lemonade"
+        "settings"
+        "cloud_providers"
+      ]
+      [ ]
+      config;
+  declaredToolsConfig = pkgs.writeText "open-webui-declared-tools.json" (
+    builtins.toJSON {
+      tools = lib.mapAttrsToList (id: t: {
+        inherit id;
+        inherit (t)
+          name
+          description
+          forVisionModels
+          models
+          ;
+        source = "${t.source}";
+      }) config.services.open-webui.declaredTools;
+      chatModels = config.services.open-webui.lemonadeChatModels;
+      lemonade = [
+        {
+          prefix = "";
+          base = lemonadeApiBase;
+        }
+      ]
+      ++ map (p: {
+        prefix = "${p.name}.";
+        base = p.base_url;
+      }) lemonadeCloudProviders;
+      healthUrl = "http://127.0.0.1:${toString config.services.open-webui.port}/health";
+    }
+  );
 in
 {
   imports = [
@@ -87,6 +132,44 @@ in
         type = lib.types.nonEmptyStr;
         default = lemonadeAudioApiBase;
         description = "Lemonade API base URL used for audio models.";
+      };
+      options.services.open-webui.declaredTools = lib.mkOption {
+        description = ''
+          Workspace tools installed from Nix (the open-webui-declared-tools
+          unit, at every start). Nix's changes land unless the web UI changed
+          the same thing: a tool edited in the UI keeps its code, and a tool
+          removed from a model in the UI stays removed. Every user may use
+          them.
+        '';
+        default = { };
+        type = lib.types.attrsOf (
+          lib.types.submodule {
+            options = {
+              name = lib.mkOption {
+                type = lib.types.str;
+                description = "Name shown in Open WebUI.";
+              };
+              description = lib.mkOption {
+                type = lib.types.str;
+                description = "Description shown in Open WebUI.";
+              };
+              source = lib.mkOption {
+                type = lib.types.path;
+                description = "The tool's Python source (an Open WebUI Tools class).";
+              };
+              forVisionModels = lib.mkOption {
+                type = lib.types.bool;
+                default = false;
+                description = "Attach it to every chat model Lemonade labels `vision`.";
+              };
+              models = lib.mkOption {
+                type = lib.types.listOf lib.types.str;
+                default = [ ];
+                description = "Other models to attach it to, by Open WebUI model id.";
+              };
+            };
+          }
+        );
       };
     }
   ];
@@ -208,6 +291,50 @@ in
   # Open WebUI reads this file only at start, so a changed secret must restart it.
   sops.templates."open-webui.conf".restartUnits = [ "open-webui.service" ];
   services.open-webui.environmentFile = lib.mkDefault config.sops.templates."open-webui.conf".path;
+
+  # Lets a model look at images in the chat, such as the ones its own
+  # generate_image calls make (whose results otherwise reach the model only as
+  # a link), so it can check and improve its work before asking the user.
+  services.open-webui.declaredTools.view_image = {
+    name = "View Image";
+    description = "Lets the model see an image from the chat (such as one it just generated) to check its own work.";
+    source = ./open-webui-tools/view_image.py;
+    forVisionModels = true;
+  };
+
+  # Installs services.open-webui.declaredTools into the running Open WebUI.
+  # Its own unit rather than an ExecStartPost: it waits for the server to come
+  # up, which can outlast the main unit's start timeout. Same dynamic user
+  # (DynamicUser units with one User= share the uid while both run), state
+  # directory and environment as open-webui, so it opens the same database.
+  systemd.services.open-webui-declared-tools =
+    lib.mkIf (config.services.open-webui.enable && config.services.open-webui.declaredTools != { })
+      {
+        description = "Install the Nix-declared Open WebUI tools";
+        wantedBy = [ "open-webui.service" ];
+        after = [ "open-webui.service" ];
+        bindsTo = [ "open-webui.service" ];
+        inherit (config.systemd.services.open-webui) environment;
+        serviceConfig = {
+          Type = "oneshot";
+          # Active after a good run, so a switch that changes the tools (or
+          # this unit) runs it again.
+          RemainAfterExit = true;
+          DynamicUser = true;
+          User = "open-webui";
+          StateDirectory = "open-webui";
+          WorkingDirectory = config.services.open-webui.stateDir;
+          inherit (config.systemd.services.open-webui.serviceConfig) EnvironmentFile;
+          # What bin/open-webui's wrapper sets, which importing its modules needs.
+          Environment = [
+            "PYTHONPATH=${owuPackage}/${owuPython.sitePackages}:${owuPython.pkgs.makePythonPath owuDependencies}"
+            "FRONTEND_BUILD_DIR=${owuPackage.frontend}/share/open-webui"
+            "PYTHONNOUSERSITE=true"
+          ];
+          ExecStart = "${owuPython.interpreter} ${./open-webui-tools/declare-tools.py} ${declaredToolsConfig}";
+          TimeoutStartSec = "15min";
+        };
+      };
 
   # The upstream preStart migration exits early once data/ exists. Run this as
   # a separate command so that its exit cannot skip configuration reconciliation.
