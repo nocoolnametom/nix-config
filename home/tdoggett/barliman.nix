@@ -232,7 +232,18 @@ in
         };
         tester = fastModel;
       }
-      // lib.genAttrs [ "lead" "qa" "retro" ] (
+      // lib.optionalAttrs (billPrimaryLLMs != null) {
+        # The reviewer runs another model family (GPT-OSS) than the Qwen
+        # models that plan and build, so it tends to catch different things.
+        # Text only: screenshots go to the vision tool (visionModel).
+        qa = {
+          provider = "lemonade-local";
+          model = viaBill billPrimaryLLMs.worker;
+          # bill serves it with the same window (hosts/bill, recipeOptions).
+          contextLength = billContextLength;
+        };
+      }
+      // lib.genAttrs [ "lead" "retro" ] (
         _:
         if billPrimaryLLMs != null then
           {
@@ -841,7 +852,7 @@ in
             api = lemonadeUrl;
             key_env = "LEMONADE_API_KEY";
           };
-          # The build team's planning model (lead, qa, retro), else the fast one.
+          # The build team's planning model (lead, retro), else the fast one.
           model =
             if billPrimaryLLMs != null then
               {
