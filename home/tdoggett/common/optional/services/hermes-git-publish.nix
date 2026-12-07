@@ -154,8 +154,8 @@ let
         lib.optionalString (cfg.projectBranchPrefixes != [ ]) " or be a card branch (<project>/t_<id>...)"
       }"
       [ "$branch" != "$base" ] || fail "branch and base are the same"
-      git check-ref-format --branch "$branch" >/dev/null 2>&1 || fail "'$branch' is not a valid branch name"
-      git check-ref-format --branch "$base" >/dev/null 2>&1 || fail "'$base' is not a valid branch name"
+      git check-ref-format "refs/heads/$branch" >/dev/null 2>&1 || fail "'$branch' is not a valid branch name"
+      git check-ref-format "refs/heads/$base" >/dev/null 2>&1 || fail "'$base' is not a valid branch name"
 
       state=''${XDG_STATE_HOME:-$HOME/.local/state}/hermes-git-publish
       mkdir -p "$state/repos"
