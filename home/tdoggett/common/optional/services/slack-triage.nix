@@ -14,6 +14,8 @@
 #      -> alert: POST to the n8n "slack-alert" webhook, which publishes to
 #         ntfy and reads the `speak` text aloud on the office speaker
 #         (hosts/common/optional/services/n8n/workflows/slack-alerts.nix)
+#         and a desktop notification here that opens the conversation when
+#         clicked. Each alert starts with the time the message was sent.
 #
 #  When the alert may be spoken
 #
@@ -347,6 +349,11 @@ let
     hints. "context" holds the messages just before it in the conversation or
     thread.
 
+    In the text, "@you" is a mention of ${cfg.ownerName}. Any other "@name" is
+    someone else, and "(a bot)" marks an automated account: a question put to
+    another person or to a bot is not a question for ${cfg.ownerName}, even in a
+    channel they follow.
+
     Decide one action per item:
     - "ignore": CI, pipeline, build and deploy results; bot output; kudos,
       thanks or celebration threads where ${cfg.ownerName} is one of several people
@@ -552,14 +559,36 @@ let
       while IFS= read -r alert; do
         index=$(jq -r '.index' <<<"$alert")
         grep -qx "$index" "$posted" && continue
-        payload=$(jq -c --argjson events "$events" --arg mute "$mute" '
-          ($events[.index] // {}) as $e | {
+        # The alert says when the message was sent (local time): triage and
+        # delivery take a while, and a retried batch can be much later.
+        payload=$(jq -c --argjson events "$events" --arg mute "$mute" --arg today "$(date +%F)" '
+          def clock: (.[11:13] | tonumber) as $hour
+            | "\(if $hour % 12 == 0 then 12 else $hour % 12 end):\(.[14:16]) \(if $hour < 12 then "AM" else "PM" end)";
+          ($events[.index] // {}) as $e
+          | (($e.ts // "") | if test("^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}")
+              then "Sent " + (if .[0:10] == $today then "" else "yesterday " end) + "at " + clock + ". "
+              else "" end) as $sent
+          | {
             title: (.title // "" | if . == "" then "Slack: " + ($e.kind // "message") + " from " + ($e.from // "someone") else . end),
-            body: (.body // ""),
+            body: ($sent + (.body // "")),
             link: ($e.link // ""),
             priority: (if .urgent then "urgent" else "high" end),
-            speak: (if $mute == "" then .speak // "" else "" end)
+            speak: (if $mute == "" and (.speak // "") != "" then $sent + .speak else "" end)
           }' <<<"$alert")
+        link=$(jq -r '.link' <<<"$payload")
+        echo "[$(date '+%F %T')] batch $SLACK_WATCH_REQUEST_ID: alert $index: $(jq -r '.title' <<<"$payload") ''${link:--}"
+        ${lib.optionalString cfg.desktopNotification ''
+          # Clicking the notification opens the conversation. Needs
+          # notifications allowed for terminal-notifier; without that it
+          # fails quietly and the other channels still work.
+          open=()
+          if [ -n "$link" ]; then open=(-open "$link"); fi
+          ${pkgs.terminal-notifier}/bin/terminal-notifier \
+            -group "slack-triage-$SLACK_WATCH_REQUEST_ID-$index" \
+            -title "$(jq -r '.title' <<<"$payload")" \
+            -message "$(jq -r '.body' <<<"$payload")" \
+            "''${open[@]}" >/dev/null 2>&1 || true
+        ''}
         if curl -sf -m 20 -o /dev/null -H @"$auth" -H 'Content-Type: application/json' \
              -d "$payload" ${lib.escapeShellArg cfg.webhookUrl}; then
           echo "$index" >>"$posted"
@@ -726,6 +755,16 @@ in
         ];
         description = "The connector tools the second pass may call. Read-only tools only.";
       };
+    };
+
+    desktopNotification = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Show each alert as a desktop notification (terminal-notifier) that
+        opens the Slack conversation when clicked. Notifications must be
+        allowed for terminal-notifier in System Settings.
+      '';
     };
 
     environment = lib.mkOption {

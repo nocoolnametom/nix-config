@@ -66,6 +66,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -284,17 +285,39 @@ def plan(con, st, now):
     return candidates, new_cursor, new_deferred, len(rows)
 
 
+USER_MENTION = re.compile(r"<@([A-Z0-9]+)(?:\|[^>]*)?>")
+
+
+def name_mentions(con, text, self_ids):
+    """Replace Slack's <@U123> with who it is, so the reader can tell a
+    mention of the owner ("@you") from one of a colleague or a bot. A raw
+    id says nothing, and was once read as addressing the owner."""
+    def label(match):
+        user_id = match.group(1)
+        if user_id in self_ids:
+            return "@you"
+        user = con.execute("SELECT name, display_name, is_bot FROM users WHERE id = ?",
+                           (user_id,)).fetchone()
+        if not user:
+            return "@someone-else"
+        return f"@{user['display_name'] or user['name']}" + (" (a bot)" if user["is_bot"] else "")
+    return USER_MENTION.sub(label, text or "")
+
+
 def make_event(con, kind, r):
+    self_ids = self_ids_by_workspace(con).get(r["workspace_id"], set())
     # Compare raw timestamps to preserve the (channel_id, ts) index.
     thread_ts = r["thread_ts"] if r["thread_ts"] != r["ts_raw"] else ""
     domain = con.execute("SELECT domain FROM workspaces WHERE id = ?",
                          (r["workspace_id"],)).fetchone()
-    link = ""
-    if domain and domain["domain"]:
-        link = (f"https://{domain['domain']}.slack.com/archives/{r['channel_id']}"
-                f"/p{r['ts_raw'].replace('.', '')}")
-        if thread_ts:
-            link += f"?thread_ts={thread_ts}&cid={r['channel_id']}"
+    # slk leaves the workspace domain empty for some workspaces (seen with an
+    # Enterprise Grid one). app.slack.com resolves the same archive path for
+    # whichever workspace the reader is signed in to, so a link always exists.
+    host = (f"{domain['domain']}.slack.com" if domain and domain["domain"]
+            else "app.slack.com")
+    link = f"https://{host}/archives/{r['channel_id']}/p{r['ts_raw'].replace('.', '')}"
+    if thread_ts:
+        link += f"?thread_ts={thread_ts}&cid={r['channel_id']}"
     ctx = con.execute(
         """SELECT user_id, text FROM messages
            WHERE channel_id=? AND is_deleted = 0 AND ts < ?
@@ -312,9 +335,9 @@ def make_event(con, kind, r):
         "ts": time.strftime("%F %T", time.localtime(r["ts"])),
         "thread": bool(r["thread_ts"]),
         "link": link,
-        "text": (r["text"] or "")[:800],
+        "text": name_mentions(con, r["text"], self_ids)[:800],
         "context": [
-            {"from": c["user_id"], "text": (c["text"] or "")[:200]}
+            {"from": c["user_id"], "text": name_mentions(con, c["text"], self_ids)[:200]}
             for c in reversed(ctx)
         ],
     }
