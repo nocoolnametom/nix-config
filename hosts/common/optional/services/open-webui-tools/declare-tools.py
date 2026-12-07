@@ -26,6 +26,24 @@ def log(message):
     print(f"open-webui-declared-tools: {message}", flush=True)
 
 
+def use_open_webui_path(wrapped):
+    """Load the module path of Open WebUI's own launcher (bin/.open-webui-wrapped).
+
+    The server's path is the list its Python wrapper adds with
+    site.addsitedir; recomputing it in Nix misses some (torch, and the
+    optional extras' outputs), so take the same list.
+    """
+    import re
+    import site
+
+    with open(wrapped, encoding="utf-8") as f:
+        dirs = re.findall(r"'(/nix/store/[^']+/site-packages)'", f.read())
+    if not dirs:
+        raise SystemExit(f"open-webui-declared-tools: no site-packages paths in {wrapped}")
+    for d in dirs:
+        site.addsitedir(d)
+
+
 def sha(text):
     return hashlib.sha256(text.encode()).hexdigest()
 
@@ -175,11 +193,13 @@ async def main(cfg):
     if unknown:
         log(f"could not tell whether these see images: {', '.join(sorted(unknown))}")
 
+    failed = False
     for tool in cfg["tools"]:
         try:
             await upsert_tool(tool, owner.id, state)
         except Exception as e:
             log(f"{tool['id']}: could not install: {e}")
+            failed = True
             continue
         targets = set(tool["models"]) | (vision if tool["forVisionModels"] else set())
         await attach(tool["id"], targets, state)
@@ -188,9 +208,11 @@ async def main(cfg):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2, sort_keys=True)
     os.replace(tmp, state_file)
+    return not failed
 
 
 if __name__ == "__main__":
+    use_open_webui_path(os.environ["OPEN_WEBUI_WRAPPED"])
     with open(sys.argv[1], encoding="utf-8") as f:
         config = json.load(f)
     # Importing open_webui requires the secret key; `open-webui serve` reads
@@ -202,4 +224,6 @@ if __name__ == "__main__":
     if not wait_for_health(config["healthUrl"]):
         log("Open WebUI did not come up; giving up until its next start")
         sys.exit(1)
-    asyncio.run(main(config))
+    # A tool that could not be installed fails the unit, so it alerts.
+    if asyncio.run(main(config)) is False:
+        sys.exit(1)

@@ -217,9 +217,12 @@ let
   # profile list is treated the same way.
   assignee = pkgs.writeShellApplication {
     name = "hermes-board-watch-assignee";
+    # Everything the script calls: the watch unit's PATH has only coreutils,
+    # findutils, grep, sed and systemd (no awk).
     runtimeInputs = [
       pkgs.bash
       pkgs.coreutils
+      pkgs.gawk
       pkgs.gnugrep
       pkgs.gnused
       pkgs.jq
