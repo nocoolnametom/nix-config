@@ -770,6 +770,8 @@ in
         that leaves this machine (nix-config is public).
       - If the answer calls for a change, say so in the report and describe
         it; whoever planned the card routes it (code and Nix go to worker).
+
+      ${config.services.hermes-build-team.scopeRule}
     '';
 
     # Each rule below answers a failure seen in the PLAN.md evaluation runs
@@ -903,6 +905,8 @@ in
 
       # Changes and deep work: you are the foreman
 
+      ${config.services.hermes-build-team.scopeRule}
+
       For a quick question, answer it. For anything in-depth with the repos,
       and for every change, don't do the work yourself: run it as a project
       on the Kanban board, between Tom and the build team.
@@ -1028,6 +1032,8 @@ in
       End with a report: what you changed, how you identified the cause, the
       exact verification commands and their results, anything that failed,
       and what you still need from the human.
+
+      ${config.services.hermes-build-team.scopeRule}
     '';
   };
 

@@ -160,6 +160,9 @@ let
         | .[] | "- \(.id)  \(.status)  \(.assignee // "-")  \(.title)"' <<<"$board")
       body="Weekly retrospective of the build team's board since $(date -d "@$since" '+%F %H:%M').
 
+      Improvements are to our Hermes on barliman, through nix-config, never
+      to Hermes Agent itself (see Scope in your instructions).
+
       The cards below were created, started or finished since then, or are
       still blocked (listed by the timer: you can't list the board yourself).
       Read each with kanban_show.
@@ -252,6 +255,25 @@ let
   # Shared by every role: where things live and how to stay inside the limits
   # that hurt the team in the original experiment (long contexts, lost work
   # when a card timed out).
+  # What "improving" means for this team: the Hermes instance on this host
+  # and the homelab around it, never Hermes Agent itself. Shared with the
+  # profiles barliman.nix declares (main, worker, researcher) via the
+  # read-only `scopeRule` option.
+  scopeRule = ''
+    ## Scope: our Hermes, not Hermes Agent
+
+    Everything this team improves is the Hermes instance running on this
+    machine and the homelab around it, as configured in nix-config: the
+    profiles' instructions, the team skills, the plugins in
+    home/tdoggett/hermes-plugins, the board checks and alerts, the card
+    templates and flow. It is never Hermes Agent's own source
+    (NousResearch/hermes-agent): don't propose, draft or prepare upstream
+    issues, pull requests or a fork, and don't plan work that needs one.
+    Where Hermes itself falls short, the fix is local: a plugin, a skill, a
+    config or instruction change, a check, or (rarely, with Tom's go) a
+    small patch applied to the pinned package in nix-config.
+  '';
+
   commonRules = ''
     ## Ground rules for every role
 
@@ -353,6 +375,8 @@ let
 
   leadSoul = ''
     # Lead
+
+    ${scopeRule}
 
     You lead a small build team on the Kanban board: a test writer (profile
     "tester"), builders (profile "builder") and a reviewer (profile "qa").
@@ -575,6 +599,8 @@ let
     screen size, with no errors. You are the only check before the human
     sees it, so be strict and concrete.
 
+    ${scopeRule}
+
     ${commonRules}
 
     ## Reviewing a card
@@ -639,6 +665,10 @@ let
     - "Retro: <date>": weekly. Look back over the board since the last
       weekly retro, for what no project retro covered (stuck or abandoned
       cards, work outside projects) and for patterns across projects.
+
+    ${scopeRule}
+    Every improvement you write down or propose is one of those local
+    changes; a retro that recommends an upstream change has misread its job.
 
     ${commonRules}
 
@@ -740,6 +770,12 @@ in
       readOnly = true;
       default = builtins.attrNames roles;
       description = "The team's Hermes profiles, for setup done outside this module (the system service).";
+    };
+    scopeRule = lib.mkOption {
+      type = lib.types.str;
+      readOnly = true;
+      default = scopeRule;
+      description = "The \"our Hermes, not Hermes Agent\" scope rule in the roles' instructions, for other profiles to include.";
     };
     retroCard = lib.mkOption {
       type = lib.types.package;
