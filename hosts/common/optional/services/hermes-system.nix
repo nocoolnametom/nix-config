@@ -553,12 +553,9 @@ in
             Type = "oneshot";
             User = user;
             Group = group;
+            # The user timer's script: the card's body lists the cards to review.
+            ExecStart = lib.getExe team.retroCard;
           };
-          script = ''
-            exec ${hermesBin} kanban create "Retro: $(date +%F)" --assignee retro \
-              --max-runtime ${toString team.cardRuntimeSeconds} \
-              --body "Weekly retrospective of the build team's board since the last retro."
-          '';
         };
         systemd.timers.hermes-build-team-retro = lib.mkIf (team != null && team.retroSchedule != null) {
           description = "Weekly retrospective card for the Hermes build team";

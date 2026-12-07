@@ -134,6 +134,42 @@ let
   yaml = pkgs.formats.yaml { };
   json = pkgs.formats.json { };
 
+  # Creates the weekly retro card with the cards to review in its body. A
+  # dispatched card can't list the board (Hermes hides kanban_list from task
+  # workers; only kanban_show by id works), so the timer, which can, does it:
+  # every card created, started or finished since the last weekly retro card
+  # was created (or in the last 7 days), plus every card still blocked.
+  # Needs HERMES_HOME; both the user and the system timer run it.
+  retroCard = pkgs.writeShellApplication {
+    name = "hermes-build-team-retro";
+    runtimeInputs = [
+      config.services.hermes-agent.package
+      pkgs.coreutils
+      pkgs.jq
+    ];
+    text = ''
+      board=$(hermes kanban list --archived --json)
+      since=$(jq '[.[] | select(.title | test("^Retro: [0-9]{4}-[0-9]{2}-[0-9]{2}$")) | .created_at]
+        | max // empty' <<<"$board")
+      since=''${since:-$(($(date +%s) - 7 * 86400))}
+      cards=$(jq -r --argjson since "$since" '
+        [.[] | select((.title | test("^Retro: ") | not)
+          and (.status == "blocked"
+            or ([.created_at, .started_at, .completed_at] | map(. // 0) | max) >= $since))]
+        | sort_by(.created_at)
+        | .[] | "- \(.id)  \(.status)  \(.assignee // "-")  \(.title)"' <<<"$board")
+      body="Weekly retrospective of the build team's board since $(date -d "@$since" '+%F %H:%M').
+
+      The cards below were created, started or finished since then, or are
+      still blocked (listed by the timer: you can't list the board yourself).
+      Read each with kanban_show.
+
+      ''${cards:-(none)}"
+      exec hermes kanban create "Retro: $(date +%F)" --assignee retro \
+        --max-runtime ${toString cfg.cardRuntimeSeconds} --body "$body"
+    '';
+  };
+
   # Everything here is shared by the profiles except the model and the
   # instructions. Each profile file is fully Nix-owned and reinstalled on every
   # switch, like the worker profile in barliman.nix.
@@ -248,9 +284,11 @@ let
             kanban_block with kind "capability" naming the host, the path
             and what you need to do there.''
     }
-    - The board lives only behind the kanban tools (kanban_list,
-      kanban_show, kanban_comment, ...). Its database is not on the machine
-      your shell runs on, so don't look for it; ask the tools.
+    - The board lives only behind the kanban tools (kanban_show,
+      kanban_comment, ...). Its database is not on the machine your shell
+      runs on, so don't look for it; ask the tools. As a card you can't
+      list the board: kanban_show needs a card id, from your card, its
+      parents and children, or ids named in a card's body or comments.
     - Your shell can't push: it has no network. When a card asks for a
       branch or pull request and you have the git_publish tool, commit on a
       branch named hermes/<card id>-<topic> and call git_publish; otherwise
@@ -612,14 +650,15 @@ let
     project's BRIEF.md, PLAN.md, NOTES.md and report.md, to compare what was
     asked with what the team did.
 
-    For a weekly retro: use kanban_list (statuses done, blocked and
-    archived) and kanban_show on the cards finished or stuck since the last
-    weekly retro: the date of the newest `RETRO-<date>.md` in
-    `${cfg.projectsRoot}/retro/`, or the last 7 days if there is none. Read
-    the project retros (`project-*.md`) written since then instead of
-    redoing their projects. Read each of those cards' comments too: the
-    human's review notes on a card are findings like any other. A weekly
-    report written without calling kanban_list is not finished.
+    For a weekly retro: the card's body lists the cards created, started or
+    finished since the last weekly retro, and those still blocked. You
+    can't list the board yourself (kanban_list is not available to a card),
+    so that list is your scope: call kanban_show on every card in it. Read
+    the project retros (`project-*.md` in `${cfg.projectsRoot}/retro/`)
+    written since then instead of redoing their projects. Read each card's
+    comments too: the human's review notes on a card are findings like any
+    other. A weekly report that didn't kanban_show every listed card is not
+    finished; if the list says "(none)", say so and keep the report short.
 
     Either way, read the human's notes first, if there are any:
     `${cfg.projectsRoot}/retro/notes/<slug>.md` for a project and
@@ -701,6 +740,13 @@ in
       readOnly = true;
       default = builtins.attrNames roles;
       description = "The team's Hermes profiles, for setup done outside this module (the system service).";
+    };
+    retroCard = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      internal = true;
+      default = retroCard;
+      description = "The script that creates the weekly retro card, for the system service's timer.";
     };
     model = lib.mkOption {
       type = lib.types.str;
@@ -866,14 +912,7 @@ in
           Service = {
             Type = "oneshot";
             Environment = [ "HERMES_HOME=${config.services.hermes-agent.hermesHome}" ];
-            ExecStart = toString (
-              pkgs.writeShellScript "hermes-build-team-retro" ''
-                exec ${lib.getExe' config.services.hermes-agent.package "hermes"} kanban create \
-                  "Retro: $(date +%F)" --assignee retro \
-                  --max-runtime ${toString cfg.cardRuntimeSeconds} \
-                  --body "Weekly retrospective of the build team's board since the last retro."
-              ''
-            );
+            ExecStart = lib.getExe retroCard;
           };
         };
     systemd.user.timers.hermes-build-team-retro = lib.mkIf (!systemMode && cfg.retroSchedule != null) {
