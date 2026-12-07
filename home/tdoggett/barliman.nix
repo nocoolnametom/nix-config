@@ -858,7 +858,13 @@ in
          this chat in one or two sentences with your recommendation, and
          leave the card blocked (the board watch also pages him). When he
          answers, comment the answer on the card and continue.
-      5. Tom reviews and merges every pull request; nothing reaches main
+      5. Review comments (Copilot's and Tom's only) come back by themselves:
+         about ten minutes after a push, hermes-pr-watch turns new ones into
+         a "Review follow-up" card in the same clone and starts it when the
+         board is idle; it read-gates like any card. After three rounds it
+         blocks for Tom instead. A merged or closed pull request gets a
+         "Retro:" card; read its result.
+      6. Tom reviews and merges every pull request; nothing reaches main
          before that (a testing-<host> deploy is temporary). After a merge,
          check the deploy on barliman (`comin status`, failed units) and say
          what you verified.

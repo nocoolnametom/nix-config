@@ -86,6 +86,12 @@ let
       hmUser.services.hermes-board-watch
     else
       null;
+  # The user's git_publish PR watch (hermes-git-publish.nix), run as a system unit.
+  prWatch =
+    let
+      gp = hmUser.services.hermes-git-publish or { };
+    in
+    if gp.enable or false then gp.prWatch else { enable = false; };
   systemTemplateName = kind: "hermes-system/${templates.${kind}}";
   systemTemplatePath = kind: config.sops.templates.${systemTemplateName kind}.path;
 
@@ -648,6 +654,31 @@ in
             OnUnitActiveSec = boardWatch.interval;
           };
         };
+        # Review comments on the agents' pull requests back to the board
+        # (hermes-git-publish.nix's prWatch), with git_publish's state.
+        systemd.services.hermes-pr-watch = lib.mkIf prWatch.enable {
+          description = "Hermes PR watch: review comments to follow-up cards, retro on merge";
+          environment = {
+            HOME = cfg.stateDir;
+            HERMES_HOME = hermesHome;
+            XDG_STATE_HOME = "${cfg.stateDir}/.local/state";
+          };
+          serviceConfig = {
+            Type = "oneshot";
+            User = user;
+            Group = group;
+            ExecStart = lib.getExe prWatch.package;
+          };
+        };
+        systemd.timers.hermes-pr-watch = lib.mkIf prWatch.enable {
+          description = "Run the Hermes PR watch";
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnActiveSec = "3min";
+            OnUnitActiveSec = prWatch.interval;
+          };
+        };
+
         systemd.services.hermes-board-backup = lib.mkIf (boardWatch != null) {
           description = "Daily read-only backup of the Kanban board database";
           environment = {

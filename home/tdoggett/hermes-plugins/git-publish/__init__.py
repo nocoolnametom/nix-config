@@ -18,6 +18,9 @@ branch to `testing-<host>` instead, where comin applies it with
 `nixos-rebuild test` so the change can be checked on a real machine before the
 pull request is opened.
 
+git_pr_reply answers review comments on a pull request this tool opened; the
+host's hermes-pr-watch hands those comments to a follow-up card.
+
 The rules live in that command, not here, so they hold however it is called.
 """
 
@@ -113,6 +116,32 @@ def _test_schema(hosts: list[str]) -> dict[str, Any]:
     }
 
 
+def _reply_schema() -> dict[str, Any]:
+    return {
+        "name": "git_pr_reply",
+        "description": (
+            "Reply to review feedback on the open pull request of one of your branches (one that "
+            "git_publish opened). Give reply_to (the comment id your card lists) to answer an inline "
+            "review comment in its thread; leave it out to post a general comment on the pull request. "
+            "To change code, commit and call git_publish on the same branch first, then reply saying "
+            "what changed."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "repo_path": {"type": "string", "description": "Absolute path of the git clone in your shell."},
+                "branch": {"type": "string", "description": "The pull request's branch."},
+                "body": {"type": "string", "description": "The reply (Markdown)."},
+                "reply_to": {
+                    "type": "integer",
+                    "description": "Id of the inline review comment to answer (optional).",
+                },
+            },
+            "required": ["repo_path", "branch", "body"],
+        },
+    }
+
+
 def _origin() -> str:
     profile = (os.environ.get("HERMES_PROFILE") or "").strip()
     task = (os.environ.get("HERMES_KANBAN_TASK") or "").strip()
@@ -129,6 +158,26 @@ def _run(cmd: list[str], body: str, tool: str) -> str:
         return json.dumps({"error": f"{tool} could not run: {exc}"})
     text = "\n".join(s for s in (out.stdout.strip(), out.stderr.strip()) if s)
     return json.dumps({"result": text} if out.returncode == 0 else {"error": text or f"exit {out.returncode}"})
+
+
+def _card_args() -> list[str]:
+    profile = (os.environ.get("HERMES_PROFILE") or "").strip()
+    task = (os.environ.get("HERMES_KANBAN_TASK") or "").strip()
+    return ["--card", task, "--profile", profile]
+
+
+def _handle_reply(args: dict, **_: Any) -> str:
+    cfg = _config()
+    cmd = [
+        cfg["command"],
+        "--repo-path", str(args.get("repo_path", "")),
+        "--branch", str(args.get("branch", "")),
+        "--comment",
+        "--origin", _origin(),
+    ]
+    if args.get("reply_to") not in (None, ""):
+        cmd += ["--reply-to", str(args["reply_to"])]
+    return _run(cmd, str(args.get("body", "")), "git_pr_reply")
 
 
 def _handle_test(args: dict, **_: Any) -> str:
@@ -152,6 +201,7 @@ def _handle(args: dict, **_: Any) -> str:
         "--title", str(args.get("title", "")),
         "--base", str(args.get("base") or "main"),
         "--origin", _origin(),
+        *_card_args(),
     ]
     if args.get("draft"):
         cmd.append("--draft")
@@ -167,6 +217,15 @@ def register(ctx) -> None:
         handler=_handle,
         description=schema["description"],
         emoji="🚀",
+    )
+    reply = _reply_schema()
+    ctx.register_tool(
+        name="git_pr_reply",
+        toolset="git_publish",
+        schema=reply,
+        handler=_handle_reply,
+        description=reply["description"],
+        emoji="💬",
     )
     hosts = _config().get("test_hosts") or []
     if hosts:

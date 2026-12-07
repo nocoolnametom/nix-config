@@ -4,3 +4,4 @@ description: "Publish a branch from the agent's sandboxed git clone to GitHub an
 provides_tools:
   - git_publish
   - git_test_deploy
+  - git_pr_reply
