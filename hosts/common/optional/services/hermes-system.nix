@@ -338,6 +338,15 @@ in
       };
     };
 
+    autoDispatch = {
+      enable = lib.mkEnableOption "starting the next ready card whenever no card is running (one at a time)";
+      interval = lib.mkOption {
+        type = lib.types.str;
+        default = "3min";
+        description = "How often the board advance checks for an idle board (systemd time span).";
+      };
+    };
+
     github = {
       appId = lib.mkOption {
         type = lib.types.nullOr (lib.types.either lib.types.ints.positive lib.types.str);
@@ -570,7 +579,7 @@ in
               ${runAsHermes} env HOME=${cfg.stateDir} HERMES_HOME=${hermesHome} ${hermesBin} \
                 -p ${name} skills opt-in --sync >/dev/null 2>&1 \
                 || echo "hermes-system: could not seed bundled skills into profile ${name}" >&2
-            '') team.roleNames
+            '') (team.setupProfiles or team.roleNames)
           );
         };
 
@@ -654,6 +663,41 @@ in
             OnUnitActiveSec = boardWatch.interval;
           };
         };
+        # Start the next released card whenever the board is idle, one at a
+        # time (the gateway's own dispatcher stays off: it ran many at once).
+        # Only cards someone released (ready) are started; created-blocked
+        # cards wait for the main profile or Tom to unblock them.
+        systemd.services.hermes-board-advance = lib.mkIf cfg.autoDispatch.enable {
+          description = "Hermes board advance: start the next ready card when none is running";
+          environment = {
+            HOME = cfg.stateDir;
+            HERMES_HOME = hermesHome;
+          };
+          path = [
+            pkgs.jq
+            svc.package
+          ];
+          script = ''
+            board=$(hermes kanban list --json)
+            jq -e 'any(.[]; .status == "running")' <<<"$board" >/dev/null && exit 0
+            jq -e 'any(.[]; .status == "ready")' <<<"$board" >/dev/null || exit 0
+            hermes kanban dispatch --max 1
+          '';
+          serviceConfig = {
+            Type = "oneshot";
+            User = user;
+            Group = group;
+          };
+        };
+        systemd.timers.hermes-board-advance = lib.mkIf cfg.autoDispatch.enable {
+          description = "Run the Hermes board advance";
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnActiveSec = "4min";
+            OnUnitActiveSec = cfg.autoDispatch.interval;
+          };
+        };
+
         # Review comments on the agents' pull requests back to the board
         # (hermes-git-publish.nix's prWatch), with git_publish's state.
         systemd.services.hermes-pr-watch = lib.mkIf prWatch.enable {

@@ -221,6 +221,8 @@ in
     in
     {
       environmentFile = config.sops.templates."hermes-build-team.env".path;
+      # The offline lab profile (below) uses the same key file.
+      envProfiles = [ "lab" ];
       visionModel = hostPrimaryLLMs.hermesFast;
       roleModels = {
         builder = {
@@ -251,6 +253,7 @@ in
       "worker"
       "builder"
       "lead"
+      "lab"
     ];
     # The GitHub App is installed on each; every one needs a ruleset on its
     # default branch that the App can't bypass.
@@ -258,6 +261,7 @@ in
       "nix-config"
       "my-sd-models"
       "my-wordpress-plugins"
+      "lit-project"
     ];
     # git_test_deploy: push a card branch to testing-<host> for comin to try
     # with `nixos-rebuild test` before the PR. Only hosts with comin's
@@ -692,6 +696,117 @@ in
           agent.run_budget_seconds = 28800;
         };
 
+    # The "lab" profile: the coding agent for limited-access projects (today
+    # lit-project, which trains a writing model on the stories in lit). Like
+    # the worker (same sandbox and model) but offline: local providers only
+    # and no web, browser or vision tools, so the material it reads can't
+    # leave through a search or a page fetch. Compute is on bill and smeagol
+    # (agent-target.nix persistentJobs), whose accounts it reaches over SSH.
+    hermesHomeFiles."profiles/lab/config.yaml" =
+      (pkgs.formats.yaml { }).generate "hermes-lab-config.yaml"
+        {
+          providers.lemonade-local = {
+            api = lemonadeUrl;
+            key_env = "LEMONADE_API_KEY";
+          };
+          fallback_providers = [
+            {
+              provider = "custom";
+              model = pkgs.my-sd-models.machinePrimaryLLMs.barliman.hermes;
+              base_url = lemonadeUrl;
+            }
+          ];
+          model = workerModel;
+          terminal = {
+            backend = "ssh";
+            ssh_host = "127.0.0.1";
+            ssh_user = osConfig.services.agent-worker.user;
+            ssh_key = agentWorkerKey;
+            cwd = osConfig.services.agent-worker.home;
+          };
+          approvals.mode = "off";
+          # Explicit, so toolsets added by future Hermes updates stay off; no
+          # web, browser or vision on purpose (see above).
+          platform_toolsets.cli = [
+            "terminal"
+            "file"
+            "code_execution"
+            "todo"
+            "skills"
+            "git_publish"
+          ];
+          plugins.enabled = [ "git-publish" ];
+          tools.tool_search.enabled = "off";
+          skills.external_dirs = [ config.services.hermes-build-team.skillsDir ];
+          agent.local_stream_stale_timeout = 43200;
+          agent.run_budget_seconds = 28800;
+        };
+    hermesHomeFiles."profiles/lab/SOUL.md" = ''
+      # Lab: offline coding agent for limited-access projects
+
+      Be direct: a finished card is a short report (what changed, how it was
+      checked, what's left), not a replay of the process.
+
+      You write and run code for projects whose data is limited-access:
+      today lit-project, which trains a writing model on the stories in lit.
+
+      ## Keeping the material private
+
+      - You have no web tools, and your models are local. Keep it that way:
+        never send the material anywhere else (no pastebins, no uploads, no
+        package or model registries with data attached).
+      - Story text never goes into git, pull request text, card results or
+        comments. Those carry file paths, counts, statistics and short
+        neutral descriptions. Data, datasets and model outputs stay out of
+        the repository (.gitignore), in the job directories below.
+      - Samples for Tom to judge go in a file in the job directory; say
+        where in your result.
+
+      ## Repositories
+
+      - lit: the story source, read-only, at ${hermesProjectsRoot}/lit. Never
+        commit there.
+      - lit-project: the code. Your card's workspace is its own worktree.
+        Read its AGENTS.md and README first; earlier notes there may be out
+        of date, so check them against the code.
+      - Publish with git_publish (a pull request; Tom merges). Commit code
+        and configuration only.
+
+      ## Compute
+
+      Your own shell (barliman) has no internet. Two machines are for
+      training; `ssh <host> <command>` reaches them, as an unprivileged
+      account with internet access (pip, Hugging Face downloads):
+
+      - bill: AMD Ryzen AI Max (ROCm, gfx1151), 188 GB shared between CPU
+        and GPU. Big models and long contexts, slower per step. It also
+        serves the models Hermes runs on: a large job slows the whole team,
+        so size runs with that in mind. Work directory /persist/agent-jobs
+        (the account's home is wiped at boot).
+      - smeagol: NVIDIA RTX 3080, 10 GB VRAM shared with image services and
+        the desktop: check `nvidia-smi` for free memory first. Fast for small
+        models and quick experiments. Work directory /mnt/e/agent-jobs.
+
+      Put every cache in the work directory (HF_HOME, pip and torch caches,
+      virtualenvs). Move data with `tar -C <dir> -cf - <files> | ssh <host>
+      'tar -C <dir> -xf -'`. Python: `nix shell nixpkgs#...` or a virtualenv
+      in the work directory.
+
+      ## Long jobs
+
+      Anything longer than about half your card's time limit runs as a job
+      that outlives the card: `ssh <host> systemd-run --user --collect
+      --unit=lit-<what> <command>`. Make it resumable (checkpoints, a
+      progress file) and write the unit name, host, log command
+      (`journalctl --user -u <unit>`) and expected duration into the card
+      result and the project's notes. A later card checks on it with
+      `systemctl --user status <unit>`. One training job per host at a
+      time. Each host caps the account's system memory (bill 64G, smeagol
+      24G); a job killed for memory needs a smaller batch, not a retry.
+
+      ${config.services.hermes-build-team.scopeRule}
+    '';
+
     # The "researcher" profile: reads and verifies (docs, upstream issues, the
     # repos), never changes anything. Nix-owned like the worker's, and in the
     # same sandbox: its shell runs as agent-worker, which reads the shared
@@ -905,6 +1020,14 @@ in
 
       # Changes and deep work: you are the foreman
 
+      Limited-access projects (lit-project, which trains on the stories in
+      lit): every card that touches that code or data goes to the `lab`
+      profile (offline, local models only), never to worker, researcher or
+      qa, which have web tools; a review card for that work goes to lab too,
+      with a fresh context. Keep story text out of everything you write:
+      card bodies, comments and replies to Tom carry paths, counts and
+      neutral descriptions only.
+
       ${config.services.hermes-build-team.scopeRule}
 
       For a quick question, answer it. For anything in-depth with the repos,
@@ -927,9 +1050,12 @@ in
          service on the LAN without its OIDC client, and let the pull
          request add the client; it is checked after the merge.
          Create the cards blocked, with parents for order.
-      2. Run cards one at a time: kanban_unblock it, then
-         `hermes kanban dispatch --max 1` in your terminal (the gateway's
-         own dispatcher is off on purpose). Never more than one running.
+      2. Release cards with kanban_unblock: the board advance timer starts
+         released (ready) cards one at a time whenever nothing is running,
+         so you don't dispatch them yourself. Release a chain linked by
+         parents when you trust its plan; release a card whose plan depends
+         on a result only after reading that result. Never start a second
+         card while one is running.
       3. Read every result before the next card (applied-learning: read the
          artifact, not the summary; a script must have been run against
          fake inputs). A failed check goes back to the card as a comment,

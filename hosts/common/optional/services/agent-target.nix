@@ -16,7 +16,10 @@
 #     podman, libvirtd, disk, ...): an assertion refuses those;
 #   - the host's limited-access data only when `allowLimitedAccess` says so;
 #   - its own home, and the `writablePaths` the host lists, owned by it;
-#   - use of the Nix daemon as an untrusted user, for `nix shell` tools.
+#   - use of the Nix daemon as an untrusted user, for `nix shell` tools;
+#   - only where `persistentJobs` is on: jobs that outlive the SSH session
+#     (`systemd-run --user`), for work longer than an agent's card, such as
+#     model training, optionally held under a memory cap.
 #  Everything else is what any unprivileged local user can read.
 #
 #  What it is for: reading state, moving data, running jobs. Not for
@@ -128,6 +131,37 @@ in
       default = false;
       description = "Allow the limited-access group in `groups`.";
     };
+
+    uid = lib.mkOption {
+      type = lib.types.nullOr lib.types.int;
+      default = null;
+      example = 1100;
+      description = "Fixed uid for the account (needed for `jobMemoryMax`, which caps its user slice by uid).";
+    };
+
+    persistentJobs = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Let the account run jobs that outlive its SSH session, as user units
+        (`systemd-run --user --unit=<name> ...`; status and logs with
+        `systemctl --user` and `journalctl --user`), by enabling lingering.
+        For work longer than an agent's card, such as training a model. Off
+        by default: elsewhere nothing the agent starts survives its session.
+      '';
+    };
+
+    jobMemoryMax = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "64G";
+      description = ''
+        MemoryMax for everything the account runs (its user slice), so its
+        jobs leave room for the host's own services. Needs `uid`. On hosts
+        whose GPU shares system memory, GPU allocations may not be charged to
+        the cgroup, so this bounds the CPU side of a job, not all of it.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -153,6 +187,10 @@ in
         message = "services.agent-target: the agent key is also a login key for ${configVars.username}, which would give the agents that account (and its sudo). Keep the key out of hosts/common/users/${configVars.username}/keys/.";
       }
       {
+        assertion = cfg.jobMemoryMax == null || cfg.uid != null;
+        message = "services.agent-target.jobMemoryMax needs services.agent-target.uid (the cap applies to user-<uid>.slice).";
+      }
+      {
         assertion = config.services.openssh.enable;
         message = "services.agent-target needs services.openssh on this host.";
       }
@@ -166,11 +204,13 @@ in
       home = cfg.home;
       createHome = true;
       homeMode = "700";
+      uid = lib.mkIf (cfg.uid != null) cfg.uid;
       openssh.authorizedKeys.keys = [
         "${keyOptions} ${agentKey}"
       ];
-      # No user services; see the same setting in agent-worker.nix.
-      linger = false;
+      # No user services unless persistentJobs (see the header and the same
+      # setting in agent-worker.nix).
+      linger = cfg.persistentJobs;
     };
 
     # Use the Nix daemon without being trusted, so the agents can take a
@@ -184,6 +224,13 @@ in
     # would lock out every wheel user). AllowUsers merges normally.
     services.openssh.settings.AllowGroups = lib.mkDefault [ cfg.user ];
     services.openssh.settings.AllowUsers = map (ip: "${cfg.user}@${ip}") cfg.allowFrom;
+
+    systemd.slices = lib.mkIf (cfg.jobMemoryMax != null) {
+      "user-${toString cfg.uid}" = {
+        overrideStrategy = "asDropin";
+        sliceConfig.MemoryMax = cfg.jobMemoryMax;
+      };
+    };
 
     # A service per path rather than tmpfiles: RequiresMountsFor waits for the
     # disk the path is on, so a path on a `nofail` disk that isn't mounted is

@@ -211,6 +211,7 @@ in
   # sets what the account there can reach), with the key only agent-worker
   # can read. Its public half: hosts/common/users/<user>/agent-worker-keys/homelab-targets.pub.
   services.agent-worker.targets = [
+    "bill" # model training (persistent jobs; see hosts/bill)
     "durin"
     "feanor"
     "smeagol"
@@ -224,6 +225,8 @@ in
   # the move.
   services.hermes-system = {
     enable = true;
+    # Released cards start on their own, one at a time, when the board is idle.
+    autoDispatch.enable = true;
     # github.appId / installationId default to configVars.github.app (nix-secrets).
     projects.repos = {
       nix-config = {
@@ -240,6 +243,19 @@ in
         url = "https://github.com/${configVars.handle}/my-wordpress-plugins.git";
         access = "github-app";
         description = "my-wordpress-plugins";
+      };
+      # Limited-access projects: the story source (read-only for the agents:
+      # no tool publishes to it) and the code that trains on it. Their cards
+      # go to the offline `lab` profile (home/tdoggett/barliman.nix).
+      lit = {
+        url = "https://github.com/${configVars.handle}/lit.git";
+        access = "github-app";
+        description = "lit (story source, read-only)";
+      };
+      lit-project = {
+        url = "https://github.com/${configVars.handle}/lit-project.git";
+        access = "github-app";
+        description = "lit-project (training code)";
       };
       # Read-only: a deploy key, not the App (whose installations can write).
       nix-secrets = {

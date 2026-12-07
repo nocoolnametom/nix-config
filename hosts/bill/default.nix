@@ -60,6 +60,7 @@
     "hosts/common/optional/services/comin.nix" # follows this repo's main branch from GitHub and switches to it
     "hosts/common/optional/services/lemonade.nix" # Lemonade wiring: catalog, keys, snapshots
     "hosts/common/optional/services/openssh.nix"
+    "hosts/common/optional/services/agent-target.nix" # SSH account for the homelab's agents (training jobs)
     "hosts/common/optional/services/systemd-failure-pushover.nix"
     "hosts/common/optional/amd-unified-memory.nix" # GPU memory limit (option set below)
     "hosts/common/optional/amdgpu_top.nix"
@@ -207,4 +208,22 @@
   services.fail2ban.enable = true;
 
   system.stateVersion = "26.11";
+
+  # The homelab agents' account (agent-target.nix), for model training on this
+  # GPU: GPU device access (render, video), a persisted work directory (root
+  # is wiped at boot; keep datasets, checkpoints and download caches there),
+  # and jobs that outlive a card (`systemd-run --user`), capped at 64G of
+  # system memory so Lemonade keeps room. GPU allocations on this unified-memory
+  # APU may not count against that cap: size runs with Lemonade's models in mind.
+  services.agent-target = {
+    groups = [
+      "render"
+      "video"
+      "systemd-journal"
+    ];
+    writablePaths = [ "/persist/agent-jobs" ];
+    uid = 1100;
+    persistentJobs = true;
+    jobMemoryMax = "64G";
+  };
 }

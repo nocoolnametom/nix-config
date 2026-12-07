@@ -56,7 +56,7 @@ Tool-specific notes live in that tool's own file (e.g. `CLAUDE.md`).
 |---------|-----|-------|-----|----------|
 | pangolin11 | ✓ | High | 32GB | Primary dev, testing new features |
 | barliman | ✓ | High | 64GB (unified; GPU borrows up to 52GB) | Testbed, gaming, local LLMs |
-| smeagol | ✓ | High | 32GB | GPU/AI workloads, Docker |
+| smeagol | ✓ | High | 64GB (RTX 3080, 10GB VRAM) | GPU/AI workloads, Docker |
 | durin | ✗ | Low | 8GB | Lightweight services |
 | estel | ✗ | Med | 16GB | Media, 24/7 automation |
 | feanor | ✗ | | | NAS, backups, services migrated from cirdan |

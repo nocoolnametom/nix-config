@@ -771,6 +771,22 @@ in
       default = builtins.attrNames roles;
       description = "The team's Hermes profiles, for setup done outside this module (the system service).";
     };
+    envProfiles = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "lab" ];
+      description = ''
+        Other Nix-written profiles that get the same setup as the roles: the
+        team's environment file as their .env (the LEMONADE_API_KEY every
+        provider uses) and the bundled skills.
+      '';
+    };
+    setupProfiles = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      readOnly = true;
+      default = builtins.attrNames roles ++ cfg.envProfiles;
+      description = "The roles plus `envProfiles`: every profile the team's setup applies to.";
+    };
     scopeRule = lib.mkOption {
       type = lib.types.str;
       readOnly = true;
@@ -996,7 +1012,7 @@ in
       lib.hm.dag.entryAfter [ "hermesAgentSetup" ] (
         lib.concatMapStrings (name: ''
           run ln -sfn ${lib.escapeShellArg cfg.environmentFile} ${lib.escapeShellArg "${config.services.hermes-agent.hermesHome}/profiles/${name}/.env"}
-        '') (builtins.attrNames roles)
+        '') cfg.setupProfiles
       )
     );
 

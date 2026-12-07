@@ -465,6 +465,16 @@ in
   users.users.root.initialHashedPassword = "$y$j9T$kJlllzou9ACSf/q6LFgPi.$A49llCkktVbbfOHVvdjSRnPD27.jg4xSYaLlG5p9t5A";
 
   # SSH account for the homelab's agents (from barliman's agent-worker).
-  # Logs only; never the docker group, which is root.
-  services.agent-target.groups = [ "systemd-journal" ];
+  # Logs only; never the docker group, which is root. Also a training host for
+  # small, fast runs on the NVIDIA GPU (its device nodes are open to all
+  # users; 10 GB of VRAM, shared with ComfyUI/InvokeAI and the desktop): a work
+  # directory on the big NVMe (/persist is nearly full), and jobs that outlive
+  # a card, capped at 24G of system memory. uid pinned at its current value.
+  services.agent-target = {
+    groups = [ "systemd-journal" ];
+    writablePaths = [ "/mnt/e/agent-jobs" ];
+    uid = 1001;
+    persistentJobs = true;
+    jobMemoryMax = "24G";
+  };
 }
