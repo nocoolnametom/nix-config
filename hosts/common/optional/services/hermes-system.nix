@@ -188,6 +188,21 @@ let
     '';
   };
 
+  # `hermes` for a person's shell: the CLI as the service user, on the
+  # service's state. Hermes keeps its home owner-only (it chmods it 0700 on
+  # start), and running it as another user would leave that user's files in
+  # the service's state, so `sudo -u` it is (wheel only; others are refused
+  # by sudo). Started from the state directory, which the service user can
+  # always enter, rather than the caller's.
+  cli = pkgs.writeShellScriptBin "hermes" ''
+    if [ "$(id -un)" = ${user} ]; then
+      exec ${hermesBin} "$@"
+    fi
+    cd ${svc.stateDir}/workspace 2>/dev/null || cd /
+    exec /run/wrappers/bin/sudo -u ${user} env HOME=${cfg.stateDir} HERMES_HOME=${hermesHome} \
+      ${hermesBin} "$@"
+  '';
+
   migrate = pkgs.writeShellApplication {
     name = "hermes-migrate-to-system";
     runtimeInputs = [
@@ -440,9 +455,10 @@ in
           ];
           extraPackages = hm.extraPackages ++ lib.optional userHasNotifyEmail notifyEmail;
           environmentFiles = lib.optional (templates ? agent) (systemTemplatePath "agent");
-          # The CLI on PATH with HERMES_HOME pointing here, and config.yaml
-          # group-writable, for the owner's shell (in the hermes group).
-          addToSystemPackages = true;
+          # Not upstream's CLI on PATH: Hermes chmods its home 0700 on every
+          # start, so the hermes group can't read it. `cli` below runs the
+          # CLI as the service user instead.
+          addToSystemPackages = false;
         };
 
         # Managed mode off, as for the user service (barliman.nix): with it on,
@@ -621,7 +637,11 @@ in
           };
         };
 
-        environment.systemPackages = [ migrate ] ++ lib.optional (cfg.github.appId != null) githubToken;
+        environment.systemPackages = [
+          migrate
+          cli
+        ]
+        ++ lib.optional (cfg.github.appId != null) githubToken;
       }
 
       # ── Projects: clones the service and agent-worker share ──────────────
