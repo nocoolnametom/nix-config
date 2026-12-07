@@ -376,7 +376,7 @@ let
             card "Retro: $slug#$n ($outcome)" "$retro" "pr-retro-$slug-$n" >/dev/null <<EOF || { rc=1; continue; }
       Pull request $url was $outcome. It came from card $origin_card (profile $profile) and took $(jq -r '.rounds // 0' <<<"$rec") review round(s) (follow-up cards: $(jq -r '[.followups[]?] | join(", ") | if . == "" then "none" else . end' <<<"$rec")).
 
-      Read those cards with kanban_show and the pull request's description, then write a short retrospective as your result: what went well, what cost time or review rounds, and at most two concrete improvements (a team skill, a card template, a tool). Apply a small one to the team skill yourself if it is clearly right. If an improvement needs real work, create one card for it, blocked, routed with the model-routing skill, and name it in your result; Tom or the main profile decides whether to run it.
+      Read those cards with kanban_show; they are the whole record (don't search files or git history, and the clone may be gone). If no card is named, there is nothing to review: say so in one line and finish. Otherwise write a short retrospective as your result: what went well, what cost time or review rounds, and at most two concrete improvements (a team skill, a card template, a tool). Apply a small one to the team skill yourself if it is clearly right. If an improvement needs real work, create one card for it, blocked, routed with the model-routing skill, and name it in your result; Tom or the main profile decides whether to run it.
       EOF
             wake=true
           fi
