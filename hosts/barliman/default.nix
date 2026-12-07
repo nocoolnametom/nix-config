@@ -72,6 +72,10 @@ in
   # Caption and critic models come from my-sd-models' machinePrimaryLLMs/barliman.nix.
   programs.image-prompt-loop.captionModel = pkgs.my-sd-models.machinePrimaryLLMs.barliman.caption;
   programs.image-prompt-loop.criticModel = pkgs.my-sd-models.machinePrimaryLLMs.barliman.critic;
+  # Hermes runs it too (its image-restyle skill), with a shared batch folder
+  # inside its state directory, the only place its sandbox can write.
+  programs.image-prompt-loop.users = [ "hermes" ];
+  programs.image-prompt-loop.jobsDir = "/var/lib/hermes/image-jobs";
 
   # Native OIDC login through Kanidm (Authentik retires with cirdan).
   services.ssoProvider.openwebui = "kanidm-oidc";
