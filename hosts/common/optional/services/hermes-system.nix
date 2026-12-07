@@ -148,7 +148,14 @@ let
       ${lib.concatStrings (
         lib.mapAttrsToList (name: repo: ''
           if [ -d ${name}/.git ]; then
-            echo "hermes-projects-sync: ${name}: already cloned"
+            # Remote-tracking refs only: local branches and the cards'
+            # worktrees are left alone, so this is safe while cards run.
+            if git -C ${name} fetch --prune --quiet origin; then
+              echo "hermes-projects-sync: ${name}: fetched ($(git -C ${name} rev-parse --short origin/${repo.branch}))"
+            else
+              echo "hermes-projects-sync: ${name}: fetch failed" >&2
+              status=1
+            fi
           ${
             if repo.access == "github-app" && cfg.github.appId == null then
               ''
@@ -662,7 +669,7 @@ in
         };
 
         systemd.services.hermes-projects-sync = {
-          description = "Clone Hermes's project repos and register them as Hermes projects";
+          description = "Clone or fetch Hermes's project repos and register them as Hermes projects";
           wantedBy = [ "multi-user.target" ];
           wants = [ "network-online.target" ];
           after = [
@@ -676,6 +683,16 @@ in
             Group = cfg.projects.group;
             UMask = "0007";
             ExecStart = lib.getExe projectsSync;
+          };
+        };
+        # Keeps the clones' origin/* current: the build team's shells have no
+        # network, so cards branch from whatever the last fetch brought.
+        systemd.timers.hermes-projects-sync = {
+          description = "Fetch Hermes's project repos";
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnActiveSec = "5min";
+            OnUnitActiveSec = "15min";
           };
         };
       })
