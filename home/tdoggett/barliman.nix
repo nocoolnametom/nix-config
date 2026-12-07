@@ -294,12 +294,10 @@ in
       "herald-push"
     ];
     # The build-team roles load the team skills (hermes-build-team.nix), but
-    # the main profile and the hand-made coder/researcher profiles did not, so
-    # the conventions the team writes there never reached them. Read-only for
-    # them: their own new skills still go to their own skills directory.
-    extraSkillDirs = lib.genAttrs [ "default" "coder" "researcher" ] (_: [
-      config.services.hermes-build-team.skillsDir
-    ]);
+    # the main profile did not, so the conventions the team writes there never
+    # reached it. Read-only: its own new skills still go to its own skills
+    # directory. (worker and researcher have Nix-owned configs that list them.)
+    extraSkillDirs.default = [ config.services.hermes-build-team.skillsDir ];
   };
 
   # Only the gateway's bearer key is secret. The dashboard's Kanidm login is a
@@ -693,6 +691,86 @@ in
           # the extra-work-budget plugin's tool-call caps normally allow.
           agent.run_budget_seconds = 28800;
         };
+
+    # The "researcher" profile: reads and verifies (docs, upstream issues, the
+    # repos), never changes anything. Nix-owned like the worker's, and in the
+    # same sandbox: its shell runs as agent-worker, which reads the shared
+    # clones but holds no credentials. Web tools run in the Hermes process.
+    # Its .env (LEMONADE_API_KEY, web keys) is hand-made, as the worker's is.
+    hermesHomeFiles."profiles/researcher/config.yaml" =
+      (pkgs.formats.yaml { }).generate "hermes-researcher-config.yaml"
+        {
+          providers.lemonade-local = {
+            api = lemonadeUrl;
+            key_env = "LEMONADE_API_KEY";
+          };
+          # The build team's planning model (lead, qa, retro), else the fast one.
+          model =
+            if billPrimaryLLMs != null then
+              {
+                provider = "lemonade-local";
+                default = viaBill billPrimaryLLMs.planning;
+                context_length = billContextLength;
+              }
+            else
+              {
+                provider = "lemonade-local";
+                default = hostPrimaryLLMs.hermesFast;
+                context_length = inklingContextLength;
+              };
+          terminal = {
+            backend = "ssh";
+            ssh_host = "127.0.0.1";
+            ssh_user = osConfig.services.agent-worker.user;
+            ssh_key = agentWorkerKey;
+            cwd = osConfig.services.agent-worker.home;
+          };
+          approvals.mode = "off";
+          # Explicit, so toolsets added by future Hermes updates stay off.
+          platform_toolsets.cli = [
+            "terminal"
+            "file"
+            "code_execution"
+            "web"
+            "browser"
+            "vision"
+            "memory"
+            "session_search"
+            "skills"
+            "todo"
+          ];
+          tools.tool_search.enabled = "off";
+          skills.external_dirs = [ config.services.hermes-build-team.skillsDir ];
+          # As for the worker: waiting for a busy GPU must not end a task.
+          agent.local_stream_stale_timeout = 43200;
+          agent.run_budget_seconds = 14400;
+        };
+    hermesHomeFiles."profiles/researcher/SOUL.md" = ''
+      # Researcher: docs, sources, verification
+
+      Be direct: a finished task is a short report, not a replay of the process.
+
+      You read and verify; you never build, change or deploy anything.
+
+      - Sources: the web (official docs, manpages, upstream repos, issues and
+        pull requests, papers), and Tom's repos, cloned read-only under
+        ${hermesProjectsRoot}/ (nix-config, my-sd-models,
+        my-wordpress-plugins, nix-secrets: key names only, never values). In
+        nix-config read AGENTS.md first.
+      - Your shell is a sandbox with no credentials. Use it for read-only
+        probing: git log/show/grep in the clones, `nix eval` in nix-config,
+        jq, and `nix shell nixpkgs#<tool>` for anything missing.
+      - Prefer primary sources over blogs and news, and check claims against
+        the code where you can.
+      - Output: write the findings to ~/research/<slug>.md in your shell:
+        bottom-line answer; each claim marked verified (with citation),
+        unverified or disputed; full citations (URL, date, version). Your
+        card result is the bottom line plus that path.
+      - Never repeat a domain, address or secret from the repos in anything
+        that leaves this machine (nix-config is public).
+      - If the answer calls for a change, say so in the report and describe
+        it; whoever planned the card routes it (code and Nix go to worker).
+    '';
 
     # Each rule below answers a failure seen in the PLAN.md evaluation runs
     # (T1-T4 and T2 runs 3-4, 2026-10-12); keep the wording concrete.
