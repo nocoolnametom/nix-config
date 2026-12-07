@@ -19,13 +19,29 @@
 #         stripped). If ntfy is configured, new findings go out as one
 #         message; they always go to the journal too.
 #
+#     The "events" check (built-in, always on) pages the card-level events
+#     Hermes itself does not page: it runs `hermes kanban list --json` and
+#     reports one line per card whose status is blocked or review
+#     (a task that blocks or asks for review only appends an event to its
+#     own board; there is no ntfy/notification path for it upstream), so a
+#     stuck or review-pending card reaches the phone via the same findings
+#     pipeline as the liveness checks above.
+#
+#     Dedupe is "state, not history": after every run seen.txt holds
+#     exactly the finding keys present in that run (the first run still
+#     only writes the baseline and pages no one). A finding that clears and
+#     later comes back therefore alerts again, which the events check needs
+#     (a card that unblocks and re-blocks is a new event), and is harmless
+#     for the liveness checks (a flapping gateway re-alerts per flap, which
+#     is what a liveness alert should do).
+#
 #    hermes-board-backup  daily (OnCalendar): a read-only sqlite3 .backup of
 #      kanban.db into `backup.dir`, keeping the newest `backup.keep`. The
 #      board database is local-only state (the 2026-12-06 wipe nearly lost
 #      it; a purge would have been unrecoverable).
 #
-#  Detection only: blocked/review-requested events and other card transitions
-#  are the notifier side (card H1, wave 3) and are not covered here.
+#  Card-level events (blocked / review-requested) are covered by the
+#  built-in "events" check above (card H1); other card transitions are not.
 #
 #  When Hermes runs as the system service (hermes-system.nix), the user
 #  timers here are off and that module runs the same two scripts as system
@@ -41,6 +57,18 @@
 let
   cfg = config.services.hermes-board-watch;
   systemMode = osConfig.services.hermes-system.enable or false;
+
+  # The Hermes package, providing the `hermes` CLI the events check runs. In
+  # system mode that is the system service's package (osConfig); in user mode
+  # it is the Home Manager one (config). Either is fine — the check only
+  # needs the `hermes kanban list` subcommand.
+  hermesPkg =
+    if osConfig.services ? hermes-agent && osConfig.services.hermes-agent ? package then
+      osConfig.services.hermes-agent.package
+    else if config.services ? hermes-agent && config.services.hermes-agent ? package then
+      config.services.hermes-agent.package
+    else
+      null;
 
   # The watch script. A finding is a line; its key (the line with the
   # elapsed/idle minute counters stripped) is what dedupes. seen.txt holds
@@ -94,18 +122,25 @@ let
       done
 
       # 2. Dedupe. A finding's key is its line without the minute counters,
-      #    which change on every run.
+      #    which change on every run. seen.txt is "state, not history": after
+      #    each run it holds exactly the keys present in that run, so a
+      #    finding that clears and later comes back alerts again (a card that
+      #    unblocks and re-blocks is a new event). The first run (no seen.txt
+      #    yet, even with nothing found) only writes the baseline: the board
+      #    already carries old findings that must not page anyone.
       keys=$(printf '%s' "$findings" | sed -E 's/ (elapsed|idle)=[0-9]+m//g' | sort -u)
 
-      # The first run (no seen.txt yet, even with nothing found) only writes
-      # the baseline: the board already carries old findings that must not
-      # page anyone.
       if [ ! -f "$seen" ]; then
         printf '%s\n' "$keys" | grep -v '^$' >"$seen" || true
         echo "hermes-board-watch: baseline of $(grep -c . "$seen" || true) finding(s) written to $seen; nothing sent"
         exit 0
       fi
       new=$(printf '%s\n' "$keys" | grep -v '^$' | grep -vxF -f "$seen" || true)
+
+      # Replace seen.txt with exactly this run's keys (not append), so a
+      # finding that was seen, cleared, and returned is "new" again.
+      printf '%s\n' "$keys" | grep -v '^$' >"$seen" || true
+
       [ -n "$new" ] || exit 0
 
       # 3. New findings: remember them, log them, and send them as one ntfy
@@ -124,6 +159,35 @@ let
           exit 1
         fi
       fi
+    '';
+  };
+
+  # The "events" check: one line per card whose status is blocked or review.
+  # Hermes appends a board event when a task blocks or asks for review but has
+  # no notification path for it, so the watch pages these like any other
+  # finding. Runs `hermes kanban list --json` (the CLI is on PATH in system
+  # mode via hermes-system, and on the user's PATH in user mode); the Hermes
+  # package is a runtimeInput so the events check works even without a
+  # separate hermes on PATH.
+  events = pkgs.writeShellApplication {
+    name = "hermes-board-watch-events";
+    runtimeInputs = [
+      pkgs.bash
+      pkgs.coreutils
+      pkgs.jq
+    ]
+    ++ lib.optional (hermesPkg != null) hermesPkg;
+    text = ''
+      # The Hermes package (a runtimeInput) puts `hermes` on PATH, so this
+      # works whether the check runs as a user unit or a system unit under
+      # hermes-system.
+      hermes kanban list --json 2>/dev/null |
+      # One line per blocked or review card: <status> <id> <assignee|-> <title>
+      jq -r '
+        .[]
+        | select(.status == "blocked" or .status == "review")
+        | "\(.status) \(.id) \(.assignee // "-") \(.title)"
+      '
     '';
   };
 
@@ -168,13 +232,19 @@ in
 
     checks = lib.mkOption {
       type = lib.types.listOf lib.types.str;
-      default = lib.map (rel: "${config.services.hermes-build-team.skillsDir}/devops/${rel}/check.sh") [
+      default = [
+        # Built-in events check (H1): blocked / review cards page the phone.
+        # lib.getExe: checks are executable file paths, events is a package.
+        (lib.getExe events)
+      ]
+      ++ lib.map (rel: "${config.services.hermes-build-team.skillsDir}/devops/${rel}/check.sh") [
         "stall-watch"
         "board-checks"
       ];
-      defaultText = "map (rel: <hermes-build-team.skillsDir>/devops/\${rel}/check.sh) [ \"stall-watch\" \"board-checks\" ]";
+      defaultText = "built-in events check ++ map (rel: <hermes-build-team.skillsDir>/devops/\${rel}/check.sh) [ \"stall-watch\" \"board-checks\" ]";
       description = ''
-        Host-side check scripts to run, each printing one line per finding.
+        Check scripts to run, each printing one line per finding. The
+        built-in events check (blocked / review cards) is always first.
         A missing script is itself a finding ("check missing: <path>"); the
         exit code is ignored (board-checks exits 1 when it finds something).
       '';
@@ -218,8 +288,8 @@ in
       type = lib.types.attrsOf lib.types.package;
       readOnly = true;
       internal = true;
-      default = { inherit watch backup; };
-      description = "The watch and backup scripts, for hermes-system.nix.";
+      default = { inherit watch backup events; };
+      description = "The watch, backup and events scripts, for hermes-system.nix.";
     };
   };
 
