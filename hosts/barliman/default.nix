@@ -236,14 +236,19 @@ in
         access = "github-app";
         description = "my-sd-models";
       };
-      # nix-secrets: read-only, once its deploy key is in sops
-      # (projects.deployKeySecret, e.g. homelab/hermes/nix-secrets-deploy-key):
-      # nix-secrets = {
-      #   url = "git@github.com:${configVars.handle}/nix-secrets.git";
-      #   access = "deploy-key";
-      #   description = "nix-secrets";
-      # };
+      my-wordpress-plugins = {
+        url = "https://github.com/${configVars.handle}/my-wordpress-plugins.git";
+        access = "github-app";
+        description = "my-wordpress-plugins";
+      };
+      # Read-only: a deploy key, not the App (whose installations can write).
+      nix-secrets = {
+        url = "git@github.com:${configVars.handle}/nix-secrets.git";
+        access = "deploy-key";
+        description = "nix-secrets";
+      };
     };
+    projects.deployKeySecret = "homelab/hermes/nix-secrets-deploy-key";
   };
 
   # Headless-Chromium checker for the Hermes build team's QA profile

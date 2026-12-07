@@ -35,13 +35,19 @@ def _schema() -> dict[str, Any]:
     cfg = _config()
     prefix = cfg.get("branch_prefix", "")
     repos = ", ".join(cfg.get("repos", [])) or "none"
+    card_branches = (
+        " A card's own worktree branch (e.g. 'nix-config/t_1234abcd-short-topic', which Hermes "
+        "names for cards linked to a project) is accepted as it is."
+        if cfg.get("project_branch_prefixes")
+        else ""
+    )
     return {
         "name": "git_publish",
         "description": (
             "Push a branch of your git clone to GitHub and open a pull request for it. Your shell "
             "has no network, so this is the only way to publish work. First commit your work on a "
-            f"local branch whose name starts with '{prefix}' (e.g. '{prefix}t_1234abcd-short-topic'); "
-            "uncommitted changes are not published. Calling it again after more commits on the same "
+            f"local branch whose name starts with '{prefix}' (e.g. '{prefix}t_1234abcd-short-topic')."
+            f"{card_branches} Uncommitted changes are not published. Calling it again after more commits on the same "
             "branch updates the same pull request. It never pushes the base branch and never "
             f"force-pushes. Allowed repositories: {repos}."
         ),
@@ -54,7 +60,7 @@ def _schema() -> dict[str, Any]:
                 },
                 "branch": {
                     "type": "string",
-                    "description": f"Local branch to publish; must start with '{prefix}'.",
+                    "description": f"Local branch to publish: starts with '{prefix}', or is your card's own worktree branch.",
                 },
                 "title": {"type": "string", "description": "Pull request title."},
                 "body": {

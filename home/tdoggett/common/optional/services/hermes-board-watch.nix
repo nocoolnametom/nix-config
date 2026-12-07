@@ -143,9 +143,8 @@ let
 
       [ -n "$new" ] || exit 0
 
-      # 3. New findings: remember them, log them, and send them as one ntfy
-      #    message when ntfy is configured.
-      printf '%s\n' "$new" >>"$seen"
+      # 3. New findings (already in seen.txt above): log them, and send them
+      #    as one ntfy message when ntfy is configured.
       echo "hermes-board-watch: $(grep -c . <<<"$new") new finding(s):"
       printf '%s\n' "$new"
       url=${lib.escapeShellArg (toString cfg.ntfy.url)}
@@ -181,9 +180,14 @@ let
       # The Hermes package (a runtimeInput) puts `hermes` on PATH, so this
       # works whether the check runs as a user unit or a system unit under
       # hermes-system.
-      hermes kanban list --json 2>/dev/null |
+      # A board that can't be read must not look like an empty one: exit 2,
+      # which the watch reports as "check failed" (exit 1 means findings).
+      board=$(hermes kanban list --json) || {
+        echo "hermes kanban list failed" >&2
+        exit 2
+      }
       # One line per blocked or review card: <status> <id> <assignee|-> <title>
-      jq -r '
+      jq -r <<<"$board" '
         .[]
         | select(.status == "blocked" or .status == "review")
         | "\(.status) \(.id) \(.assignee // "-") \(.title)"

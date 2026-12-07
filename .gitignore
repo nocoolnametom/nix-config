@@ -7,3 +7,4 @@ result
 .direnv
 *.pyc
 docs/migration-26.05
+.worktrees

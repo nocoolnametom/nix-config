@@ -11,7 +11,8 @@
 #
 #    - accepts only a clone under the worker's home (or, in system mode,
 #      hermes-system's projects.root, shared with the worker) whose `origin` is one of
-#      `repos`, and only a branch starting with `branchPrefix` (so never the
+#      `repos`, and only a branch starting with `branchPrefix` or a card
+#      branch Hermes named (`projectBranchPrefixes`) (so never the
 #      default branch);
 #    - pulls the branch's commits out of the sandbox as a git bundle over the
 #      worker SSH login (the sandbox gets nothing back);
@@ -74,6 +75,7 @@ let
       }
 
       prefix=${lib.escapeShellArg cfg.branchPrefix}
+      project_prefixes=(${lib.escapeShellArgs cfg.projectBranchPrefixes})
       roots=(${lib.escapeShellArgs repoRoots})
       allowed=${lib.escapeShellArg (lib.concatStringsSep "\n" cfg.repos)}
 
@@ -101,7 +103,14 @@ let
       done
       $in_root || fail "repo_path must be a clone under ''${roots[*]}"
       [[ $branch =~ $safe && $base =~ $safe ]] || fail "branch names may use only letters, digits and . _ / @ + -"
-      [[ $branch == "$prefix"?* ]] || fail "branch '$branch' must start with '$prefix'"
+      branch_ok=false
+      [[ $branch == "$prefix"?* ]] && branch_ok=true
+      for p in "''${project_prefixes[@]}"; do
+        [[ $branch =~ ^"$p"t_[0-9a-f]+(-|$) ]] && branch_ok=true
+      done
+      $branch_ok || fail "branch '$branch' must start with '$prefix'${
+        lib.optionalString (cfg.projectBranchPrefixes != [ ]) " or be a card branch (<project>/t_<id>...)"
+      }"
       [ "$branch" != "$base" ] || fail "branch and base are the same"
       git check-ref-format --branch "$branch" >/dev/null 2>&1 || fail "'$branch' is not a valid branch name"
       git check-ref-format --branch "$base" >/dev/null 2>&1 || fail "'$base' is not a valid branch name"
@@ -199,7 +208,19 @@ in
     branchPrefix = lib.mkOption {
       type = lib.types.strMatching "[A-Za-z0-9._-]+/";
       default = "hermes/";
-      description = "Every published branch must start with this, so the default branch never can.";
+      description = "Every published branch must start with this (or be a card branch, below), so the default branch never can.";
+    };
+    projectBranchPrefixes = lib.mkOption {
+      type = lib.types.listOf (lib.types.strMatching "[A-Za-z0-9._-]+/");
+      default = lib.optionals systemMode (
+        map (name: "${name}/") (builtins.attrNames osConfig.services.hermes-system.projects.repos)
+      );
+      defaultText = lib.literalMD "`<name>/` for each of hermes-system's `projects.repos`, in system mode";
+      description = ''
+        Also accepted: the branches Hermes itself names for a card linked to a
+        project, `<project slug>/<card id>[-<title>]`, but only with these
+        prefixes and only when a card id (`t_` and hex) follows.
+      '';
     };
     appId = lib.mkOption {
       type = lib.types.either lib.types.ints.positive lib.types.str;
@@ -260,6 +281,7 @@ in
           "${dir}/config.json" = (pkgs.formats.json { }).generate "git-publish-config.json" {
             command = lib.getExe publish;
             branch_prefix = cfg.branchPrefix;
+            project_branch_prefixes = cfg.projectBranchPrefixes;
             inherit (cfg) repos;
           };
         }

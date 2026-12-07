@@ -482,6 +482,10 @@ in
 
         users.users.${cfg.fromUser}.extraGroups = [ group ];
 
+        # The main profile answers from the repos with `nix eval`; an allowed
+        # (not trusted) user of the daemon, like agent-worker.
+        nix.settings.allowed-users = [ user ];
+
         # Secret templates for the service user, same text as the user's.
         sops.secrets =
           lib.genAttrs (lib.concatMap (
@@ -660,6 +664,17 @@ in
         ++ lib.optional hasWorker worker.user;
 
         systemd.tmpfiles.rules = [ "d ${cfg.projects.root} 2770 ${user} ${cfg.projects.group} - -" ];
+
+        # Upstream's units run with ProtectSystem=strict (only stateDir is
+        # writable), but the dispatcher, in the gateway or started from a chat
+        # in the dashboard, creates each project card's worktree under
+        # <clone>/.worktrees/<card id>.
+        systemd.services.hermes-agent.serviceConfig.ReadWritePaths = [ cfg.projects.root ];
+        systemd.services.hermes-backend.serviceConfig.ReadWritePaths =
+          lib.mkIf (svc.backend.mode != "none")
+            [
+              cfg.projects.root
+            ];
 
         # Git refuses a repository owned by another user; the clones belong to
         # the service user and agent-worker works in them too.
