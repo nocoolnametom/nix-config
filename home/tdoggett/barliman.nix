@@ -188,6 +188,7 @@ in
     common/optional/services/hermes-git-publish.nix # git_publish: sandboxed agents push hermes/* branches, open PRs
     common/optional/services/notify-email.nix # `notify-email` for cron jobs that email the owner
     common/optional/services/qwen4-watch.nix # daily Hermes cron script: when Qwen 4 can run here
+    common/optional/services/hermes-board-watch.nix # board watch timer (liveness alerts) + kanban.db backup
 
     # Hermes Agent - must be imported after inputs are available
     inputs.hermes-agent.homeManagerModules.default
@@ -249,6 +250,17 @@ in
       "builder"
       "lead"
     ];
+  };
+
+  # Outside liveness for the gateway and the board, and a daily backup of
+  # kanban.db (hermes-board-watch.nix). ntfy delivery reuses the gateway's
+  # server and topic (NTFY_SERVER_URL / NTFY_TOPIC in hermes-agent's unit,
+  # below) and the same ACL token hermes-agent.env carries.
+  services.hermes-board-watch = {
+    enable = true;
+    ntfy.url = "https://${configVars.networking.subdomains.ntfy}.${configVars.homeDomain}";
+    ntfy.topic = importantSlacksTopic;
+    ntfy.environmentFile = config.sops.templates."hermes-board-watch.env".path;
   };
 
   programs.hermes = {
@@ -313,6 +325,13 @@ in
   # per-profile credential isolation, so each gets this as its own .env.
   sops.templates."hermes-build-team.env".content = ''
     LEMONADE_API_KEY=${config.sops.placeholder."homelab/lemonade/api-key"}
+  '';
+
+  # The board watch timer's env file (systemd user unit EnvironmentFile):
+  # only the ntfy ACL token, the same key hermes-agent.env already carries
+  # for the gateway's NTFY_TOKEN.
+  sops.templates."hermes-board-watch.env".content = ''
+    NTFY_TOKEN=${config.sops.placeholder."homelab/ntfy/topics/${importantSlacksTopic}/token"}
   '';
 
   # The `hermes` CLI on PATH. Upstream's switch for it: it adds the same build

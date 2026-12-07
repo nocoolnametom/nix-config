@@ -181,7 +181,9 @@ let
           "todo"
           "vision"
           "skills"
-        ];
+        ]
+        # The plugin's tool, listed beside its plugins.enabled entry below.
+        ++ lib.optional (lib.elem name publishProfiles) "git_publish";
         # Only a handful of tools; nothing worth hiding behind tool_search.
         tools.tool_search.enabled = "off";
         # Board rules the instructions alone didn't hold (see the plugin's
