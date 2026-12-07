@@ -236,6 +236,9 @@ let
             kanban_block with kind "capability" naming the host, the path
             and what you need to do there.''
     }
+    - The board lives only behind the kanban tools (kanban_list,
+      kanban_show, kanban_comment, ...). Its database is not on the machine
+      your shell runs on, so don't look for it; ask the tools.
     - You start with a fresh context. Everything you know comes from the card
       (title, body, parent results, comments) and from the project files.
       Read `PLAN.md` and `NOTES.md` in the project before doing anything else.
@@ -598,7 +601,9 @@ let
     weekly retro: the date of the newest `RETRO-<date>.md` in
     `${cfg.projectsRoot}/retro/`, or the last 7 days if there is none. Read
     the project retros (`project-*.md`) written since then instead of
-    redoing their projects.
+    redoing their projects. Read each of those cards' comments too: the
+    human's review notes on a card are findings like any other. A weekly
+    report written without calling kanban_list is not finished.
 
     Either way, read the human's notes first, if there are any:
     `${cfg.projectsRoot}/retro/notes/<slug>.md` for a project and

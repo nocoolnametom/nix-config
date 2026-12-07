@@ -614,6 +614,12 @@ in
           # there's nothing worth deferring.
           tools.tool_search.enabled = "off";
 
+          # Load the team skills the build team maintains (conventions, safety
+          # gates, deploy readback), read-only: its own new skills stay in its
+          # own skills directory. This file is Nix-owned, so extraSkillDirs
+          # can't add it.
+          skills.external_dirs = [ config.services.hermes-build-team.skillsDir ];
+
           # Waiting for barliman's GPU is normal (my own chats, Karakeep, ...)
           # and must never quietly end a task. Hermes's default local ceiling is
           # 900 s with no first token; T1 (2026-10-12) hit it twice while I was
