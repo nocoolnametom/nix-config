@@ -119,20 +119,29 @@ let
       --key-file ${config.sops.secrets.${cfg.github.appKeySecret}.path} "$@"
   '';
 
-  gitConfig = (pkgs.formats.gitIni { }).generate "hermes-gitconfig" (
+  # SSH host alias for a repo's deploy key (github.deployKeys).
+  deployKeyHost = repo: "github-deploy-${lib.replaceStrings [ "/" ] [ "--" ] repo}";
+
+  gitConfig = (pkgs.formats.gitIni { listsAsDuplicateKeys = true; }).generate "hermes-gitconfig" (
     {
       user = {
         inherit (cfg.git) name email;
       };
       init.defaultBranch = "main";
+      url = lib.mapAttrs' (
+        repo: _:
+        lib.nameValuePair "git@${deployKeyHost repo}:${repo}" {
+          insteadOf = [
+            "git@github.com:${repo}"
+            "ssh://git@github.com/${repo}"
+          ];
+        }
+      ) cfg.github.deployKeys;
     }
     // lib.optionalAttrs (cfg.github.appId != null) {
       credential."https://github.com".helper = lib.getExe githubToken;
     }
   );
-
-  deployKeyPath = config.sops.secrets.${cfg.projects.deployKeySecret}.path;
-  sshForDeployKey = "ssh -i ${deployKeyPath} -o IdentitiesOnly=yes -o IdentityAgent=none";
 
   projectsSync = pkgs.writeShellApplication {
     name = "hermes-projects-sync";
@@ -162,22 +171,12 @@ let
                 else
                   echo "hermes-projects-sync: ${name}: skipped, no github.appId" >&2
               ''
-            else if repo.access == "deploy-key" && cfg.projects.deployKeySecret == null then
-              ''
-                else
-                  echo "hermes-projects-sync: ${name}: skipped, no projects.deployKeySecret" >&2
-              ''
             else
+              # Deploy-key repos need nothing here: the service user's git
+              # config routes their SSH URLs to their keys (github.deployKeys).
               ''
-                elif git ${
-                  lib.optionalString (
-                    repo.access == "deploy-key"
-                  ) "-c core.sshCommand=${lib.escapeShellArg sshForDeployKey}"
-                } clone --branch ${repo.branch} ${lib.escapeShellArg repo.url} ${name}; then
+                elif git clone --branch ${repo.branch} ${lib.escapeShellArg repo.url} ${name}; then
                   git -C ${name} config core.sharedRepository group
-                  ${lib.optionalString (repo.access == "deploy-key") ''
-                    git -C ${name} config core.sshCommand ${lib.escapeShellArg sshForDeployKey}
-                  ''}
                 else
                   echo "hermes-projects-sync: ${name}: clone failed" >&2
                   status=1
@@ -351,6 +350,22 @@ in
         default = "homelab/hermes/github-app-key";
         description = "sops key holding the App's private key (PEM).";
       };
+      deployKeys = lib.mkOption {
+        type = lib.types.attrsOf lib.types.str;
+        default = { };
+        example = {
+          "owner/nix-secrets" = "homelab/hermes/nix-secrets-deploy-key";
+        };
+        description = ''
+          Read-only deploy keys, as GitHub repo (owner/name) to the sops key
+          holding its private key. GitHub accepts a deploy key for one repo
+          only, so each repo's SSH URLs (git@github.com:owner/name and
+          ssh://git@github.com/owner/name) are rewritten for the service user
+          (git `insteadOf`) to a host alias that logs in with that repo's key.
+          This covers the deploy-key clones under `projects` and Nix fetching
+          private git+ssh flake inputs, e.g. for `nix eval`.
+        '';
+      };
     };
 
     projects = {
@@ -368,12 +383,6 @@ in
         default = "hermes-projects";
         description = "Group owning `root`: the service user, agent-worker and `fromUser`.";
       };
-      deployKeySecret = lib.mkOption {
-        type = lib.types.nullOr lib.types.str;
-        default = null;
-        example = "homelab/hermes/nix-secrets-deploy-key";
-        description = "sops key with a read-only deploy key, for repos with access = \"deploy-key\".";
-      };
       repos = lib.mkOption {
         type = lib.types.attrsOf (
           lib.types.submodule {
@@ -387,7 +396,7 @@ in
                   "github-app"
                   "deploy-key"
                 ];
-                description = "How the service authenticates: App tokens (read/write) or the deploy key (read-only).";
+                description = "How the service authenticates: App tokens (read/write), or the repo's key in github.deployKeys (read-only).";
               };
               branch = lib.mkOption {
                 type = lib.types.str;
@@ -428,8 +437,8 @@ in
             message = "services.hermes-system: github.appId needs github.installationId (configVars.github.app.installationId).";
           }
           {
-            assertion = deployKeyRepos == { } || cfg.projects.deployKeySecret != null;
-            message = "services.hermes-system: repos with access = \"deploy-key\" need projects.deployKeySecret.";
+            assertion = deployKeyRepos == { } || cfg.github.deployKeys != { };
+            message = "services.hermes-system: repos with access = \"deploy-key\" need their key in github.deployKeys.";
           }
         ];
 
@@ -499,9 +508,7 @@ in
           // lib.optionalAttrs (cfg.github.appId != null) {
             ${cfg.github.appKeySecret}.owner = user;
           }
-          // lib.optionalAttrs (cfg.projects.deployKeySecret != null) {
-            ${cfg.projects.deployKeySecret}.owner = user;
-          };
+          // lib.mapAttrs' (_: secret: lib.nameValuePair secret { owner = user; }) cfg.github.deployKeys;
         sops.templates = lib.mapAttrs' (
           kind: name:
           lib.nameValuePair (systemTemplateName kind) {
@@ -564,14 +571,29 @@ in
         # The profiles' SSH terminal backend and the supervisor log in to
         # agent-worker with this key. Loopback only, so a new host key is
         # accepted rather than asked about (the service has nobody to ask).
-        programs.ssh.extraConfig = lib.mkIf hasWorker ''
-          Match host 127.0.0.1,::1 user ${worker.user} localuser ${user}
-            IdentityFile ${cfg.agentWorkerKey}
-            IdentitiesOnly yes
-            IdentityAgent none
-            ForwardAgent no
-            StrictHostKeyChecking accept-new
-        '';
+        programs.ssh.extraConfig =
+          lib.optionalString hasWorker ''
+            Match host 127.0.0.1,::1 user ${worker.user} localuser ${user}
+              IdentityFile ${cfg.agentWorkerKey}
+              IdentitiesOnly yes
+              IdentityAgent none
+              ForwardAgent no
+              StrictHostKeyChecking accept-new
+          ''
+          # The deploy-key aliases the service user's git config rewrites to
+          # (github.deployKeys). HostKeyAlias: checked against github.com's
+          # known host key.
+          + lib.concatStrings (
+            lib.mapAttrsToList (repo: secret: ''
+              Match host ${deployKeyHost repo} localuser ${user}
+                HostName github.com
+                HostKeyAlias github.com
+                User git
+                IdentityFile ${config.sops.secrets.${secret}.path}
+                IdentitiesOnly yes
+                IdentityAgent none
+            '') cfg.github.deployKeys
+          );
 
         # Weekly retrospective card (replaces the user timer).
         systemd.services.hermes-build-team-retro = lib.mkIf (team != null && team.retroSchedule != null) {

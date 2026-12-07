@@ -248,7 +248,13 @@ in
         description = "nix-secrets";
       };
     };
-    projects.deployKeySecret = "homelab/hermes/nix-secrets-deploy-key";
+    # Read-only keys for the private repos: the nix-secrets clone above, and
+    # Nix fetching nix-config's private flake inputs (nix-secrets,
+    # my-sd-models) when the service user evaluates it.
+    github.deployKeys = {
+      "${configVars.handle}/nix-secrets" = "homelab/hermes/nix-secrets-deploy-key";
+      "${configVars.handle}/my-sd-models" = "homelab/hermes/my-sd-models-deploy-key";
+    };
   };
 
   # Headless-Chromium checker for the Hermes build team's QA profile
