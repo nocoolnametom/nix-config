@@ -423,6 +423,8 @@ let
         id=$(card "Review follow-up: $slug#$n (round $round)" "$profile" "pr-$slug-$n-r$round" --workspace "dir:$repo_path" <<EOF
       Review comments arrived on pull request $url, which card $origin_card opened from branch $branch in $repo_path (this card's workspace). Deal with every comment below, then finish.
 
+      The pull request's changes are only what $branch adds over the point it left main: \`git fetch origin\`, then \`git log origin/main..$branch\` and \`git diff origin/main...$branch\` (three dots). A two-dot diff against the current origin/main also shows main's newer commits, reversed; they are not part of the pull request.
+
       For each comment, decide on the merits; the reviewers can be wrong, and the repository's AGENTS.md rules win:
       - If it is right: fix it in a commit on $branch, run the checks AGENTS.md names, and publish with git_publish (same branch; it updates the pull request). Then reply to the comment saying what changed, citing the commit.
       - If it is wrong or out of scope: reply explaining why, briefly and politely, without changing code.
