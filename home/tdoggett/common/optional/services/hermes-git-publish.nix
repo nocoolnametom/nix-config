@@ -24,8 +24,11 @@
 #  With --test-host (the `git_test_deploy` tool) it instead pushes the branch
 #  to `testing-<host>` for comin to apply with `nixos-rebuild test`: only for
 #  `testDeploy.repo` and `testDeploy.hosts`, only a branch on top of GitHub's
-#  current main, and never over another test still on that branch (pushed
-#  with a lease, so a branch that moved meanwhile is refused too).
+#  current main, never over another test still on that branch (pushed
+#  with a lease, so a branch that moved meanwhile is refused too), and never
+#  a branch that changes one of `testDeploy.frozenOptions` on that host.
+#  Note the service user itself can mint App tokens, so for the unsandboxed
+#  main profile these rules are its SOUL's, not this tool's.
 #
 #  A GitHub ruleset on the default branch that the App can't bypass is the
 #  second layer; this module is the first.
@@ -68,6 +71,7 @@ let
       pkgs.git
       pkgs.gnused
       pkgs.jq
+      osConfig.nix.package
       pkgs.openssh
     ];
     text = ''
@@ -88,6 +92,7 @@ let
 
       test_hosts=(${lib.escapeShellArgs cfg.testDeploy.hosts})
       test_repo=${lib.escapeShellArg cfg.testDeploy.repo}
+      frozen_options=(${lib.escapeShellArgs cfg.testDeploy.frozenOptions})
 
       repo_path="" branch="" title="" base=main draft=false origin="" test_host=""
       while [ $# -gt 0 ]; do
@@ -183,6 +188,25 @@ let
         testing=testing-$test_host
         git -C "$mirror" merge-base --is-ancestor refs/remotes/origin/main "refs/publish/$branch" \
           || fail "'$branch' is not on top of GitHub's current main; rebase it onto origin/main first (comin ignores a testing branch that isn't)"
+        # Frozen options: settings a temporary deploy must not change, because
+        # undoing it (reboot, daily reset) would destroy state, e.g. kanidm
+        # deletes provisioned clients that leave its config. Evaluated on both
+        # commits; source paths are normalised (they change with every commit).
+        frozen_eval() {
+          nix eval --json "git+file://$mirror?rev=$1#nixosConfigurations.$test_host.config.$2" \
+            | sed -E 's#/nix/store/[0-9a-z]{32}-source/#<source>/#g' | jq -S -c .
+        }
+        main_rev=$(git -C "$mirror" rev-parse refs/remotes/origin/main)
+        branch_rev=$(git -C "$mirror" rev-parse "refs/publish/$branch")
+        for opt in "''${frozen_options[@]}"; do
+          before=$(frozen_eval "$main_rev" "$opt" 2>"$state/eval.err") \
+            || fail "could not evaluate $opt for $test_host on main: $(tail -3 "$state/eval.err")"
+          after=$(frozen_eval "$branch_rev" "$opt" 2>"$state/eval.err") \
+            || fail "could not evaluate $opt for $test_host on '$branch' (does the branch evaluate?): $(tail -3 "$state/eval.err")"
+          [ "$before" = "$after" ] \
+            || fail "'$branch' changes $opt on $test_host, which a test deploy may not (undoing it destroys state). Test a commit without that part: make a branch at the last commit before it (e.g. '$prefix<card id>-test') and test that; the full branch goes to the pull request and is checked after the merge"
+        done
+
         # Who holds the testing branch now: nobody (missing, or main or behind
         # it, as the daily reset leaves it), this same branch (an earlier push
         # of it, or the exact commit this tool last pushed for it, so a
@@ -288,6 +312,17 @@ in
           Hosts whose `testing-<host>` branch git_test_deploy may push. List
           only hosts where comin's testing branch is enabled and that the
           worker can reach to verify the result.
+        '';
+      };
+      frozenOptions = lib.mkOption {
+        type = lib.types.listOf (lib.types.strMatching "[A-Za-z0-9_.-]+");
+        default = [ "services.kanidm.provision" ];
+        description = ''
+          NixOS options (paths under `config.`) a test deploy may not change
+          on any test host: the tool evaluates each on main and on the branch
+          and refuses if they differ. For settings whose temporary change
+          can't be undone cleanly; the default is kanidm's provisioning, which
+          deletes the clients and groups that leave it.
         '';
       };
     };

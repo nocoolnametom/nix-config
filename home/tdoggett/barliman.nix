@@ -262,11 +262,13 @@ in
     # git_test_deploy: push a card branch to testing-<host> for comin to try
     # with `nixos-rebuild test` before the PR. Only hosts with comin's
     # testing branch on that the worker can check afterwards: its SSH targets
-    # (agent-target.nix reads the comin journal). feanor and estel have
-    # testing off; barliman isn't a target (its sandbox can't read comin's
-    # socket or the journal).
+    # (agent-target.nix reads the comin journal). barliman isn't a target
+    # (its sandbox can't read comin's socket or the journal). frozenOptions
+    # keeps the default: no test may change kanidm's provisioning.
     testDeploy.hosts = [
       "durin"
+      "estel"
+      "feanor"
       "smeagol"
     ];
   };
@@ -834,11 +836,14 @@ in
          so each gets its own worktree; they publish through git_publish as
          pull requests. A nix-config change that a machine can show working
          gets a test step before its pull request: git_test_deploy to that
-         host's testing-<host> branch (durin or smeagol; comin applies it
+         host's testing-<host> branch (feanor, estel, durin or smeagol; comin applies it
          with `nixos-rebuild test`, undone by a reboot or the daily reset),
          then the worker checks the result over SSH (comin's journal shows
          the commit deployed, then the change itself), and says in the pull
-         request what it verified. One test per host at a time.
+         request what it verified. One test per host at a time. A test may
+         not change kanidm's provisioning (the tool refuses): test a new
+         service on the LAN without its OIDC client, and let the pull
+         request add the client; it is checked after the merge.
          Create the cards blocked, with parents for order.
       2. Run cards one at a time: kanban_unblock it, then
          `hermes kanban dispatch --max 1` in your terminal (the gateway's

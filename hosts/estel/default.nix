@@ -118,9 +118,10 @@
   ];
 
   ## Imports overrides
-  # Production: changes arrive only through a reviewed merge to main, never a
-  # testing-<hostname> branch (see hosts/common/optional/services/comin.nix).
-  homelabComin.testingBranch = false;
+  # Production, but also the staging area for new services: agents may try a
+  # change here on testing-<hostname> before its PR (git_test_deploy, in
+  # home/tdoggett/common/optional/services/hermes-git-publish.nix, which
+  # refuses changes to kanidm's provisioning).
   # The Beszel hub runs under Podman here; Docker has nothing. Komodo's agent
   # watches Podman through its Docker-compatible socket.
   services.komodoAgent.dockerHost = "unix:///run/podman/podman.sock";
