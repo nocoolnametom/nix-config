@@ -218,12 +218,12 @@ in
   ];
   services.agent-worker.targetKeySecret = "homelab/agent-worker/ssh-key";
   # Hermes as the system `hermes` service instead of a user service in my
-  # account (PLAN.md, Phase 6). Off: every push is deployed by comin, so the
-  # move happens only when this is flipped (see the module's header; state
-  # moves with `sudo hermes-migrate-to-system`). Test it first on the
-  # testing-barliman branch, which a reboot undoes.
+  # account (PLAN.md, Phase 6). State moved once with
+  # `sudo hermes-migrate-to-system` (see the module's header); setting this
+  # back to false returns to the user service on ~/.hermes as it was before
+  # the move.
   services.hermes-system = {
-    enable = false;
+    enable = true;
     # github.appId / installationId default to configVars.github.app (nix-secrets).
     projects.repos = {
       nix-config = {
