@@ -27,6 +27,14 @@
 #     stuck or review-pending card reaches the phone via the same findings
 #     pipeline as the liveness checks above.
 #
+#     The "assignee" check (built-in, always on) catches cards the dispatcher
+#     can never run and says so: a card that is not done or archived whose
+#     assignee is not a profile in `hermes profile list` (e.g. the profile was
+#     deleted after the card was created — the card then sits silently forever
+#     and nothing on the board reports it), or is empty while ready (a ready
+#     card with no assignee is never picked up). Each such card is one finding,
+#     so the board watch pages Tom once.
+#
 #     Dedupe is "state, not history": after every run seen.txt holds
 #     exactly the finding keys present in that run (the first run still
 #     only writes the baseline and pages no one). A finding that clears and
@@ -195,6 +203,84 @@ let
     '';
   };
 
+  # The "assignee" check: one line per card that the dispatcher can never run.
+  # A card not done or archived whose assignee is not a profile in
+  # `hermes profile list` (the profile was deleted, e.g. "coder"/"coordinator"
+  # were deleted 2026-12-07 — any card still naming them sits silently forever)
+  # or is empty while ready (a ready card with no assignee is never picked up).
+  # Each such card is a finding so the board watch pages Tom once.
+  #
+  # Both `hermes` calls are hard failures (exit 2, which the watch reports as
+  # "check failed"): a board or profile list that can't be read must not look
+  # like an empty one, or every card would be flagged as missing a profile.
+  # A healthy Hermes always has at least the "default" profile, so an empty
+  # profile list is treated the same way.
+  assignee = pkgs.writeShellApplication {
+    name = "hermes-board-watch-assignee";
+    runtimeInputs = [
+      pkgs.bash
+      pkgs.coreutils
+      pkgs.gnugrep
+      pkgs.gnused
+      pkgs.jq
+    ]
+    ++ lib.optional (hermesPkg != null) hermesPkg;
+    text = ''
+      # The Hermes package (a runtimeInput) puts `hermes` on PATH, so this
+      # works whether the check runs as a user unit or a system unit under
+      # hermes-system.
+
+      # Existing profiles, one name per line. `hermes profile list` is a human
+      # table: two-char active marker, then the name left-justified. Take the
+      # first field and strip the active-profile diamond; skip the header
+      # (box-drawing chars), "No profiles found." and blank lines.
+      prof_out=$(hermes profile list 2>/dev/null) || {
+        echo "hermes profile list failed" >&2
+        exit 2
+      }
+      # "No profiles found." is a sentinel, not a profile table: parsing it
+      # would yield "No"/"profiles"/"found." as bogus names. Treat it the same
+      # as an empty list (the check is looking at the wrong Hermes home).
+      if grep -q 'No profiles found' <<<"$prof_out"; then
+        echo "hermes profile list returned no profiles" >&2
+        exit 2
+      fi
+      profiles=$(printf '%s\n' "$prof_out" \
+        | awk 'NF>0 { print $1 }' \
+        | sed -E 's/^[^A-Za-z0-9]//; s/◆//g' \
+        | grep -E '^[A-Za-z0-9._-]+$' \
+        | sort -u)
+      if [ -z "$profiles" ]; then
+        # A real Hermes home always has at least the default profile; an empty
+        # list means the check is looking at the wrong home, and flagging every
+        # card as "missing profile" would page a false alarm. Report failure.
+        echo "hermes profile list returned no profiles" >&2
+        exit 2
+      fi
+
+      board=$(hermes kanban list --json) || {
+        echo "hermes kanban list failed" >&2
+        exit 2
+      }
+
+      # One line per card the dispatcher can never run: <status> <id>
+      # <assignee|-> <title>. A card is a finding when it is not done or
+      # archived AND (its assignee is empty while ready, or its (non-empty)
+      # assignee is not one of the existing profiles).
+      jq -r --arg profiles "$profiles" '
+        ($profiles | split("\n") | map(select(length > 0))) as $ps
+        | .[]
+        | select(.status != "done" and .status != "archived")
+        | .assignee as $a
+        | select(
+            ((($a // "") == "") and .status == "ready")
+            or (((($a // "") != "")) and (($a | IN($ps[])) | not))
+          )
+        | "\(.status) \(.id) \($a // "-") \(.title)"
+      ' <<<"$board"
+    '';
+  };
+
   # A consistent copy of the board database (sqlite's online backup, safe
   # while the gateway writes to it), then all but the newest `keep` removed.
   backup = pkgs.writeShellApplication {
@@ -240,15 +326,19 @@ in
         # Built-in events check (H1): blocked / review cards page the phone.
         # lib.getExe: checks are executable file paths, events is a package.
         (lib.getExe events)
+        # Built-in assignee check (G2): cards whose assignee is a deleted or
+        # missing profile (or empty while ready) never run and page the phone.
+        (lib.getExe assignee)
       ]
       ++ lib.map (rel: "${config.services.hermes-build-team.skillsDir}/devops/${rel}/check.sh") [
         "stall-watch"
         "board-checks"
       ];
-      defaultText = "built-in events check ++ map (rel: <hermes-build-team.skillsDir>/devops/\${rel}/check.sh) [ \"stall-watch\" \"board-checks\" ]";
+      defaultText = "built-in events and assignee checks ++ map (rel: <hermes-build-team.skillsDir>/devops/\${rel}/check.sh) [ \"stall-watch\" \"board-checks\" ]";
       description = ''
         Check scripts to run, each printing one line per finding. The
-        built-in events check (blocked / review cards) is always first.
+        built-in events check (blocked / review cards) and assignee check
+        (cards the dispatcher can never run) are always first.
         A missing script is itself a finding ("check missing: <path>"); the
         exit code is ignored (board-checks exits 1 when it finds something).
       '';
@@ -292,8 +382,15 @@ in
       type = lib.types.attrsOf lib.types.package;
       readOnly = true;
       internal = true;
-      default = { inherit watch backup events; };
-      description = "The watch, backup and events scripts, for hermes-system.nix.";
+      default = {
+        inherit
+          watch
+          backup
+          events
+          assignee
+          ;
+      };
+      description = "The watch, backup, events and assignee scripts, for hermes-system.nix.";
     };
   };
 
