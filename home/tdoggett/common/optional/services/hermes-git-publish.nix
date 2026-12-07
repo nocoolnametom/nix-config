@@ -362,7 +362,11 @@ let
         slug=$(jq -r .repo <<<"$rec") n=$(jq -r .number <<<"$rec") url=$(jq -r .url <<<"$rec")
         profile=$(jq -r '.profile // "worker"' <<<"$rec") origin_card=$(jq -r '.card // "none"' <<<"$rec")
         base="https://api.github.com/repos/$slug"
-        pr=$(api "$base/pulls/$n") || { echo "$slug#$n: could not read the pull request" >&2; rc=1; continue; }
+        # A closed pull request can vanish from the pulls API (404, e.g. once its
+        # branch is deleted) while its issue still says closed and whether merged.
+        pr=$(api "$base/pulls/$n" 2>/dev/null) \
+          || pr=$(api "$base/issues/$n" | jq -c '{state, merged: (.pull_request.merged_at != null)}') \
+          || { echo "$slug#$n: could not read the pull request" >&2; rc=1; continue; }
 
         # Merged or closed: a short retrospective card, then stop watching.
         if [ "$(jq -r .state <<<"$pr")" = closed ]; then
