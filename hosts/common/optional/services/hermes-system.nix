@@ -101,66 +101,15 @@ let
   githubRepos = lib.filterAttrs (_: r: r.access == "github-app") cfg.projects.repos;
   deployKeyRepos = lib.filterAttrs (_: r: r.access == "deploy-key") cfg.projects.repos;
 
-  # Mints a GitHub App installation token (valid one hour): a JWT signed with
-  # the App's private key, exchanged for a token for the installation on
-  # `github.owner`. With no argument it prints the token; with `get` it is a
-  # git credential helper for https://github.com.
-  githubToken = pkgs.writeShellApplication {
-    name = "hermes-github-token";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.curl
-      pkgs.jq
-      pkgs.openssl
-    ];
-    text = ''
-      mode=''${1:-print}
-      case $mode in
-        store | erase) exit 0 ;;
-        get)
-          host=""
-          while IFS='=' read -r k v; do
-            [ -z "$k" ] && break
-            [ "$k" = host ] && host=$v
-          done
-          [ "$host" = github.com ] || exit 0
-          ;;
-        print) ;;
-        *)
-          echo "usage: hermes-github-token [get|store|erase]" >&2
-          exit 2
-          ;;
-      esac
-
-      key=${config.sops.secrets.${cfg.github.appKeySecret}.path}
-      b64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
-      now=$(date +%s)
-      header=$(printf '{"alg":"RS256","typ":"JWT"}' | b64url)
-      payload=$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' "$((now - 60))" "$((now + 540))" ${toString cfg.github.appId} | b64url)
-      sig=$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -sign "$key" -binary | b64url)
-      jwt="$header.$payload.$sig"
-
-      api() {
-        local auth=$1
-        shift
-        curl -fsS -H "Authorization: Bearer $auth" -H "Accept: application/vnd.github+json" \
-          -H "X-GitHub-Api-Version: 2022-11-28" "$@"
-      }
-      installation=$(api "$jwt" https://api.github.com/app/installations \
-        | jq -r --arg owner ${lib.escapeShellArg cfg.github.owner} '.[] | select(.account.login == $owner) | .id' | head -1)
-      if [ -z "$installation" ]; then
-        echo "hermes-github-token: the App is not installed for ${cfg.github.owner}" >&2
-        exit 1
-      fi
-      token=$(api "$jwt" -X POST "https://api.github.com/app/installations/$installation/access_tokens" | jq -r .token)
-
-      if [ "$mode" = get ]; then
-        printf 'username=x-access-token\npassword=%s\n' "$token"
-      else
-        printf '%s\n' "$token"
-      fi
-    '';
-  };
+  # A GitHub App installation token (valid one hour). With no argument it
+  # prints the token; with `get` it is a git credential helper for
+  # https://github.com (pkgs/github-app-token).
+  githubToken = pkgs.writeShellScriptBin "hermes-github-token" ''
+    exec ${lib.getExe pkgs.github-app-token} \
+      --app-id ${lib.escapeShellArg (toString cfg.github.appId)} \
+      --installation-id ${lib.escapeShellArg (toString cfg.github.installationId)} \
+      --key-file ${config.sops.secrets.${cfg.github.appKeySecret}.path} "$@"
+  '';
 
   gitConfig = (pkgs.formats.gitIni { }).generate "hermes-gitconfig" (
     {
@@ -356,15 +305,16 @@ in
 
     github = {
       appId = lib.mkOption {
-        type = lib.types.nullOr lib.types.ints.positive;
-        default = null;
+        type = lib.types.nullOr (lib.types.either lib.types.ints.positive lib.types.str);
+        default = configVars.github.app.id or null;
+        defaultText = lib.literalExpression "configVars.github.app.id or null";
         description = "Hermes's GitHub App ID; null leaves out the token helper and the App-backed clones.";
       };
-      owner = lib.mkOption {
-        type = lib.types.str;
-        default = configVars.handle;
-        defaultText = lib.literalExpression "configVars.handle";
-        description = "Account the App is installed on.";
+      installationId = lib.mkOption {
+        type = lib.types.nullOr (lib.types.either lib.types.ints.positive lib.types.str);
+        default = configVars.github.app.installationId or null;
+        defaultText = lib.literalExpression "configVars.github.app.installationId or null";
+        description = "The App's installation on the account that owns the repos.";
       };
       appKeySecret = lib.mkOption {
         type = lib.types.str;
@@ -442,6 +392,10 @@ in
           {
             assertion = githubRepos == { } || cfg.github.appId != null;
             message = "services.hermes-system: repos with access = \"github-app\" need github.appId.";
+          }
+          {
+            assertion = cfg.github.appId == null || cfg.github.installationId != null;
+            message = "services.hermes-system: github.appId needs github.installationId (configVars.github.app.installationId).";
           }
           {
             assertion = deployKeyRepos == { } || cfg.projects.deployKeySecret != null;

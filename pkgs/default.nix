@@ -21,6 +21,7 @@ rec {
   mormoncanon = pkgs.callPackage ./mormoncanon { };
   mormonquotes = pkgs.callPackage ./mormonquotes { };
   managed-config-merge = pkgs.callPackage ./managed-config-merge { };
+  github-app-token = pkgs.callPackage ./github-app-token { };
   my-immurok = pkgs.callPackage ./my-immurok { };
   n8n-oidc = pkgs.callPackage ./n8n-oidc { };
   journalofdiscourses = pkgs.callPackage ./journalofdiscourses { };

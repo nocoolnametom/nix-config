@@ -224,7 +224,7 @@ in
   # testing-barliman branch, which a reboot undoes.
   services.hermes-system = {
     enable = false;
-    github.appId = 6062060; # Hermes's GitHub App (PLAN.md, Phase 6)
+    # github.appId / installationId default to configVars.github.app (nix-secrets).
     projects.repos = {
       nix-config = {
         url = "https://github.com/${configVars.handle}/nix-config.git";

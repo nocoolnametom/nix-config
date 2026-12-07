@@ -24,6 +24,9 @@ in
   # IMEI, Hubitat device). Fallbacks keep older nix-secrets revisions evaluating.
   locations = inputs.nix-secrets.locations or { };
   vehicles = inputs.nix-secrets.vehicles or { };
+  # GitHub App used by Hermes (app.id, app.installationId); its private key is
+  # the sops secret homelab/hermes/github-app-key.
+  github = inputs.nix-secrets.github or { };
 
   inherit username handle;
 

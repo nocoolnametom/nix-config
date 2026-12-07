@@ -244,6 +244,20 @@ in
       description = "Account name on the targets (agent-target.nix's `user`).";
     };
 
+    git = {
+      name = lib.mkOption {
+        type = lib.types.str;
+        default = "agent-worker";
+        description = "Commit author name for the worker's commits (it has no other git identity).";
+      };
+      email = lib.mkOption {
+        type = lib.types.str;
+        default = "${cfg.user}@localhost";
+        defaultText = lib.literalExpression ''"''${user}@localhost"'';
+        description = "Commit author email for the worker's commits.";
+      };
+    };
+
     packages = lib.mkOption {
       type = lib.types.listOf lib.types.package;
       default = with pkgs; [
@@ -284,6 +298,31 @@ in
       # `loginctl disable-linger`, so logind stops and cleans up the manager
       # once the last session ends.
       linger = false;
+    };
+
+    # Without an identity `git commit` refuses, and committing is how the
+    # worker hands work on (its commits leave the box only as a git bundle the
+    # host pulls; it has no network). A link, so an edit inside the box
+    # doesn't survive the next switch.
+    systemd.tmpfiles.settings."10-agent-worker-git" = {
+      "${cfg.home}/.config".d = {
+        user = cfg.user;
+        group = cfg.user;
+        mode = "0700";
+      };
+      "${cfg.home}/.config/git".d = {
+        user = cfg.user;
+        group = cfg.user;
+        mode = "0700";
+      };
+      "${cfg.home}/.config/git/config"."L+".argument = toString (
+        (pkgs.formats.gitIni { }).generate "agent-worker-gitconfig" {
+          user = {
+            inherit (cfg.git) name email;
+          };
+          init.defaultBranch = "main";
+        }
+      );
     };
 
     # openssh.nix sets AllowGroups with lib.mkDefault [ "wheel" ]. A plain

@@ -123,6 +123,12 @@ let
     };
   # Homelab hosts the worker may SSH to (agent-worker.nix's targets).
   remoteTargets = worker.targets or [ ];
+  # Roles that get the git_publish tool (hermes-git-publish.nix, if imported).
+  publishProfiles =
+    let
+      publish = config.services.hermes-git-publish or { enable = false; };
+    in
+    lib.optionals publish.enable publish.profiles;
   hostPrimaryLLMs = pkgs.my-sd-models.machinePrimaryLLMs.${osConfig.networking.hostName} or { };
 
   yaml = pkgs.formats.yaml { };
@@ -180,7 +186,11 @@ let
         tools.tool_search.enabled = "off";
         # Board rules the instructions alone didn't hold (see the plugin's
         # header): reviews go to QA, and no card waits on its own children.
-        plugins.enabled = [ "build-team-guards" ];
+        # git-publish (hermes-git-publish.nix) for the roles that module lists.
+        plugins.enabled = [
+          "build-team-guards"
+        ]
+        ++ lib.optional (lib.elem name publishProfiles) "git-publish";
         # One skill library for the whole team: every profile loads it, and
         # skills any of them saves (or the retro rewrites) land in it rather
         # than in that profile's own skills directory. The skill tools run in
@@ -239,6 +249,10 @@ let
     - The board lives only behind the kanban tools (kanban_list,
       kanban_show, kanban_comment, ...). Its database is not on the machine
       your shell runs on, so don't look for it; ask the tools.
+    - Your shell can't push: it has no network. When a card asks for a
+      branch or pull request and you have the git_publish tool, commit on a
+      branch named hermes/<card id>-<topic> and call git_publish; otherwise
+      say in your summary that publishing is left to a human.
     - You start with a fresh context. Everything you know comes from the card
       (title, body, parent results, comments) and from the project files.
       Read `PLAN.md` and `NOTES.md` in the project before doing anything else.

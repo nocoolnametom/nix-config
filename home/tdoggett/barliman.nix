@@ -185,6 +185,7 @@ in
     common/optional/services/smolcoder-web.nix
     common/optional/services/syncthing.nix
     common/optional/services/hermes-build-team.nix # Hermes Kanban lead/builder/qa profiles
+    common/optional/services/hermes-git-publish.nix # git_publish: sandboxed agents push hermes/* branches, open PRs
     common/optional/services/notify-email.nix # `notify-email` for cron jobs that email the owner
     common/optional/services/qwen4-watch.nix # daily Hermes cron script: when Qwen 4 can run here
 
@@ -238,6 +239,17 @@ in
           fastModel
       );
     };
+
+  # Sandboxed profiles that may push hermes/* branches of nix-config and open
+  # PRs, as the GitHub App (configVars.github.app); never main, never --force.
+  services.hermes-git-publish = {
+    enable = true;
+    profiles = [
+      "worker"
+      "builder"
+      "lead"
+    ];
+  };
 
   programs.hermes = {
     # Its activation edits ~/.hermes; the system service pins the same plugin
@@ -595,6 +607,8 @@ in
             # skills_list / skill_view, so it can read the team skills below
             # (without it, skills.external_dirs is never used).
             "skills"
+            # git_publish (hermes-git-publish.nix): push a hermes/* branch, open a PR.
+            "git_publish"
             # fix_done, from the plugin below. An enabled plugin's tools show up
             # even when not listed; listed anyway, so this list stays complete.
             "extra_work_budget"
@@ -609,6 +623,7 @@ in
           # 33 min / 32 calls with it.
           plugins.enabled = [
             "extra-work-budget"
+            "git-publish"
             "herald-push"
             "next-prompt"
           ];

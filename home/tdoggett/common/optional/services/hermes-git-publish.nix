@@ -1,0 +1,258 @@
+###############################################################################
+#
+#  hermes-git-publish - let sandboxed Hermes agents publish branches and PRs
+#
+#  The build team's shells run as agent-worker, which has no network and no
+#  credentials (hosts/common/optional/services/agent-worker.nix), so an agent
+#  can commit but never push. This adds a `git_publish` tool (plugin in
+#  home/tdoggett/hermes-plugins/git-publish) to the profiles listed in
+#  `profiles`. The tool runs in the Hermes process, as this user, and calls
+#  `hermes-git-publish`, which:
+#
+#    - accepts only a clone under the worker's home whose `origin` is one of
+#      `repos`, and only a branch starting with `branchPrefix` (so never the
+#      default branch);
+#    - pulls the branch's commits out of the sandbox as a git bundle over the
+#      worker SSH login (the sandbox gets nothing back);
+#    - pushes them without --force (a branch that diverged on GitHub is
+#      refused) using a one-hour token of the GitHub App
+#      (configVars.github.app, key in sops), never the user's own keys;
+#    - opens a pull request, or reports the open one for that branch.
+#
+#  A GitHub ruleset on the default branch that the App can't bypass is the
+#  second layer; this module is the first.
+#
+#  Profiles whose config.yaml Nix generates must also list "git-publish" in
+#  their plugins.enabled: hermes-build-team.nix does that for its roles when
+#  they are in `profiles`; others (e.g. the worker profile) add it themselves.
+#
+###############################################################################
+{
+  config,
+  configVars,
+  lib,
+  osConfig,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.services.hermes-git-publish;
+  systemMode = osConfig.services.hermes-system.enable or false;
+  worker =
+    osConfig.services.agent-worker or {
+      user = "agent-worker";
+      home = "/var/lib/agent-worker";
+    };
+
+  publish = pkgs.writeShellApplication {
+    name = "hermes-git-publish";
+    # The worker-side commands are built here on purpose (validated names only).
+    excludeShellChecks = [ "SC2029" ];
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.curl
+      pkgs.git
+      pkgs.gnused
+      pkgs.jq
+      pkgs.openssh
+    ];
+    text = ''
+      usage() {
+        echo "usage: hermes-git-publish --repo-path PATH --branch NAME --title TITLE [--base BRANCH] [--draft] [--origin TEXT] < body" >&2
+        exit 2
+      }
+      fail() {
+        echo "git_publish refused: $*" >&2
+        exit 1
+      }
+
+      prefix=${lib.escapeShellArg cfg.branchPrefix}
+      worker_home=${lib.escapeShellArg worker.home}
+      allowed=${lib.escapeShellArg (lib.concatStringsSep "\n" cfg.repos)}
+
+      repo_path="" branch="" title="" base=main draft=false origin=""
+      while [ $# -gt 0 ]; do
+        case $1 in
+          --repo-path) repo_path=''${2:-}; shift 2 ;;
+          --branch) branch=''${2:-}; shift 2 ;;
+          --title) title=''${2:-}; shift 2 ;;
+          --base) base=''${2:-}; shift 2 ;;
+          --origin) origin=''${2:-}; shift 2 ;;
+          --draft) draft=true; shift ;;
+          *) usage ;;
+        esac
+      done
+      [ -n "$repo_path" ] && [ -n "$branch" ] && [ -n "$title" ] || usage
+      body=$(cat)
+
+      # Names go into a command line on the worker side, so only plain ones.
+      safe='^[A-Za-z0-9._/@+-]+$'
+      [[ $repo_path =~ $safe && $repo_path != *..* ]] || fail "repo_path '$repo_path' has unsupported characters"
+      [[ $repo_path == "$worker_home"/* ]] || fail "repo_path must be a clone under $worker_home"
+      [[ $branch =~ $safe && $base =~ $safe ]] || fail "branch names may use only letters, digits and . _ / @ + -"
+      [[ $branch == "$prefix"?* ]] || fail "branch '$branch' must start with '$prefix'"
+      [ "$branch" != "$base" ] || fail "branch and base are the same"
+      git check-ref-format --branch "$branch" >/dev/null 2>&1 || fail "'$branch' is not a valid branch name"
+      git check-ref-format --branch "$base" >/dev/null 2>&1 || fail "'$base' is not a valid branch name"
+
+      state=''${XDG_STATE_HOME:-$HOME/.local/state}/hermes-git-publish
+      mkdir -p "$state/repos"
+      in_worker() {
+        ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes \
+          -o IdentityAgent=none -o StrictHostKeyChecking=accept-new \
+          -o UserKnownHostsFile="$state/known_hosts" -i ${lib.escapeShellArg cfg.sshKey} \
+          ${lib.escapeShellArg "${worker.user}@127.0.0.1"} "$@"
+      }
+
+      url=$(in_worker "git -C '$repo_path' remote get-url origin") || fail "$repo_path is not a git clone with an 'origin' remote"
+      slug=$(sed -E -e 's#^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)##' -e 's#/$##' -e 's#\.git$##' <<<"$url")
+      grep -qxF -- "$slug" <<<"$allowed" || fail "origin '$url' is not an allowed repository (allowed: $(tr '\n' ' ' <<<"$allowed"))"
+      in_worker "git -C '$repo_path' rev-parse --verify --quiet 'refs/heads/$branch'" >/dev/null \
+        || fail "no local branch '$branch' in $repo_path; commit your work on it first"
+      in_worker "git -C '$repo_path' rev-parse --verify --quiet 'refs/remotes/origin/$base'" >/dev/null \
+        || fail "the clone has no origin/$base to compare against"
+      dirty=$(in_worker "git -C '$repo_path' status --porcelain --untracked-files=no" || true)
+
+      token=$(${lib.getExe pkgs.github-app-token} --app-id ${lib.escapeShellArg (toString cfg.appId)} \
+        --installation-id ${lib.escapeShellArg (toString cfg.installationId)} \
+        --key-file ${lib.escapeShellArg cfg.keyFile}) || fail "could not get a GitHub App token"
+      # The token reaches git through the environment, not the command line.
+      export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+      GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$token" | base64 -w0)"
+      export GIT_CONFIG_VALUE_0 GIT_TERMINAL_PROMPT=0
+      remote=https://github.com/$slug
+
+      mirror=$state/repos/''${slug//\//__}.git
+      [ -d "$mirror" ] || git init -q --bare "$mirror"
+      git -C "$mirror" fetch -q "$remote" "+refs/heads/$base:refs/remotes/origin/$base" \
+        || fail "could not fetch $base from $slug"
+
+      bundle=$(mktemp)
+      trap 'rm -f "$bundle"' EXIT
+      in_worker "git -C '$repo_path' bundle create - 'refs/heads/$branch' --not 'refs/remotes/origin/$base'" >"$bundle" 2>/dev/null \
+        || fail "'$branch' has no commits beyond the clone's origin/$base"
+      git -C "$mirror" bundle verify -q "$bundle" >/dev/null 2>&1 \
+        || fail "'$branch' builds on commits that are not on GitHub's $base"
+      git -C "$mirror" fetch -q "$bundle" "+refs/heads/$branch:refs/publish/$branch"
+      ahead=$(git -C "$mirror" rev-list --count "refs/remotes/origin/$base..refs/publish/$branch")
+      [ "$ahead" -gt 0 ] || fail "'$branch' has nothing that isn't already on $base"
+
+      # No --force and no '+': GitHub refuses anything but a fast-forward.
+      if ! out=$(git -C "$mirror" push --porcelain "$remote" "refs/publish/$branch:refs/heads/$branch" 2>&1); then
+        fail "push of '$branch' to $slug was rejected (if it diverged on GitHub, start a new branch): $(tail -3 <<<"$out")"
+      fi
+
+      api() {
+        curl -sS --fail-with-body -H "Authorization: Bearer $token" \
+          -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"
+      }
+      owner=''${slug%%/*}
+      existing=$(api "https://api.github.com/repos/$slug/pulls?state=open&head=$owner:$branch" | jq -r '.[0].html_url // empty')
+      note=""
+      [ -n "$dirty" ] && note=" Uncommitted changes in the clone were not published."
+      if [ -n "$existing" ]; then
+        echo "Pushed $ahead commit(s) on $branch to $slug; the open pull request is updated: $existing.$note"
+        exit 0
+      fi
+      footer="Opened by Hermes''${origin:+ ($origin)} with git_publish."
+      response=$(jq -n --arg title "$title" --arg head "$branch" --arg base "$base" \
+        --arg body "$body"$'\n\n---\n'"$footer" --argjson draft "$draft" \
+        '{title: $title, head: $head, base: $base, body: $body, draft: $draft}' \
+        | api -X POST -d @- "https://api.github.com/repos/$slug/pulls") \
+        || fail "pushed $branch, but opening the pull request failed: $(jq -r '.message // .' <<<"$response" 2>/dev/null | head -3)"
+      echo "Pushed $ahead commit(s) on $branch to $slug and opened $(jq -r .html_url <<<"$response").$note"
+    '';
+  };
+in
+{
+  options.services.hermes-git-publish = {
+    enable = lib.mkEnableOption "the git_publish tool for sandboxed Hermes profiles";
+    profiles = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [
+        "worker"
+        "builder"
+      ];
+      description = ''
+        Hermes profiles that get the plugin ("default" is the main profile).
+        Nix-generated profile configs must also enable it (see the header).
+      '';
+    };
+    repos = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ "${configVars.handle}/nix-config" ];
+      defaultText = lib.literalExpression ''[ "''${configVars.handle}/nix-config" ]'';
+      description = "GitHub repos (owner/name) a clone's origin may be. The App must be installed on them.";
+    };
+    branchPrefix = lib.mkOption {
+      type = lib.types.strMatching "[A-Za-z0-9._-]+/";
+      default = "hermes/";
+      description = "Every published branch must start with this, so the default branch never can.";
+    };
+    appId = lib.mkOption {
+      type = lib.types.either lib.types.ints.positive lib.types.str;
+      default = configVars.github.app.id;
+      defaultText = lib.literalExpression "configVars.github.app.id";
+      description = "GitHub App ID.";
+    };
+    installationId = lib.mkOption {
+      type = lib.types.either lib.types.ints.positive lib.types.str;
+      default = configVars.github.app.installationId;
+      defaultText = lib.literalExpression "configVars.github.app.installationId";
+      description = "The App's installation on the account that owns `repos`.";
+    };
+    appKeySecret = lib.mkOption {
+      type = lib.types.str;
+      default = "homelab/hermes/github-app-key";
+      description = "sops key holding the App's private key (PEM).";
+    };
+    keyFile = lib.mkOption {
+      type = lib.types.str;
+      default =
+        if systemMode then
+          osConfig.sops.secrets.${cfg.appKeySecret}.path
+        else
+          config.sops.secrets.${cfg.appKeySecret}.path;
+      defaultText = lib.literalExpression "the decrypted appKeySecret (the system's copy when services.hermes-system is on)";
+      description = "Path of the App's private key at run time.";
+    };
+    sshKey = lib.mkOption {
+      type = lib.types.str;
+      default =
+        config.services.hermes-build-team.sshKey or "${config.home.homeDirectory}/.ssh/id_agent_worker";
+      defaultText = lib.literalExpression "services.hermes-build-team.sshKey";
+      description = "Private key for the SSH login as the worker user (the one the profiles' terminals use).";
+    };
+    package = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      default = publish;
+      defaultText = lib.literalMD "the `hermes-git-publish` script";
+      description = "The command the tool runs.";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    # In system mode hermes-system.nix decrypts the key for the service user.
+    sops.secrets = lib.mkIf (!systemMode) { ${cfg.appKeySecret} = { }; };
+
+    services.hermes-agent.hermesHomeFiles = lib.mkMerge (
+      map (
+        name:
+        let
+          dir = if name == "default" then "plugins/git-publish" else "profiles/${name}/plugins/git-publish";
+        in
+        {
+          "${dir}/__init__.py" = ../../../hermes-plugins/git-publish/__init__.py;
+          "${dir}/plugin.yaml" = ../../../hermes-plugins/git-publish/plugin.yaml;
+          "${dir}/config.json" = (pkgs.formats.json { }).generate "git-publish-config.json" {
+            command = lib.getExe publish;
+            branch_prefix = cfg.branchPrefix;
+            inherit (cfg) repos;
+          };
+        }
+      ) cfg.profiles
+    );
+  };
+}
