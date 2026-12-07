@@ -225,5 +225,8 @@
     uid = 1100;
     persistentJobs = true;
     jobMemoryMax = "64G";
+    # Generation jobs (e.g. a writer and a critic model in a loop) call the
+    # team's Lemonade here instead of loading a second copy of a model.
+    lemonadeHost = "bill";
   };
 }

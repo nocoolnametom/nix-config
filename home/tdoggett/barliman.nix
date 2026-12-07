@@ -792,6 +792,28 @@ in
       'tar -C <dir> -xf -'`. Python: `nix shell nixpkgs#...` or a virtualenv
       in the work directory.
 
+      ## Generating with the homelab's models
+
+      Code on bill or smeagol can call bill's Lemonade, the server the team's
+      own models run on (OpenAI-compatible: `$LEMONADE_BASE_URL/models`,
+      `/chat/completions`, `/completions`). The URL and key are in
+      /run/secrets/rendered/agent-lemonade.env: run `set -a;
+      . /run/secrets/rendered/agent-lemonade.env; set +a` in a shell, or
+      `systemd-run --user -p EnvironmentFile=/run/secrets/rendered/agent-lemonade.env ...`
+      for a job. Never print the key or copy it into a file, a log or the repo.
+
+      It is shared with the whole team, so:
+      - Only list models and generate. Never pull, delete, load or unload
+        models or change settings, even where the API allows it; a model it
+        lacks is a question for Tom (a blocked card).
+      - It keeps three models loaded and evicts the least recently used, so
+        a job that rotates through many models makes the team's own models
+        reload. Use at most two per job, and run one generation job at a
+        time.
+      - A model you trained is not on it. Evaluate it with your own
+        llama.cpp or Python in the job; to have it served, leave the GGUF in
+        the job directory and ask Tom in a blocked card.
+
       ## Long jobs
 
       Anything longer than about half your card's time limit runs as a job

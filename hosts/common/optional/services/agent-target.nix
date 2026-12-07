@@ -19,7 +19,9 @@
 #   - use of the Nix daemon as an untrusted user, for `nix shell` tools;
 #   - only where `persistentJobs` is on: jobs that outlive the SSH session
 #     (`systemd-run --user`), for work longer than an agent's card, such as
-#     model training, optionally held under a memory cap.
+#     model training, optionally held under a memory cap;
+#   - only where `lemonadeHost` is set: the regular key to that host's
+#     Lemonade, in an env file only the account reads.
 #  Everything else is what any unprivileged local user can read.
 #
 #  What it is for: reading state, moving data, running jobs. Not for
@@ -151,6 +153,21 @@ in
       '';
     };
 
+    lemonadeHost = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "bill";
+      description = ''
+        Give the account a Lemonade model server to call: an env file at
+        /run/secrets/rendered/agent-lemonade.env, readable by it alone, with
+        LEMONADE_BASE_URL (this host's Lemonade, OpenAI-compatible) and
+        LEMONADE_API_KEY (the regular key, not the admin one). For jobs that
+        generate with the homelab's models rather than load their own. The
+        regular key also allows pulling, deleting, loading and unloading
+        models; the agents' instructions say not to.
+      '';
+    };
+
     jobMemoryMax = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
       default = null;
@@ -224,6 +241,18 @@ in
     # would lock out every wheel user). AllowUsers merges normally.
     services.openssh.settings.AllowGroups = lib.mkDefault [ cfg.user ];
     services.openssh.settings.AllowUsers = map (ip: "${cfg.user}@${ip}") cfg.allowFrom;
+
+    # The regular Lemonade key, shared by every Lemonade host (lemonade.nix).
+    sops.secrets."homelab/lemonade/api-key" = lib.mkIf (cfg.lemonadeHost != null) { };
+    sops.templates."agent-lemonade.env" = lib.mkIf (cfg.lemonadeHost != null) {
+      owner = cfg.user;
+      content = ''
+        LEMONADE_BASE_URL=http://${
+          configVars.networking.subnets.${cfg.lemonadeHost}.ip
+        }:${toString configVars.networking.ports.tcp.lemonade}/api/v1
+        LEMONADE_API_KEY=${config.sops.placeholder."homelab/lemonade/api-key"}
+      '';
+    };
 
     systemd.slices = lib.mkIf (cfg.jobMemoryMax != null) {
       "user-${toString cfg.uid}" = {

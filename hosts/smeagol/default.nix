@@ -476,5 +476,7 @@ in
     uid = 1001;
     persistentJobs = true;
     jobMemoryMax = "24G";
+    # smeagol has no Lemonade; its jobs use bill's.
+    lemonadeHost = "bill";
   };
 }
