@@ -37,6 +37,39 @@ let
         yaml.dump(config, f, default_flow_style=False, sort_keys=False)
     config_path.chmod(0o600)
   '';
+
+  # Adds directories to a profile's skills.external_dirs, keeping whatever else
+  # is there (entries added by hand, the rest of the skills section). Only for
+  # profiles that already exist: it never creates a profile.
+  hermesSkillDirsMerge = pkgs.writeScript "hermes-skill-dirs-merge" ''
+    #!${pkgs.python3.withPackages (ps: [ ps.pyyaml ])}/bin/python3
+    import sys
+    import json
+    import yaml
+    from pathlib import Path
+
+    config_path = Path(sys.argv[1])
+    dirs = json.loads(sys.argv[2])
+
+    # A missing profile is skipped, and so is a config that is a link (Nix
+    # installed it whole; set the option in what generates it instead).
+    if not config_path.exists() or config_path.is_symlink():
+        sys.exit(0)
+    with open(config_path, 'r') as f:
+        config = yaml.safe_load(f) or {}
+
+    skills = config.get('skills') or {}
+    existing = skills.get('external_dirs') or []
+    merged = existing + [d for d in dirs if d not in existing]
+    if merged == existing:
+        sys.exit(0)
+    skills['external_dirs'] = merged
+    config['skills'] = skills
+
+    with open(config_path, 'w') as f:
+        yaml.dump(config, f, default_flow_style=False, sort_keys=False)
+    config_path.chmod(0o600)
+  '';
 in
 {
   options.programs.hermes = {
@@ -88,16 +121,41 @@ in
         ];
       };
     };
+
+    extraSkillDirs = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.listOf lib.types.str);
+      default = { };
+      description = ''
+        Per profile name ("default" is the main profile), skill directories
+        to add to that profile's `skills.external_dirs`, so it can load
+        skills kept outside its own skills directory. Merged on every switch;
+        other entries are kept. Profiles that don't exist are skipped. Don't
+        list profiles whose config.yaml Nix generates whole; set
+        `skills.external_dirs` in that generated config instead.
+      '';
+      example = {
+        default = [ "/home/alice/.hermes/team-skills" ];
+        coder = [ "/home/alice/.hermes/team-skills" ];
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable (
     let
       # Map each profile to its config file location
-      profileConfigs = {
-        default = "${config.home.homeDirectory}/.hermes/config.yaml";
-      }
-      // lib.mapAttrs (_name: _: "${config.home.homeDirectory}/.hermes/profiles/${_name}/config.yaml") (
-        lib.filterAttrs (name: _: name != "default") cfg.profiles
+      configPathFor =
+        name:
+        if name == "default" then
+          "${config.home.homeDirectory}/.hermes/config.yaml"
+        else
+          "${config.home.homeDirectory}/.hermes/profiles/${name}/config.yaml";
+      profileConfigs = lib.mapAttrs (name: _: configPathFor name) cfg.profiles;
+
+      skillDirCommands = lib.concatStringsSep "\n" (
+        lib.mapAttrsToList (
+          name: dirs:
+          "run ${hermesSkillDirsMerge} ${lib.escapeShellArg (configPathFor name)} ${lib.escapeShellArg (builtins.toJSON dirs)}"
+        ) cfg.extraSkillDirs
       );
 
       # Build activation commands to merge plugin config into existing configs
@@ -114,6 +172,9 @@ in
     in
     {
       home.activation.hermesPlugins = lib.hm.dag.entryAfter [ "writeBoundary" ] activationCommands;
+      home.activation.hermesSkillDirs = lib.mkIf (cfg.extraSkillDirs != { }) (
+        lib.hm.dag.entryAfter [ "hermesPlugins" ] skillDirCommands
+      );
     }
   );
 }

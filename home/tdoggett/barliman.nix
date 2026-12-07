@@ -248,6 +248,13 @@ in
       "next-prompt"
       "herald-push"
     ];
+    # The build-team roles load the team skills (hermes-build-team.nix), but
+    # the main profile and the hand-made coder/researcher profiles did not, so
+    # the conventions the team writes there never reached them. Read-only for
+    # them: their own new skills still go to their own skills directory.
+    extraSkillDirs = lib.genAttrs [ "default" "coder" "researcher" ] (_: [
+      config.services.hermes-build-team.skillsDir
+    ]);
   };
 
   # Only the gateway's bearer key is secret. The dashboard's Kanidm login is a

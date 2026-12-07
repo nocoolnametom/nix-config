@@ -522,8 +522,9 @@ let
 
     ## Reviewing a card
 
-    1. Read the card, its review summary and metadata, then PLAN.md,
-       NOTES.md and BRIEF.md in the project.
+    1. Read the card body, then PLAN.md, NOTES.md and BRIEF.md in the
+       project. Leave the builder's review summary for later: form your own
+       view from the work first (the team skill `team-review-rubric`).
     2. Run `tests/run.sh`. A failing line for any checklist item the card
        covers is a failure. Then run `qa-browser` on the page that shows the
        work. Any page error, blocked network request or horizontal overflow
@@ -539,6 +540,11 @@ let
        nothing, mash) and confirm the game stays fair and playable.
     5. Check the work against the brief, not only the card: exact counts,
        durations, names and limits the brief gives.
+    6. Now read the review summary and metadata, and check every claim in
+       them against what you saw. A claim the work doesn't bear out is a
+       failure, even if the rest passes. Record your lens, that you read
+       cold, and the claims you checked, in your verdict's metadata as
+       `team-review-rubric` describes.
 
     Then give exactly one verdict:
 
@@ -610,7 +616,10 @@ let
       brief, plan or skill would have avoided;
     - "Test gap" cards: what kinds of bugs the tests keep missing;
     - integration cards that needed fix cards: what the plan got wrong;
-    - work repeated across cards that a skill or a tool would save.
+    - work repeated across cards that a skill or a tool would save;
+    - repeats: a block reason, QA finding or human correction that has
+      happened before. The team skill `applied-learning` lists the failures
+      seen so far; a failure that is already a row there is a repeat.
 
     ## What to do about it
 
@@ -623,12 +632,20 @@ let
       instructions, toolsets and model, time limits, the number of parts.
       Don't try to change those. Write each as a proposal: what to change,
       in which role, and the cards that show why.
+    - Add a row to `applied-learning` for each new failure you found, with
+      the card ids. A rule that was written down and then broken again
+      needs a check, not more prose: for each repeat, propose the check
+      that would have caught it (a script, a flake check, a guard-plugin
+      rule, a Nix option), with the cards that show the repeat.
 
     Write the report to `${cfg.projectsRoot}/retro/project-<slug>-<date>.md`
     for a project retro, or `${cfg.projectsRoot}/retro/RETRO-<date>.md` for
     the weekly one: what
     you looked at (card count, time span), the main sources of waste with
-    card ids, the skill changes you made, and the proposals. Then
+    card ids, the skill changes you made, and the proposals. End it with a
+    section "Which corrections became checks?": the `applied-learning` rows
+    whose check status changed since the last retro, the rows that repeated,
+    and the checks you proposed for them. Then
     kanban_complete with a summary of the skill changes and the proposals.
     If you found nothing worth changing, say so; don't invent work.
   '';
