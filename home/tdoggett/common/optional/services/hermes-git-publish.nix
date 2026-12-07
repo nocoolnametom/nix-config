@@ -9,7 +9,8 @@
 #  `profiles`. The tool runs in the Hermes process, as this user, and calls
 #  `hermes-git-publish`, which:
 #
-#    - accepts only a clone under the worker's home whose `origin` is one of
+#    - accepts only a clone under the worker's home (or, in system mode,
+#      hermes-system's projects.root, shared with the worker) whose `origin` is one of
 #      `repos`, and only a branch starting with `branchPrefix` (so never the
 #      default branch);
 #    - pulls the branch's commits out of the sandbox as a git bundle over the
@@ -43,6 +44,12 @@ let
       user = "agent-worker";
       home = "/var/lib/agent-worker";
     };
+  # Where a card's clone may be: the worker's home, plus in system mode the
+  # clones the service shares with agent-worker (hermes-system projects.root).
+  repoRoots = [
+    worker.home
+  ]
+  ++ lib.optional systemMode osConfig.services.hermes-system.projects.root;
 
   publish = pkgs.writeShellApplication {
     name = "hermes-git-publish";
@@ -67,7 +74,7 @@ let
       }
 
       prefix=${lib.escapeShellArg cfg.branchPrefix}
-      worker_home=${lib.escapeShellArg worker.home}
+      roots=(${lib.escapeShellArgs repoRoots})
       allowed=${lib.escapeShellArg (lib.concatStringsSep "\n" cfg.repos)}
 
       repo_path="" branch="" title="" base=main draft=false origin=""
@@ -88,7 +95,11 @@ let
       # Names go into a command line on the worker side, so only plain ones.
       safe='^[A-Za-z0-9._/@+-]+$'
       [[ $repo_path =~ $safe && $repo_path != *..* ]] || fail "repo_path '$repo_path' has unsupported characters"
-      [[ $repo_path == "$worker_home"/* ]] || fail "repo_path must be a clone under $worker_home"
+      in_root=false
+      for root in "''${roots[@]}"; do
+        [[ $repo_path == "$root"/* ]] && in_root=true
+      done
+      $in_root || fail "repo_path must be a clone under ''${roots[*]}"
       [[ $branch =~ $safe && $base =~ $safe ]] || fail "branch names may use only letters, digits and . _ / @ + -"
       [[ $branch == "$prefix"?* ]] || fail "branch '$branch' must start with '$prefix'"
       [ "$branch" != "$base" ] || fail "branch and base are the same"

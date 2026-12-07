@@ -77,7 +77,15 @@ let
   templates = lib.filterAttrs (_: name: hmUser.sops.templates ? ${name}) {
     agent = "hermes-agent.env";
     team = "hermes-build-team.env";
+    boardWatch = "hermes-board-watch.env";
   };
+
+  # The user's board watch (hermes-board-watch.nix), run here as system units.
+  boardWatch =
+    if hmUser.services ? hermes-board-watch && hmUser.services.hermes-board-watch.enable then
+      hmUser.services.hermes-board-watch
+    else
+      null;
   systemTemplateName = kind: "hermes-system/${templates.${kind}}";
   systemTemplatePath = kind: config.sops.templates.${systemTemplateName kind}.path;
 
@@ -557,6 +565,57 @@ in
           wantedBy = [ "timers.target" ];
           timerConfig = {
             OnCalendar = team.retroSchedule;
+            Persistent = true;
+          };
+        };
+
+        # Board watch and kanban.db backup (replace the user timers of
+        # hermes-board-watch.nix): same scripts, run as the service user
+        # against the system gateway and board, with state and backups under
+        # stateDir (persisted with it).
+        systemd.services.hermes-board-watch = lib.mkIf (boardWatch != null) {
+          description = "Hermes board watch: gateway liveness + board checks, alerting new findings once";
+          environment = {
+            HOME = cfg.stateDir;
+            HERMES_HOME = hermesHome;
+            KANBAN_DB = "${hermesHome}/kanban.db";
+            XDG_STATE_HOME = "${cfg.stateDir}/.local/state";
+            HERMES_GATEWAY_SCOPE = "--system";
+          };
+          serviceConfig = {
+            Type = "oneshot";
+            User = user;
+            Group = group;
+            EnvironmentFile = lib.optional (templates ? boardWatch) (systemTemplatePath "boardWatch");
+            ExecStart = lib.getExe boardWatch.scripts.watch;
+          };
+        };
+        systemd.timers.hermes-board-watch = lib.mkIf (boardWatch != null) {
+          description = "Run the Hermes board watch";
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnActiveSec = "2min";
+            OnUnitActiveSec = boardWatch.interval;
+          };
+        };
+        systemd.services.hermes-board-backup = lib.mkIf (boardWatch != null) {
+          description = "Daily read-only backup of the Kanban board database";
+          environment = {
+            HERMES_HOME = hermesHome;
+            HERMES_BOARD_BACKUP_DIR = "${cfg.stateDir}/board-backups";
+          };
+          serviceConfig = {
+            Type = "oneshot";
+            User = user;
+            Group = group;
+            ExecStart = lib.getExe boardWatch.scripts.backup;
+          };
+        };
+        systemd.timers.hermes-board-backup = lib.mkIf (boardWatch != null) {
+          description = "Run the daily Kanban board database backup";
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnCalendar = "daily";
             Persistent = true;
           };
         };

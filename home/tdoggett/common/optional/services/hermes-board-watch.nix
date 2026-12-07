@@ -26,15 +26,21 @@
 #
 #  Detection only: blocked/review-requested events and other card transitions
 #  are the notifier side (card H1, wave 3) and are not covered here.
+#
+#  When Hermes runs as the system service (hermes-system.nix), the user
+#  timers here are off and that module runs the same two scripts as system
+#  units under the service user, against the system gateway and board.
 ###############################################################################
 {
   config,
   lib,
+  osConfig ? { },
   pkgs,
   ...
 }:
 let
   cfg = config.services.hermes-board-watch;
+  systemMode = osConfig.services.hermes-system.enable or false;
 
   # The watch script. A finding is a line; its key (the line with the
   # elapsed/idle minute counters stripped) is what dedupes. seen.txt holds
@@ -65,7 +71,8 @@ let
       #    only exit codes above 1 count as failures).
       findings=""
       add() { findings+="$1"$'\n'; }
-      gw=$(systemctl --user is-active hermes-agent 2>/dev/null || true)
+      # --user for the user service, --system when hermes-system runs this.
+      gw=$(systemctl "''${HERMES_GATEWAY_SCOPE:---user}" is-active hermes-agent 2>/dev/null || true)
       [ "$gw" = active ] || add "gateway hermes-agent is ''${gw:-unknown}"
       for check in ${lib.escapeShellArgs cfg.checks}; do
         if [ ! -f "$check" ]; then
@@ -131,7 +138,8 @@ let
     ];
     text = ''
       db=''${HERMES_HOME:?}/kanban.db
-      dir=${lib.escapeShellArg cfg.backup.dir}
+      # hermes-system points this at the service user's state instead.
+      dir=''${HERMES_BOARD_BACKUP_DIR:-${lib.escapeShellArg cfg.backup.dir}}
       [ -f "$db" ] || {
         echo "hermes-board-backup: no board database at $db" >&2
         exit 1
@@ -201,12 +209,21 @@ in
         type = lib.types.str;
         default = "${config.xdg.stateHome}/hermes-board-watch/backups";
         defaultText = lib.literalExpression "\${xdg.stateHome}/hermes-board-watch/backups";
-        description = "Directory for the daily kanban.db backups.";
+        description = "Directory for the daily kanban.db backups (user service only; the system service keeps them under its state directory).";
       };
+    };
+
+    # For hermes-system.nix, which runs these as system units in system mode.
+    scripts = lib.mkOption {
+      type = lib.types.attrsOf lib.types.package;
+      readOnly = true;
+      internal = true;
+      default = { inherit watch backup; };
+      description = "The watch and backup scripts, for hermes-system.nix.";
     };
   };
 
-  config = lib.mkIf cfg.enable {
+  config = lib.mkIf (cfg.enable && !systemMode) {
     systemd.user.services.hermes-board-watch = {
       Unit.Description = "Hermes board watch: gateway liveness + board checks, alerting new findings once";
       Service = {
