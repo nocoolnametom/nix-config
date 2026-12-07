@@ -1,0 +1,28 @@
+# Allow-list for the no-identifying-values hook.
+# One entry per line: path:regex (path is repo-relative, regex is an ERE
+# matched against the full line). Each entry needs the # reason line above
+# it. Keep this list short: anything that could identify a specific device
+# or network on the LAN must stay in nix-secrets (configVars.networking.*).
+#
+# Standard RFC 1918 range list (generic, identifies nothing):
+modules/nixos/per-user-vpn.nix:10\.0\.0\.0/8|172\.16\.0\.0/12|192\.168\.0\.0/16
+# Documentation example IPs in option descriptions (placeholders, not
+# real LAN addresses):
+modules/nixos/stash-vr-helper.nix:192\.168\.1\.10
+modules/nixos/oauth2-proxy-multi.nix:192\.168\.0\.30
+modules/nixos/stash-video-conversion.nix:192\.168\.1\.10
+# Whole-LAN CIDR in exports/firewall rules: a range, not a device (TODO in
+# shares.nix already asks for the real LAN CIDR from nix-secrets).
+hosts/feanor/shares.nix:192\.168\.0\.0/16
+hosts/estel/caddy.nix:192\.168\.0\.0/(16|112)|192\.168\.0\.1
+# Proton VPN WireGuard tunnel defaults: fixed Proton-assigned addresses,
+# not LAN addresses:
+modules/nixos/proton-vpn-netns.nix:10\.2\.0\.(1|2)(/32)?
+# Default/example IP of a device that identifies nothing about the network
+# layout (option default, overridden per host):
+modules/home-manager/waynergy.nix:192\.168\.1\.132
+# Vendored Navidrome app icon; the "hit" is a run of SVG path coordinates
+# (10.926.98.98) that is not an address:
+hosts/common/optional/services/kanidm-icons/navidrome.svg:.
+# The allow-list file itself contains example IPs in its reason lines:
+checks/no-identifying-values.allow:10\.926\.98\.98

@@ -106,6 +106,36 @@ in
         types = [ "directory" ];
       };
 
+      # This repo is PUBLIC. Catch RFC 1918 host IPs (and any literal from
+      # the local, out-of-repo forbidden-strings file) before they land in
+      # source. Exceptions go in checks/no-identifying-values.allow (one
+      # path:regex per line, reason above). The forbidden-strings file is
+      # ${XDG_CONFIG_HOME:-$HOME/.config}/nix-config/forbidden-strings and is
+      # skipped with a note when absent. Matched literals are never printed.
+      #
+      # The allow-list is a separate file the script reads at runtime.
+      # builtins.path creates a proper Nix store path that git-hooks.nix
+      # can copy to the build machine; the store path is then in
+      # NO_IDENTIFYING_VALUES_ALLOW (set by the wrapper below) so the
+      # script finds it regardless of where it was copied to.
+      no-identifying-values = {
+        enable = true;
+        name = "no identifying values";
+        description = "forbids RFC 1918 IPs and locally-listed identifying literals in this public repo";
+        language = "system";
+        entry = "${pkgs.writeShellScriptBin "no-identifying-values" ''
+          export NO_IDENTIFYING_VALUES_ALLOW=${
+            builtins.path {
+              path = ./no-identifying-values.allow;
+              name = "no-identifying-values.allow";
+            }
+          }
+          exec ${./no-identifying-values} "$@"
+        ''}/bin/no-identifying-values";
+        types = [ "text" ];
+        pass_filenames = false;
+      };
+
       destroyed-symlinks = {
         enable = true;
         name = "destroyed-symlinks";

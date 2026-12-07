@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# no-identifying-values — pre-commit hook for the public nix-config repo.
+#
+# Fails on:
+#   1. RFC 1918 IPv4 host addresses (10/8, 172.16/12, 192.168/16) in the
+#      given text files, unless the file:line combination is allow-listed.
+#   2. Any literal from the local forbidden-strings file (one literal per
+#      line). The file lives OUTSIDE the repo, because the repo is public
+#      and must never contain those strings.
+#
+# Output discipline: a matched forbidden literal is NEVER printed — only
+# file:line. A matched IP is printed as file:line too (the IP is visible in
+# the source anyway; what is reviewable is whether it is allow-listed).
+#
+# Allow-list format (checked in, one entry per line):
+#   # reason (required directly above each entry)
+#   path:regex
+# where path is the repo-relative file path and regex is an ERE matched
+# against the full line. A line in a listed file still fails unless it
+# matches that file's regex.
+#
+# Environment overrides (used by the test suite; unset by default):
+#   NO_IDENTIFYING_VALUES_ALLOW     allow-list file (default: next to this script)
+#   NO_IDENTIFYING_VALUES_FORBIDDEN forbidden-strings file (default:
+#     ${XDG_CONFIG_HOME:-$HOME/.config}/nix-config/forbidden-strings;
+#     the check is skipped with a note when the file is absent)
+
+set -u
+
+NL=$'\n'
+script_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+allow_list=${NO_IDENTIFYING_VALUES_ALLOW:-$script_dir/no-identifying-values.allow}
+forbidden=${NO_IDENTIFYING_VALUES_FORBIDDEN:-${XDG_CONFIG_HOME:-$HOME/.config}/nix-config/forbidden-strings}
+
+# RFC 1918 IPv4 dotted quads. Lookaround guards keep octet runs from
+# matching inside longer dot-separated number sequences (package versions,
+# SVG path coordinates). CIDRs are ranges, not host addresses, and never
+# match. -P because GNU grep -E has no lookaround. (10/8 has three remaining
+# octets after "10"; the other two prefixes already include two.)
+ip_re='(?<![0-9.])(?:10\.(?:[0-9]{1,3}\.){2}[0-9]{1,3}|172\.(?:1[6-9]|2[0-9]|3[01])\.(?:[0-9]{1,3}\.){1}[0-9]{1,3}|192\.168\.(?:[0-9]{1,3}\.){1}[0-9]{1,3})(?![0-9.])'
+
+# Input files.
+if [ "$#" -eq 0 ]; then
+	# `make check-fast` runs the hook without filenames (pass_filenames=false);
+	# scan every tracked file instead.
+	files=$(git ls-files 2>/dev/null || true)
+else
+	files=$*
+fi
+
+# Allow-list entries for a given file path: prints its regexes.
+# $1 = file path, $2 = repo-relative path if different from $1
+allow_re_for() {
+	[ -f "$allow_list" ] || return 0
+	local f1=$1 f2=$2 entry
+	[ "$f2" = "" ] && f2=$f1
+	while IFS= read -r entry; do
+		case $entry in
+		\#* | '') continue ;;
+		esac
+		local epath=${entry%%:*}
+		if [ "$epath" = "$f1" ] || [ "$epath" = "$f2" ]; then
+			printf '%s\n' "${entry#*:}"
+		fi
+	done <"$allow_list"
+}
+
+rc=0
+while IFS= read -r f; do
+	[ -n "$f" ] || continue
+	[ -f "$f" ] || continue
+	# Binary files are already filtered by the hook's types = [ "text" ];
+	# grep on any remaining odd file just yields no matches.
+	# repo-relative form for allow-list matching (pre-commit passes
+	# repo-relative paths; the git ls-files fallback is already relative).
+	rel=${f#$(cd "$script_dir/.." 2>/dev/null && pwd)/}
+	hits=$(grep -nP "$ip_re" -- "$f" 2>/dev/null || true)
+	[ -n "$hits" ] || continue
+	while IFS= read -r hit; do
+		lineno=${hit%%:*}
+		line=${hit#*:}
+		keep=1
+		while IFS= read -r re; do
+			[ -n "$re" ] || continue
+			if printf '%s\n' "$line" | grep -qE -- "$re"; then
+				keep=0
+				break
+			fi
+		done < <(allow_re_for "$f" "$rel")
+		if [ "$keep" -eq 1 ]; then
+			rc=1
+			printf '%s:%s: RFC 1918 address\n' "$f" "$lineno"
+		fi
+	done <<<"$hits"
+done <<<"$files"
+
+# Local forbidden strings (never printed, only file:line).
+if [ -f "$forbidden" ]; then
+	literals=$(grep -vE '^[[:space:]]*(#|$)' -- "$forbidden" 2>/dev/null || true)
+	while IFS= read -r lit; do
+		[ -n "$lit" ] || continue
+		while IFS= read -r f; do
+			[ -n "$f" ] || continue
+			[ -f "$f" ] || continue
+			hits=$(grep -nF -- "$lit" "$f" 2>/dev/null || true)
+			[ -n "$hits" ] || continue
+			while IFS= read -r hit; do
+				rc=1
+				printf '%s:%s: forbidden string (local list; value not printed)\n' "$f" "${hit%%:*}"
+			done <<<"$hits"
+		done <<<"$files"
+	done <<<"$literals"
+else
+	printf 'no-identifying-values: skipped forbidden-strings check (%s not found)\n' "$forbidden" >&2
+fi
+
+if [ "$rc" -ne 0 ]; then
+	{
+		echo
+		echo "no-identifying-values: identifying values found in a public repo."
+		echo "AGENTS.md (Repo Rules): use configVars.* (private nix-secrets input)"
+		echo "or a <placeholder> in comments. If a hit is a placeholder, example or"
+		echo "generic range that identifies nothing, add a path:regex entry with a"
+		echo "reason to $allow_list instead of editing the source."
+	} >&2
+fi
+exit "$rc"
