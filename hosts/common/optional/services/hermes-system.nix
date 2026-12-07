@@ -511,6 +511,10 @@ in
         system.activationScripts.hermes-system-after-setup = {
           deps = [ "hermes-agent-setup" ];
           text = ''
+            # Upstream installs each file with `install -D`, which creates any
+            # missing parent directory (e.g. a new profiles/<name>) as root, so
+            # the gateway can't write its lock files there and crash-loops.
+            find ${hermesHome} -xdev -type d -user root -exec chown ${user}:${group} {} +
             # Upstream writes .managed = true for the CLI; managed mode off.
             install -o ${user} -g ${group} -m 0644 ${pkgs.writeText "hermes-unmanaged" "false"} ${hermesHome}/.managed
           ''
