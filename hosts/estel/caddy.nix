@@ -249,10 +249,16 @@ let
       service = "hermes";
       domain = "domain";
     }
-    # Hermes Agent web dashboard; Hermes does the Kanidm OIDC login itself
+    # Hermes Agent backend dashboard; Hermes does the Kanidm OIDC login itself
     {
       host = "barliman";
       service = "hermeswebui";
+      domain = "domain";
+    }
+    # Hermes Agent web app; Hermes does the Kanidm OIDC login itself
+    {
+      host = "barliman";
+      service = "hermes-app";
       domain = "domain";
     }
     {

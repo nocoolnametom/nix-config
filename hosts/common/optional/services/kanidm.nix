@@ -473,6 +473,10 @@ in
                     # (`public` enforces PKCE and forbids basicSecretFile.)
                     hermeswebui = makeClient "hermeswebui" {
                       displayName = "Hermes Agent";
+                      originUrl = [
+                        "https://${configVars.networking.subdomains.hermeswebui}.${configVars.domain}/oauth2/callback"
+                        "https://${configVars.networking.subdomains.hermes-app}.${configVars.domain}/oauth2/callback"
+                      ];
                       domain = "domain";
                       callbackPath = "/auth/callback";
                       public = true;

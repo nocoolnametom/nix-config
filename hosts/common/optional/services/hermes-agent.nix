@@ -35,6 +35,8 @@ let
   apiPort = configVars.networking.ports.tcp.hermes;
   dashboardPort = configVars.networking.ports.tcp.hermeswebui;
   dashboardUrl = "https://${configVars.networking.subdomains.hermeswebui}.${configVars.domain}";
+  webAppPort = configVars.networking.ports.tcp.hermes-app;
+  webAppUrl = "https://${configVars.networking.subdomains.hermes-app}.${configVars.domain}";
   lemonadePort = configVars.networking.ports.tcp.lemonade;
 
   # Hermes queries Lemonade on its own machine (base_url is loopback below),
@@ -96,6 +98,12 @@ in
       mode = lib.mkDefault "dashboard";
       host = lib.mkDefault "0.0.0.0";
       port = lib.mkDefault dashboardPort;
+    };
+    settings.webapp = {
+      enabled = lib.mkDefault true;
+      host = lib.mkDefault "0.0.0.0";
+      port = lib.mkDefault webAppPort;
+      public_url = lib.mkDefault webAppUrl;
     };
     settings.dashboard = {
       # Builds the OIDC callback (<public_url>/auth/callback) and is the only

@@ -592,6 +592,9 @@ in
             "web"
             "browser"
             "vision"
+            # skills_list / skill_view, so it can read the team skills below
+            # (without it, skills.external_dirs is never used).
+            "skills"
             # fix_done, from the plugin below. An enabled plugin's tools show up
             # even when not listed; listed anyway, so this list stays complete.
             "extra_work_budget"
