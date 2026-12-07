@@ -14,7 +14,8 @@
 #     /var/lib/ai-models/lemonade, and the browser origins for this host
 #   * the API keys from sops (homelab/lemonade/{api-key,admin-key}), shared by
 #     every Lemonade host so a client needs one key for all of them
-#   * the snapshot downloader unit
+#   * the snapshot downloader units: pinned snapshots, and snapshots that
+#     follow the commit Lemonade pulled a repo at (`revision = "lemonade"`)
 #
 ###############################################################################
 {
@@ -51,11 +52,43 @@ let
       recipe_options = lib.mapAttrs (_: expandHfHub) entry.recipe_options;
     }
   ) (if builtins.isAttrs catalog then catalog.customModels or { } else { });
-  # Pinned snapshots consumed directly by services such as Strata, separate
-  # from Lemonade's model IDs.
-  snapshots = if builtins.isAttrs catalog then catalog.snapshots or [ ] else [ ];
+  # Hugging Face snapshots fetched beside Lemonade's own downloads. Most are
+  # pinned to a commit and consumed directly by services such as Strata, or as
+  # LoRA adapters. One with `revision = "lemonade"` holds extra files for a
+  # model Lemonade itself downloads (e.g. the later shards of a split GGUF,
+  # whose customModels entry names only the first): it follows whichever
+  # commit Lemonade last pulled that repo at, because Lemonade always pulls
+  # the repo's latest commit and deletes the folder of the previous one.
+  allSnapshots = if builtins.isAttrs catalog then catalog.snapshots or [ ] else [ ];
+  followsLemonade = s: s.revision == "lemonade";
+  snapshots = lib.filter (s: !followsLemonade s) allSnapshots;
+  followSnapshots = lib.filter followsLemonade allSnapshots;
+  repoDir = repo: "${hfCacheDir}/models--${lib.replaceStrings [ "/" ] [ "--" ] repo}";
 
   strataEnabled = config.hardware.amd-npu.strata.enable or false;
+
+  # Fetches the follow snapshots into the commit folder Lemonade's registry
+  # names for each repo, or skips a repo Lemonade has not pulled yet.
+  followSnapshotsScript = pkgs.writeShellApplication {
+    name = "lemonade-follow-snapshots";
+    runtimeInputs = [
+      pkgs.jq
+      pkgs.python3Packages."huggingface-hub"
+    ];
+    text = ''
+      status=0
+      ${lib.concatMapStringsSep "\n" (s: ''
+        registry=${lib.escapeShellArg "${repoDir s.repo}/.lemonade_registry.json"}
+        if rev=$(jq -er '.revision' "$registry" 2>/dev/null); then
+          echo "${s.repo}: fetching ${lib.concatStringsSep " " s.include} at Lemonade's $rev"
+          ${snapshotDownloadCommand (s // { revision = "$rev"; })} || status=1
+        else
+          echo "${s.repo}: Lemonade has not downloaded it yet; skipping"
+        fi
+      '') followSnapshots}
+      exit "$status"
+    '';
+  };
 
   snapshotDownloadCommand =
     snapshot:
@@ -67,12 +100,12 @@ let
       # For snapshots marked `http`, disable that backend for this CLI process.
       transportEnvironment = lib.optionalString (transport == "http") "HF_HUB_DISABLE_XET=1 ";
     in
-    "${transportEnvironment}hf download ${
+    # The revision is left unescaped so the follow script can pass "$rev";
+    # pinned revisions are commit hashes, safe in a shell word.
+    "${transportEnvironment}hf download --revision \"${snapshot.revision}\" ${
       lib.escapeShellArgs (
         [
           snapshot.repo
-          "--revision"
-          snapshot.revision
           "--cache-dir"
           hfCacheDir
           "--max-workers"
@@ -106,10 +139,12 @@ let
       models = models ++ moduleModels;
       customModels = builtins.attrNames customModels ++ moduleModels;
       recipeOptions = declaredRecipeOptions;
+      # `dir` is the repo folder; `revision` is a commit, or "lemonade" for
+      # the one its .lemonade_registry.json names.
       snapshots = map (s: {
-        dir = "${hfCacheDir}/models--${lib.replaceStrings [ "/" ] [ "--" ] s.repo}/snapshots/${s.revision}";
-        inherit (s) repo include;
-      }) snapshots;
+        dir = repoDir s.repo;
+        inherit (s) repo revision include;
+      }) allSnapshots;
     }
   );
 
@@ -144,10 +179,17 @@ let
         indent <<<"$missing"
       fi
 
-      while IFS=$'\t' read -r repo dir pattern; do
+      while IFS=$'\t' read -r repo dir revision pattern; do
+        if [ "$revision" = lemonade ]; then
+          if ! revision=$(jq -er '.revision' "$dir/.lemonade_registry.json" 2>/dev/null); then
+            status=1
+            echo "MISSING: snapshot $repo: Lemonade has not downloaded this repo (lemond-models pulls it)"
+            continue
+          fi
+        fi
         # The include pattern is a glob; compgen is not in non-interactive bash.
         found=
-        for f in "$dir"/$pattern; do
+        for f in "$dir/snapshots/$revision"/$pattern; do
           if [ -e "$f" ]; then
             found=1
             break
@@ -155,9 +197,9 @@ let
         done
         if [ -z "$found" ]; then
           status=1
-          echo "MISSING: snapshot $repo: $pattern (lemonade-extra-snapshots fetches it)"
+          echo "MISSING: snapshot $repo@$revision: $pattern (lemonade-extra-snapshots or lemonade-follow-snapshots fetches it)"
         fi
-      done < <(jq -r '.snapshots[] | . as $s | .include[] | [$s.repo, $s.dir, .] | @tsv' "$declared")
+      done < <(jq -r '.snapshots[] | . as $s | .include[] | [$s.repo, $s.dir, $s.revision, .] | @tsv' "$declared")
 
       extra=$(comm -13 <(echo "$want") <(echo "$live"))
       if [ -n "$extra" ]; then
@@ -300,6 +342,34 @@ in
     '';
   };
 
+  # Extra files for models Lemonade downloads itself (`revision = "lemonade"`).
+  # lemond-models re-pulls every model at boot and on each switch, and a pull
+  # moves a model to the repo's newest commit, deleting the old folder and
+  # whatever was fetched into it. So run after every lemond-models, and put
+  # the files in the folder its registry names. hf skips files already there.
+  systemd.services.lemonade-follow-snapshots = lib.mkIf (followSnapshots != [ ]) {
+    description = "Download extra files beside models Lemonade has pulled";
+    wants = [ "network-online.target" ];
+    after = [
+      "network-online.target"
+      "lemond-models.service"
+    ];
+    environment = {
+      HF_HUB_DOWNLOAD_TIMEOUT = "300";
+      HF_HUB_ETAG_TIMEOUT = "60";
+      HF_HUB_DISABLE_UPDATE_CHECK = "1";
+    };
+    serviceConfig = {
+      Type = "oneshot";
+      User = configVars.username;
+      TimeoutStartSec = "4h";
+      ExecStart = lib.getExe followSnapshotsScript;
+    };
+  };
+  systemd.services.lemond-models.unitConfig.OnSuccess = lib.mkIf (followSnapshots != [ ]) [
+    "lemonade-follow-snapshots.service"
+  ];
+
   # Require the snapshot fetch to finish before strata-prepare checks its model
   # path and builds the pack/MTP runtime. A failed download should fail Strata
   # preparation visibly instead of racing it or silently using another revision.
@@ -326,6 +396,12 @@ in
       ''
       + ''
         systemctl start --wait lemond-models.service || true
+      ''
+      + lib.optionalString (followSnapshots != [ ]) ''
+        # Also started by lemond-models' OnSuccess; --wait so the check sees it.
+        systemctl start --wait lemonade-follow-snapshots.service || true
+      ''
+      + ''
         systemctl start lemonade-check.service
       '';
   };
@@ -354,5 +430,6 @@ in
     "lemonade-check"
   ]
   ++ lib.optional (snapshots != [ ]) "lemonade-extra-snapshots"
+  ++ lib.optional (followSnapshots != [ ]) "lemonade-follow-snapshots"
   ++ lib.optional strataEnabled "strata-prepare";
 }
