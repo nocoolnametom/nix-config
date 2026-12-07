@@ -400,13 +400,17 @@ let
         general=$(api "$base/issues/$n/comments?per_page=100") || { rc=1; continue; }
         new=$(jq -n --argjson who "$reviewers" --argjson seen "$(jq -c '.handled // []' <<<"$rec")" \
           --argjson inline "$inline" --argjson reviews "$reviews" --argjson general "$general" '
+          def at: (.updated_at // .submitted_at // .created_at // "1970-01-01T00:00:00Z") | fromdateiso8601;
           [ ($inline[] | {key: "rc:\(.id)", kind: "inline review comment", id, author: .user.login,
-                         where: "\(.path):\(.line // .original_line // "?")", body, reply: true}),
+                         where: "\(.path):\(.line // .original_line // "?")", body, reply: true, at: at}),
             ($reviews[] | select((.body // "") != "") | {key: "rv:\(.id)", kind: "review (\(.state))", id,
-                         author: .user.login, where: "", body, reply: false}),
-            ($general[] | {key: "ic:\(.id)", kind: "comment", id, author: .user.login, where: "", body, reply: false}) ]
+                         author: .user.login, where: "", body, reply: false, at: at}),
+            ($general[] | {key: "ic:\(.id)", kind: "comment", id, author: .user.login, where: "", body, reply: false, at: at}) ]
           | map(select(.author | IN($who[])) | select(.key | IN($seen[]) | not))')
         [ "$(jq length <<<"$new")" -gt 0 ] || continue
+        # Quiet after the newest comment too, so Tom can add his own comments
+        # to a review (Copilot's, say) and they go to the same round.
+        (( $(date +%s) - $(jq 'map(.at) | max' <<<"$new") >= quiet )) || continue
         keys=$(jq -c 'map(.key)' <<<"$new")
         round=$(( $(jq -r '.rounds // 0' <<<"$rec") + 1 ))
         repo_path=$(jq -r .repo_path <<<"$rec") branch=$(jq -r .branch <<<"$rec")
@@ -553,7 +557,7 @@ in
       quietMinutes = lib.mkOption {
         type = lib.types.ints.positive;
         default = 10;
-        description = "Wait this long after the last push before collecting comments (automated reviews take a few minutes).";
+        description = "Wait this long after the last push, and after the newest new comment, before handing comments to a card (automated reviews take a few minutes, and the human may add to them).";
       };
       maxRounds = lib.mkOption {
         type = lib.types.ints.positive;
