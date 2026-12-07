@@ -902,8 +902,13 @@ in
     # so there root-owned files look owned by nobody, and OpenSSH refuses
     # Home Manager's ~/.ssh/config (a symlink into the root-owned store) with
     # "Bad owner or permissions". Hermes's SSH terminal backend has no way to
-    # skip that file, so with PrivateTmp no role here can open a shell.
+    # skip that file, so with PrivateTmp no role here can open a shell. The
+    # dashboard (hermes-backend.service) runs chats too, whose local-shell
+    # profiles hit the same refusal on every ssh and git-over-ssh command.
     systemd.user.services.hermes-agent = lib.mkIf (!systemMode) {
+      Service.PrivateTmp = lib.mkForce false;
+    };
+    systemd.user.services.hermes-backend = lib.mkIf (!systemMode) {
       Service.PrivateTmp = lib.mkForce false;
     };
 
