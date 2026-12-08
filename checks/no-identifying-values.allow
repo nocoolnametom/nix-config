@@ -22,10 +22,11 @@ modules/nixos/proton-vpn-netns.nix:10\.2\.0\.(1|2)(/32)?
 # layout (option default, overridden per host):
 modules/home-manager/waynergy.nix:192\.168\.1\.132
 # Vendored Navidrome app icon; the "hit" is a run of SVG path coordinates
-# (10.926.98.98) that is not an address:
-hosts/common/optional/services/kanidm-icons/navidrome.svg:.
+# (10.926.98.98) that is not an address. `.*` is line-wide, so the whole
+# line is a blanket exemption (see the hook's blanket-exemption rule).
+hosts/common/optional/services/kanidm-icons/navidrome.svg:.*
 # The allow-list file itself contains example IPs in its reason lines:
 checks/no-identifying-values.allow:10\.926\.98\.98
 # The hook script's own comments contain example IPs (sentence-punctuation
 # and masking examples); they are documentation, not source:
-checks/no-identifying-values:.
+checks/no-identifying-values:192\.168\.254\.253|192\.168\.0\.1|192\.168\.0\.123
