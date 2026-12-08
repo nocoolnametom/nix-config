@@ -99,17 +99,24 @@ def _as_list(value: Any) -> list[str]:
 # the team already names cards (Code / Deploy / Integration / Docs).
 
 # Evidence markers the summary or result must name, per card-type class.
-# Each class is a list of (human label, regex); naming ANY of them counts as
-# proof for that class. These are deliberately broad so a worker that ran the
-# real check isn't falsely refused; they only catch "done with a summary alone".
+# Each class is a list of (human label, regex) alternatives; naming ANY of
+# them counts as proof for that class. These are deliberately broad so a
+# worker that ran the real check isn't falsely refused; they only catch
+# "done with a summary alone". A class may additionally set `_ALL_OF` to a
+# list of groups that must ALL appear (each group satisfied by naming any
+# one of its alternatives) — used by integration, which needs both a test
+# run across the parts and assembly notes, not just one or the other.
+_TEST_RUN_MARKERS = [
+    ("check-fast", r"check[- _]?fast"),
+    ("check-eval", r"check[- _]?eval"),
+    ("tests/run.sh", r"tests?/run\.sh"),
+    ("make check", r"make\s+check"),
+    ("a PASS line", r"\bPASS\b"),
+]
 _PROOF_CLASSES = {
     # Code: test/build output for the card's own check command.
     "code": [
-        ("check-fast", r"check[- _]?fast"),
-        ("check-eval", r"check[- _]?eval"),
-        ("tests/run.sh", r"tests?/run\.sh"),
-        ("make check", r"make\s+check"),
-        ("a PASS line", r"\bPASS\b"),
+        *_TEST_RUN_MARKERS,
         ("exit 0", r"exit(?:ed)?\s+(?:code\s+)?0\b"),
     ],
     # Deploy: a remote readback (ssh <host> ...) showing the desired state.
@@ -120,16 +127,24 @@ _PROOF_CLASSES = {
         ("the word 'readback'", r"readback"),
         ("journalctl", r"journ(a|al)l"),
     ],
-    # Integration: a full test run across parts plus assembly notes.
-    "integration": [
-        ("check-fast", r"check[- _]?fast"),
-        ("check-eval", r"check[- _]?eval"),
-        ("tests/run.sh", r"tests?/run\.sh"),
-        ("make check", r"make\s+check"),
-        ("a PASS line", r"\bPASS\b"),
-        ("assembly notes", r"assembly"),
-    ],
+    # Integration: a full test run across parts PLUS assembly notes.
+    "integration": {
+        "any_of": [
+            *_TEST_RUN_MARKERS,
+            ("assembly notes", r"assembly"),
+        ],
+        "all_of": [
+            # At least one of the full-test-run markers ...
+            _TEST_RUN_MARKERS,
+            # ... and the assembly notes.
+            [("assembly notes", r"assembly")],
+        ],
+    },
 }
+
+
+def _matches_any(patterns: list[tuple[str, str]], text: str) -> bool:
+    return any(re.search(pattern, text, re.IGNORECASE) for _label, pattern in patterns)
 
 # Which proof-schema class a card belongs to is keyed off its title (see
 # _card_class below). A card that matches none is NOT refused: docs is a
@@ -144,7 +159,7 @@ def _card_class(title: str) -> str:
         return "code"
     if head.startswith("deploy"):
         return "deploy"
-    if head.startswith("integration"):
+    if head.startswith("integration") or head.startswith("integrate"):
         return "integration"
     # Docs is a follow-up (rendered artifact); don't refuse it yet.
     return ""
@@ -163,27 +178,46 @@ def _task_title(task_id: str) -> str:
         return ""
 
 
+def _class_spec(cls: str) -> tuple[list[tuple[str, str]], list[list[tuple[str, str]]]]:
+    """Return (any_of, all_of) for a class: matching any one any_of marker
+    counts, and every all_of group must also be matched by at least one of its
+    own markers."""
+    spec = _PROOF_CLASSES.get(cls)
+    if isinstance(spec, dict):
+        return spec["any_of"], spec.get("all_of", [])
+    return (spec or []), []
+
+
+def _proof_labels(cls: str) -> list[str]:
+    any_of, all_of = _class_spec(cls)
+    labels = [label for label, _ in any_of]
+    for group in all_of:
+        if group not in any_of:  # only name a group's markers once
+            labels.extend(label for label, _ in group)
+    return labels
+
+
 def required_proof(title: str) -> str:
     """Human-readable proof requirement for a card title, '' if not enforced."""
     cls = _card_class(title)
     if not cls:
         return ""
-    labels = ", ".join(f"{label!r}" for label, _ in _PROOF_CLASSES.get(cls, []))
+    labels = ", ".join(f"{label!r}" for label in _proof_labels(cls))
     return (
         f"proof-schema class '{cls}' -> name at least one of: {labels}. "
         "Quote the real command output or readback, not just the fact it ran."
     )
 
 
-def _has_proof(text: str) -> bool:
-    """True if the completion text names evidence for ANY enforced class."""
+def _has_proof(text: str, cls: str) -> bool:
+    """True if the completion text names evidence for class `cls`: any one of
+    the class's any_of markers, plus every all_of group matched."""
     if not text:
         return False
-    for patterns in _PROOF_CLASSES.values():
-        for _label, pattern in patterns:
-            if re.search(pattern, text, re.IGNORECASE):
-                return True
-    return False
+    any_of, all_of = _class_spec(cls)
+    if not _matches_any(any_of, text):
+        return False
+    return all(_matches_any(group, text) for group in all_of)
 
 
 def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> Optional[dict[str, Any]]:
@@ -230,7 +264,7 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> Option
         required = required_proof(title)
         if required:
             text = " ".join(str(args.get(key) or "") for key in ("summary", "result")).strip()
-            if not _has_proof(text):
+            if not _has_proof(text, _card_class(title)):
                 return {
                     "action": "block",
                     "message": (

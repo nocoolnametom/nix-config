@@ -39,6 +39,8 @@ class CardClassTest(unittest.TestCase):
         self.assertEqual(mod._card_class("Code: fix the parser"), "code")
         self.assertEqual(mod._card_class("Deploy: nginx on bombadil"), "deploy")
         self.assertEqual(mod._card_class("Integration: assemble"), "integration")
+        self.assertEqual(mod._card_class("Integrate: manga-ingest"), "integration")
+        self.assertEqual(mod._card_class("Integrate: manga-ingest (round 2)"), "integration")
         self.assertEqual(mod._card_class("Docs: write the guide"), "")
         self.assertEqual(mod._card_class("Build: something"), "")
         self.assertEqual(mod._card_class(""), "")
@@ -62,6 +64,11 @@ class CodeCardTest(unittest.TestCase):
         out = _refuse("Code: fix", summary="tests/run.sh: PASS 1 parse; PASS 2 edge.")
         self.assertIsNone(out)
 
+    def test_refused_with_deploy_proof(self):
+        # A deploy-class marker is not code proof.
+        out = _refuse("Code: add a feature", summary="Remote readback recorded.")
+        self.assertIsNotNone(out, "code must not accept deploy-class proof")
+
 
 class DeployCardTest(unittest.TestCase):
     def test_refused_with_summary_only(self):
@@ -80,14 +87,32 @@ class DeployCardTest(unittest.TestCase):
         out = _refuse("Deploy: caddy", result="$ ssh bombadil systemctl status caddy")
         self.assertIsNone(out)
 
+    def test_refused_with_code_proof(self):
+        # A code-class marker is not deploy proof.
+        out = _refuse("Deploy: enable caddy", summary="make check-fast passed (exit 0).")
+        self.assertIsNotNone(out, "deploy must not accept code-class proof")
+
 
 class IntegrationCardTest(unittest.TestCase):
     def test_refused_with_summary_only(self):
         out = _refuse("Integration: assemble", summary="Wired the parts together.")
         self.assertIsNotNone(out)
 
-    def test_allowed_with_full_test_run(self):
-        out = _refuse("Integration: assemble", summary="make check-fast passed; seams fixed.")
+    def test_refused_with_test_run_only(self):
+        # A test run alone is not enough: the assembly notes are required too.
+        out = _refuse("Integrate: manga-ingest", summary="make check-fast passed.")
+        self.assertIsNotNone(out, "a test run without assembly notes must be refused")
+
+    def test_refused_with_assembly_only(self):
+        # Assembly notes alone are not enough: the full test run is required too.
+        out = _refuse("Integration: assemble", summary="Assembly complete.")
+        self.assertIsNotNone(out, "assembly notes without a test run must be refused")
+
+    def test_allowed_with_test_run_and_assembly(self):
+        out = _refuse(
+            "Integrate: manga-ingest",
+            summary="make check-fast passed; assembly notes: two seam fixes.",
+        )
         self.assertIsNone(out)
 
 
