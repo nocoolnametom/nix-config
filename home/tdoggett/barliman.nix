@@ -33,6 +33,32 @@ let
 
   hermesHome = config.services.hermes-agent.hermesHome;
 
+  hindsightEnabled = osConfig.services.hindsight.enable or false;
+  # Match the provider revision reviewed in Hermes's plugin catalog.
+  hindsightSource = pkgs.fetchFromGitHub {
+    owner = "vectorize-io";
+    repo = "hindsight";
+    rev = "0aca9f80ec87237756c445ac27bf9e5affdc67fe";
+    hash = "sha256-7eG12P7synJxuxZ4Dg/resCmoM+mLFcGiKjnOwOuCYQ=";
+  };
+  hindsightPlugin = "${hindsightSource}/hindsight-integrations/hermes";
+  hindsightHost =
+    let
+      host = osConfig.services.hindsight.host;
+      connectHost =
+        if host == "0.0.0.0" then
+          "127.0.0.1"
+        else if host == "::" then
+          "::1"
+        else
+          host;
+    in
+    if lib.hasInfix ":" connectHost then "[${connectHost}]" else connectHost;
+  hindsightConfig = (pkgs.formats.json { }).generate "hermes-hindsight-config.json" {
+    mode = "local_external";
+    api_url = "http://${hindsightHost}:${toString osConfig.services.hindsight.port}";
+  };
+
   # true once Hermes runs as the system `hermes` service
   # (hosts/common/optional/services/hermes-system.nix). Everything below is
   # still declared here either way: that module copies these settings, files
@@ -416,6 +442,31 @@ in
         else
           result;
     });
+
+    extraPythonPackages = lib.optionals hindsightEnabled [
+      (import ../../pkgs/hermes-agent/hindsight-client.nix {
+        python = config.services.hermes-agent.package.python;
+        src = hindsightSource;
+      })
+    ];
+    # Hermes discovers memory providers by their exact directory name. Its
+    # extraPlugins option prefixes symlinks, so install these files by name.
+    hermesHomeFiles."plugins/hindsight/__init__.py" =
+      lib.mkIf hindsightEnabled "${hindsightPlugin}/__init__.py";
+    hermesHomeFiles."plugins/hindsight/plugin.yaml" =
+      lib.mkIf hindsightEnabled "${hindsightPlugin}/plugin.yaml";
+    hermesHomeFiles."plugins/hindsight/config_schema.py" =
+      lib.mkIf hindsightEnabled "${hindsightPlugin}/config_schema.py";
+    hermesHomeFiles."plugins/hindsight/embedded.py" =
+      lib.mkIf hindsightEnabled "${hindsightPlugin}/embedded.py";
+    hermesHomeFiles."plugins/hindsight/settings.py" =
+      lib.mkIf hindsightEnabled "${hindsightPlugin}/settings.py";
+    hermesHomeFiles."plugins/hindsight/setup.py" =
+      lib.mkIf hindsightEnabled "${hindsightPlugin}/setup.py";
+    hermesHomeFiles."plugins/hindsight/templates.py" =
+      lib.mkIf hindsightEnabled "${hindsightPlugin}/templates.py";
+    hermesHomeFiles."hindsight/config.json" = lib.mkIf hindsightEnabled hindsightConfig;
+    settings.memory.provider = if hindsightEnabled then "hindsight" else "";
 
     # Local Lemonade through its OpenAI-compatible endpoint.
     #

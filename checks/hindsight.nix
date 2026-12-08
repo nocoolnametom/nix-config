@@ -34,6 +34,10 @@ assert env.HINDSIGHT_API_HOST == enabled.services.hindsight.host;
 assert env.HINDSIGHT_API_PORT == toString enabled.services.hindsight.port;
 assert env.HOME == enabled.services.hindsight.stateDir;
 assert env.HINDSIGHT_API_DATABASE_URL == "postgresql://hindsight@/hindsight?host=/run/postgresql";
+assert builtins.elem "postgresql-setup.service"
+  enabled.systemd.services.hindsight-postgresql-init.requires;
+assert builtins.elem "postgresql-setup.service"
+  enabled.systemd.services.hindsight-postgresql-init.after;
 assert builtins.elem "hindsight-postgresql-init.service"
   enabled.systemd.services.hindsight.requires;
 pkgs.runCommand "hindsight-module-check" { } "touch $out"

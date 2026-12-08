@@ -494,14 +494,24 @@ in
 
         # Managed mode off, as for the user service (barliman.nix): with it on,
         # every config.yaml write from the dashboard is silently refused.
-        systemd.services.hermes-agent.environment = {
-          HERMES_MANAGED = lib.mkForce "false";
-        }
-        # The ntfy adapter's enablement probe reads these from the process
-        # environment, not only from .env.
-        // lib.filterAttrs (name: _: lib.hasPrefix "NTFY_" name) hm.environment;
+        systemd.services.hermes-agent = {
+          environment = {
+            HERMES_MANAGED = lib.mkForce "false";
+          }
+          # The ntfy adapter's enablement probe reads these from the process
+          # environment, not only from .env.
+          // lib.filterAttrs (name: _: lib.hasPrefix "NTFY_" name) hm.environment;
+          wants = lib.optional (hm.hermesHomeFiles ? "hindsight/config.json") "hindsight.service";
+          after = lib.optional (hm.hermesHomeFiles ? "hindsight/config.json") "hindsight.service";
+          restartTriggers = lib.optional (
+            hm.hermesHomeFiles ? "hindsight/config.json"
+          ) hm.hermesHomeFiles."hindsight/config.json";
+        };
         systemd.services.hermes-backend = lib.mkIf (svc.backend.mode != "none") {
           environment.HERMES_MANAGED = lib.mkForce "false";
+          restartTriggers = lib.optional (
+            hm.hermesHomeFiles ? "hindsight/config.json"
+          ) hm.hermesHomeFiles."hindsight/config.json";
         };
 
         users.users.${cfg.fromUser}.extraGroups = [ group ];

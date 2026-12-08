@@ -73,8 +73,8 @@ in
 
     systemd.services.hindsight-postgresql-init = {
       description = "Initialize the Hindsight database";
-      requires = [ "postgresql.service" ];
-      after = [ "postgresql.service" ];
+      requires = [ "postgresql-setup.service" ];
+      after = [ "postgresql-setup.service" ];
       before = [ "hindsight.service" ];
       serviceConfig = {
         Type = "oneshot";
