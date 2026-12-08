@@ -12,6 +12,8 @@
 #     downloads consumed outside Lemonade, e.g. by Strata or as LoRA adapters)
 #   * Lemonade listening on the LAN, with its model tree under
 #     /var/lib/ai-models/lemonade, and the browser origins for this host
+#   * rootless Podman for optional container backends, and the Moonshine backend
+#     installed by Lemonade into that persistent model tree
 #   * the API keys from sops (homelab/lemonade/{api-key,admin-key}), shared by
 #     every Lemonade host so a client needs one key for all of them
 #   * the snapshot downloader units: pinned snapshots, and snapshots that
@@ -263,6 +265,15 @@ in
 
   networking.firewall.allowedTCPPorts = [ configVars.networking.ports.tcp.lemonade ];
 
+  # Lemonade's guest backends use rootless Podman as the Lemonade user. Both
+  # hosts have persistent /home filesystems, including ~/.local/share/containers.
+  virtualisation.podman.enable = lib.mkDefault true;
+  systemd.services.lemond.path = [ config.virtualisation.podman.package ];
+  systemd.services.lemond.unitConfig.RequiresMountsFor = [
+    "/home"
+    "/var/lib/ai-models"
+  ];
+
   # Lemonade API key. lemond reads LEMONADE_API_KEY and, once set, requires a
   # matching `Authorization: Bearer <key>` header on every /api/, /v1/, /v0/,
   # /mcp and /metrics route (lemonade request_middleware.cpp); an empty key
@@ -294,6 +305,35 @@ in
   sops.templates."lemonade-model-sync.env".restartUnits = [ "lemond-models.service" ];
   systemd.services.lemond-models.serviceConfig.EnvironmentFile =
     config.sops.templates."lemonade-model-sync.env".path;
+
+  # Moonshine is a Lemonade-downloaded backend, not a nix-amd-ai package.
+  # Reconcile it separately from model weights, which `lemonade pull` does not
+  # install. Lemonade checks its pinned version and reuses an existing install.
+  systemd.services.lemonade-moonshine = {
+    description = "Install the Lemonade Moonshine backend";
+    wantedBy = [ "multi-user.target" ];
+    requires = [ "lemond.service" ];
+    after = [ "lemond.service" ];
+    path = [ (pkgs.lemonade.override { withDesktopApp = false; }) ];
+    serviceConfig = {
+      Type = "oneshot";
+      User = configVars.username;
+      EnvironmentFile = config.sops.templates."lemonade-model-sync.env".path;
+      TimeoutStartSec = "1h";
+      Restart = "on-failure";
+      RestartSec = "5min";
+    };
+    script = ''
+      for _ in $(seq 60); do
+        if lemonade --port ${port} status >/dev/null 2>&1; then
+          exec lemonade --port ${port} backends install moonshine:cpu
+        fi
+        sleep 2
+      done
+      echo "lemond unreachable after 120s; Moonshine was not installed" >&2
+      exit 1
+    '';
+  };
 
   # Lemonade cannot pull every backend's weights by its catalog model ID. Fetch
   # the pinned snapshots declared in machineLemonadeModels/<host>.nix directly
@@ -428,6 +468,7 @@ in
   services.systemd-failure-alert.additional-services = [
     "lemond"
     "lemonade-check"
+    "lemonade-moonshine"
   ]
   ++ lib.optional (snapshots != [ ]) "lemonade-extra-snapshots"
   ++ lib.optional (followSnapshots != [ ]) "lemonade-follow-snapshots"
