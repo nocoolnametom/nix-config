@@ -28,6 +28,15 @@ answers a failure from the first full run, the manga-ingest project
           project while it is fresh. A failure here is logged and never
           affects QA's verdict.
 
+  completion needs proof
+          proof-schema (B1) says what evidence each card type needs, but
+          nothing enforced it: a card could complete with a summary alone.
+          The clearest classes (code, deploy, integration) are now checked
+          in pre_tool_call: kanban_complete is refused with the reason
+          unless the summary or result names the evidence the class
+          requires. Docs cards are a follow-up (rendered artifact) as are
+          card types not in proof-schema.
+
   triage decisions take effect
           A card that gives up becomes a "Triage: <title>" card for the lead
           (build-team-supervisor, in the dispatcher). The lead decides, but a
@@ -84,6 +93,99 @@ def _as_list(value: Any) -> list[str]:
     return []
 
 
+# --- completion needs proof --------------------------------------------------
+# proof-schema (B1) names the evidence each card type needs. We enforce the
+# clearest classes here; the card type is read from the card's title, the way
+# the team already names cards (Code / Deploy / Integration / Docs).
+
+# Evidence markers the summary or result must name, per card-type class.
+# Each class is a list of (human label, regex); naming ANY of them counts as
+# proof for that class. These are deliberately broad so a worker that ran the
+# real check isn't falsely refused; they only catch "done with a summary alone".
+_PROOF_CLASSES = {
+    # Code: test/build output for the card's own check command.
+    "code": [
+        ("check-fast", r"check[- _]?fast"),
+        ("check-eval", r"check[- _]?eval"),
+        ("tests/run.sh", r"tests?/run\.sh"),
+        ("make check", r"make\s+check"),
+        ("a PASS line", r"\bPASS\b"),
+        ("exit 0", r"exit(?:ed)?\s+(?:code\s+)?0\b"),
+    ],
+    # Deploy: a remote readback (ssh <host> ...) showing the desired state.
+    "deploy": [
+        ("an ssh readback", r"\bssh\s+\S+"),
+        ("systemctl status/show", r"systemctl\s+(status|show)"),
+        ("active (running)", r"\bactive\s*\(running\)"),
+        ("the word 'readback'", r"readback"),
+        ("journalctl", r"journ(a|al)l"),
+    ],
+    # Integration: a full test run across parts plus assembly notes.
+    "integration": [
+        ("check-fast", r"check[- _]?fast"),
+        ("check-eval", r"check[- _]?eval"),
+        ("tests/run.sh", r"tests?/run\.sh"),
+        ("make check", r"make\s+check"),
+        ("a PASS line", r"\bPASS\b"),
+        ("assembly notes", r"assembly"),
+    ],
+}
+
+# Which proof-schema class a card belongs to is keyed off its title (see
+# _card_class below). A card that matches none is NOT refused: docs is a
+# follow-up (rendered artifact), and card types proof-schema doesn't cover
+# stay unrefused rather than guessed at.
+
+
+def _card_class(title: str) -> str:
+    """Return the proof-schema class for a card title, or '' if unknown."""
+    head = title.split(":", 1)[0].strip().lower() if title else ""
+    if head.startswith("code"):
+        return "code"
+    if head.startswith("deploy"):
+        return "deploy"
+    if head.startswith("integration"):
+        return "integration"
+    # Docs is a follow-up (rendered artifact); don't refuse it yet.
+    return ""
+
+
+def _task_title(task_id: str) -> str:
+    """Read the card's title from the board, empty on any failure."""
+    try:
+        from hermes_cli import kanban_db as kb
+        from hermes_cli import kanban_db_connect as kbc
+
+        with kbc.connect_closing() as conn:
+            task = kb.get_task(conn, task_id)
+            return (task.title or "") if task else ""
+    except Exception:
+        return ""
+
+
+def required_proof(title: str) -> str:
+    """Human-readable proof requirement for a card title, '' if not enforced."""
+    cls = _card_class(title)
+    if not cls:
+        return ""
+    labels = ", ".join(f"{label!r}" for label, _ in _PROOF_CLASSES.get(cls, []))
+    return (
+        f"proof-schema class '{cls}' -> name at least one of: {labels}. "
+        "Quote the real command output or readback, not just the fact it ran."
+    )
+
+
+def _has_proof(text: str) -> bool:
+    """True if the completion text names evidence for ANY enforced class."""
+    if not text:
+        return False
+    for patterns in _PROOF_CLASSES.values():
+        for _label, pattern in patterns:
+            if re.search(pattern, text, re.IGNORECASE):
+                return True
+    return False
+
+
 def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> Optional[dict[str, Any]]:
     task = _own_task()
     if not task:
@@ -122,6 +224,24 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> Option
                 "the cards it needs, then complete this one."
             ),
         }
+
+    if tool_name == "kanban_complete":
+        title = _task_title(task)
+        required = required_proof(title)
+        if required:
+            text = " ".join(str(args.get(key) or "") for key in ("summary", "result")).strip()
+            if not _has_proof(text):
+                return {
+                    "action": "block",
+                    "message": (
+                        f"Refused: your completion of {task} names no proof. The proof-schema "
+                        "class for this card type requires: "
+                        + required
+                        + " Quote the real output (or the readback) in the summary or result "
+                        "and try again. If the class doesn't fit this card, say in the summary "
+                        "why and what you verified instead."
+                    ),
+                }
 
     return None
 
