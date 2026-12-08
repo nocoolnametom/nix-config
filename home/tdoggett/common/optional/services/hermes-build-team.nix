@@ -205,10 +205,12 @@ let
         };
         # Unattended Kanban workers can't answer prompts; the sandbox is the limit.
         approvals.mode = "off";
-        # The model is shared with other users of the GPU, so a wait for a first
-        # token can be long. Never let Hermes give up on its own; the card's
-        # max_runtime is the deadline.
-        agent.local_stream_stale_timeout = 43200;
+        # How long a model request may go without a token before Hermes drops
+        # it and retries. Long enough for a turn on a shared GPU and a long
+        # prompt on a cold model; short enough that a request the server lost
+        # costs minutes, not the ~40 it did twice on 2026-12-08 at 12 h. Same
+        # as the other card profiles (cardStaleTimeout in barliman.nix).
+        agent.local_stream_stale_timeout = 1200;
         # Explicit list, so toolsets added by future Hermes updates stay off. No
         # web or browser: the brief forbids network loads, and Hermes's own
         # browser runs outside the sandbox and can't see the project files.

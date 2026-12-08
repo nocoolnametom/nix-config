@@ -134,12 +134,19 @@
     enableVllm = false; # llama.cpp only, as on barliman (see there)
 
     lemonade.settings = {
-      # Three chat models: the lead's 122B stays loaded while the worker profile
-      # and interactive chats (Qwen 4, the models moved from barliman on
-      # 2026-12-05) share the rest. Two big ones already approach the memory
-      # line, so pressure eviction (below) still decides when three don't fit.
-      # Per model type: audio models don't count against it.
-      max_loaded_models = 3;
+      # Two chat models at a time (per model type: audio models don't count).
+      # Was 3 until 2026-12-08: the Hermes 27B, Qwen4-35B Q8 and the Unbound
+      # Q6 loaded together left the OS too little of the 188 GB. The kernel
+      # thrashed for ~20 min at a time (journald missed its watchdog, every
+      # llama-server stalled, in-flight requests dropped) until idle eviction
+      # killed the models. Pressure eviction below never fired.
+      #
+      # Untested, but they might also help with this kind of stall:
+      #  * a lower auto_evict_threshold_pct (e.g. 0.75). It may measure GPU
+      #    memory, not system RAM, so it may not help at all.
+      #  * a smaller hardware.amdUnifiedMemory.gpuMemoryGiB (above), leaving
+      #    the OS more than ~20 GiB. Caps the largest models' context.
+      max_loaded_models = 2;
       auto_evict = true;
       auto_evict_threshold_pct = 0.90;
     };
@@ -158,6 +165,13 @@
     # (~5.4 GB cache) leaves plenty of room. Can expand on-demand for
     # tasks that need longer context (docs/agent-tasks/qwen4-on-bill.md).
     "user.Qwen4-35B-A3B-Q8_0-GGUF".ctx_size = 262144;
+    # The Hermes-tuned 27B (the worker profile's model): 128K, not the 262K
+    # its my-sd-models entry asks for. Its KV cache is shared by its two slots
+    # (--kv-unified), so this halves it (it used ~50 GB loaded at 262K).
+    # Hermes compresses at half the window, so two cards at ~64K each still
+    # fit. barliman's Hermes is told this window (billHermesContextLength in
+    # home/tdoggett/barliman.nix); keep the two equal.
+    "user.Qwen3.8-27B-Q8_0-GGUF-hermes".ctx_size = 131072;
   };
 
   # Remote builder: builds run whenever another machine asks, so keep them

@@ -10,6 +10,16 @@
 }:
 let
   importantSlacksTopic = configVars.ntfy.topics.important-slacks;
+  # Card profiles (worker, lab, researcher): how long a model request may go
+  # without a token before Hermes drops it and retries. Was 12 h, so that a
+  # card waiting its turn on a busy GPU never gave up (T1, 2026-10-12, hit
+  # Hermes's 900 s default twice while the owner was chatting). Since then
+  # bill serves the card models with parallel slots, so waits for a turn are
+  # short, while a request bill's Lemonade drops (it went silent for ~20 min
+  # twice on 2026-12-08) held a card ~40 min each time. 20 min covers a long
+  # prompt on a cold model; the main profile keeps Hermes's own default.
+  # hermes-build-team.nix sets the same for the build-team roles.
+  cardStaleTimeout = 1200;
   # day-planner skill: one bullet per calendar to leave out (names live in
   # nix-secrets), indented to sit under step 3 of the skill.
   plannerSkipLines = lib.concatMapStringsSep "\n   " (
@@ -139,10 +149,11 @@ let
   billContextLength = 131072;
   # Windows the Hermes-tuned models are served with (recipe_options.ctx_size
   # of their entries in my-sd-models). barliman's two are 96K, not their
-  # maximum, so the build team's pair fits in GPU memory together; bill has
-  # the memory to serve its own at the full 262K.
+  # maximum, so the build team's pair fits in GPU memory together. bill
+  # serves its own at 128K (hosts/bill/default.nix, recipeOptions overrides
+  # the 262K in my-sd-models): 262K left bill short of RAM. Keep the two equal.
   hermesRoleContextLength = 98304;
-  billHermesContextLength = 262144;
+  billHermesContextLength = 131072;
   # The "hermesFast" role model (Inkling-2-Mini-GGUF-hermes)
   inklingContextLength = 98304;
 
@@ -956,14 +967,9 @@ in
           # can't add it.
           skills.external_dirs = [ config.services.hermes-build-team.skillsDir ];
 
-          # Waiting for barliman's GPU is normal (my own chats, Karakeep, ...)
-          # and must never quietly end a task. Hermes's default local ceiling is
-          # 900 s with no first token; T1 (2026-10-12) hit it twice while I was
-          # chatting. Raised to 12 h so that in the "waiting for a turn" case
-          # Hermes never gives up first. The deadline that does fire, and alerts,
-          # belongs to whatever runs the task (PLAN.md: a systemd unit with
-          # RuntimeMaxSec=12h on the systemd-failure-alert list).
-          agent.local_stream_stale_timeout = 43200;
+          # How long a request may go without a token before Hermes gives up
+          # and retries (cardStaleTimeout, shared with lab and researcher).
+          agent.local_stream_stale_timeout = cardStaleTimeout;
           # Last-resort backstop under that deadline: at 80% of 8 h Hermes tells the
           # worker to stop and deliver, and past it a model request gets no more
           # time than is left. It counts GPU waits too, so it sits well above what
@@ -1013,7 +1019,7 @@ in
           plugins.enabled = [ "git-publish" ];
           tools.tool_search.enabled = "off";
           skills.external_dirs = [ config.services.hermes-build-team.skillsDir ];
-          agent.local_stream_stale_timeout = 43200;
+          agent.local_stream_stale_timeout = cardStaleTimeout;
           agent.run_budget_seconds = 28800;
         };
     hermesHomeFiles."profiles/lab/SOUL.md" = ''
@@ -1154,8 +1160,7 @@ in
           ];
           tools.tool_search.enabled = "off";
           skills.external_dirs = [ config.services.hermes-build-team.skillsDir ];
-          # As for the worker: waiting for a busy GPU must not end a task.
-          agent.local_stream_stale_timeout = 43200;
+          agent.local_stream_stale_timeout = cardStaleTimeout;
           agent.run_budget_seconds = 14400;
         };
     hermesHomeFiles."profiles/researcher/SOUL.md" = ''

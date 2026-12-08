@@ -736,10 +736,13 @@ in
 
             board=$(hermes kanban list --json)
             running=$(jq '[.[] | select(.status == "running")] | length' <<<"$board")
-            free=$(( ${toString cfg.autoDispatch.maxRunning} - running ))
-            [ "$free" -gt 0 ] || exit 0
+            [ "$running" -lt ${toString cfg.autoDispatch.maxRunning} ] || exit 0
             jq -e 'any(.[]; .status == "ready")' <<<"$board" >/dev/null || exit 0
-            hermes kanban dispatch --max "$free"
+            # --max is the dispatcher's cap on running cards (the ones already
+            # running included), not a count of new ones: `--max 1` with one
+            # card running starts nothing (the board stalled that way on
+            # 2026-12-08).
+            hermes kanban dispatch --max ${toString cfg.autoDispatch.maxRunning}
           '';
           serviceConfig = {
             Type = "oneshot";
