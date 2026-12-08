@@ -1,0 +1,9 @@
+--- a/hermes_cli/web_server_gateway.py
++++ b/hermes_cli/web_server_gateway.py
+@@ -531,3 +531,5 @@ def _spawn_hermes_action(
+     from hermes_cli._launchers import runtime_command
+-    cmd = runtime_command(PROJECT_ROOT, subcommand)
++    from pm.nix_admission import nix_package
++    python = sys.executable if nix_package() is not None else None
++    cmd = runtime_command(PROJECT_ROOT, subcommand, python=python)
+     if _action_targets_system_gateway(subcommand):

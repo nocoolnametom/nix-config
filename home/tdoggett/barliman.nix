@@ -394,10 +394,28 @@ in
     # banner and the gateway API, which advertises that base version to
     # clients). Label the build with the upstream release it corresponds to,
     # so version-gated clients work. Version is extracted from the flake input.
-    package = inputs.hermes-agent.packages.${pkgs.stdenv.hostPlatform.system}.default.override {
+    package = inputs.hermes-agent.packages.${pkgs.stdenv.hostPlatform.system}.default.override (args: {
       version = hermesVersion;
       distance = 0;
-    };
+      # Dashboard actions must use the Nix venv, not PM's standalone Python.
+      # Remove this source override when upstream fixes the action launcher.
+      callPackage =
+        path: callArgs:
+        let
+          result = args.callPackage path callArgs;
+        in
+        if baseNameOf (toString path) == "lib.nix" then
+          result
+          // {
+            pythonSrc = pkgs.applyPatches {
+              name = "hermes-python-source";
+              src = result.pythonSrc;
+              patches = [ ../../pkgs/hermes-agent/nix-action-python.patch ];
+            };
+          }
+        else
+          result;
+    });
 
     # Local Lemonade through its OpenAI-compatible endpoint.
     #

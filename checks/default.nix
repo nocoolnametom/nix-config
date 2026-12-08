@@ -182,3 +182,8 @@ in
     // darwinHooks;
   };
 }
+// pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+  hindsight-module = import ./hindsight.nix {
+    inherit inputs pkgs system;
+  };
+}

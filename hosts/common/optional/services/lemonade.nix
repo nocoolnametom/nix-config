@@ -136,7 +136,7 @@ let
   moduleModels = lib.optional strataEnabled config.hardware.amd-npu.strata.modelName;
   declared = pkgs.writeText "lemonade-declared.json" (
     builtins.toJSON {
-      models = models ++ moduleModels;
+      models = config.hardware.amd-npu.lemonade.models ++ moduleModels;
       customModels = builtins.attrNames customModels ++ moduleModels;
       recipeOptions = declaredRecipeOptions;
       # `dir` is the repo folder; `revision` is a commit, or "lemonade" for
@@ -203,7 +203,7 @@ let
 
       extra=$(comm -13 <(echo "$want") <(echo "$live"))
       if [ -n "$extra" ]; then
-        echo "UI: downloaded but not in my-sd-models' machineLemonadeModels/${hostName}.nix (add to \`models\`, or delete them):"
+        echo "UI: downloaded but not declared in hardware.amd-npu.lemonade.models (declare them, or delete them):"
         indent <<<"$extra"
       fi
 
