@@ -188,25 +188,28 @@ def _class_spec(cls: str) -> tuple[list[tuple[str, str]], list[list[tuple[str, s
     return (spec or []), []
 
 
-def _proof_labels(cls: str) -> list[str]:
-    any_of, all_of = _class_spec(cls)
-    labels = [label for label, _ in any_of]
-    for group in all_of:
-        if group not in any_of:  # only name a group's markers once
-            labels.extend(label for label, _ in group)
-    return labels
-
-
 def required_proof(title: str) -> str:
     """Human-readable proof requirement for a card title, '' if not enforced."""
     cls = _card_class(title)
     if not cls:
         return ""
-    labels = ", ".join(f"{label!r}" for label in _proof_labels(cls))
-    return (
-        f"proof-schema class '{cls}' -> name at least one of: {labels}. "
-        "Quote the real command output or readback, not just the fact it ran."
-    )
+    any_of, all_of = _class_spec(cls)
+    parts = [f"proof-schema class '{cls}' -> name at least one of: "
+             + ", ".join(f"{label!r}" for label, _ in any_of)]
+    if len(all_of) > 1:
+        # More than one required group: say so explicitly, because a summary
+        # that names just one marker (enough for the any_of half) is refused
+        # and the worker must supply every group.
+        parts.append(
+            "AND name at least one from each of these groups: "
+            + "; ".join(
+                " ".join(f"({label!r})" for label, _ in group)
+                for group in all_of
+            )
+            + ". Naming only one marker total is not enough — supply both "
+            "kinds of evidence."
+        )
+    return " ".join(parts) + " Quote the real command output or readback, not just the fact it ran."
 
 
 def _has_proof(text: str, cls: str) -> bool:
@@ -272,8 +275,7 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, **_: Any) -> Option
                         "class for this card type requires: "
                         + required
                         + " Quote the real output (or the readback) in the summary or result "
-                        "and try again. If the class doesn't fit this card, say in the summary "
-                        "why and what you verified instead."
+                        "and try again."
                     ),
                 }
 
