@@ -549,6 +549,23 @@ in
       found in them.
     '';
 
+    # youtube-content: local override of the bundled hermes-agent skill. The
+    # bundled version (1.0.0 in hermes-agent v0.23.6) fails hard on yt-dlp /
+    # transcript-API HTTP 429s; the override (home/tdoggett/skills/) retries
+    # with backoff, then falls back to a direct caption-track fetch, and
+    # handles Shorts and auto-captions. Hermes's cross-directory skill
+    # precedence (pinned agent/skill_utils.py: "Cross-directory precedence,
+    # lowest tier wins: trusted project > local profile > skills.create_dir >
+    # skills.external_dirs") makes the profile's own skills/ directory beat
+    # the bundled copy, so this file shadows it. Per applied-learning L12 a
+    # modified copy stops receiving bundled updates - the override's SKILL.md
+    # header names the bundled version it was based on; rebase by hand when
+    # the bundled version moves.
+    hermesHomeFiles."skills/media/youtube-content/SKILL.md" =
+      ./skills/youtube-content/SKILL.md;
+    hermesHomeFiles."skills/media/youtube-content/scripts/fetch_transcript.py" =
+      ./skills/youtube-content/scripts/fetch_transcript.py;
+
     # Approvals (YOLO on/off) are a default, not a pinned setting, so they can
     # be changed from the dashboard - see hermesDefaultConfig.
 
