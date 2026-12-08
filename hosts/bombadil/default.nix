@@ -40,6 +40,7 @@ in
     "hosts/common/optional/services/akkoma.nix"
     "hosts/common/optional/services/fmd.nix"
     "hosts/common/optional/services/haproxy-sni-router.nix"
+    "hosts/common/optional/services/jellyfin-maintenance-notify.nix" # pre-switch + recovery Jellyfin client message
     "hosts/common/optional/services/ntfy-sh.nix"
     "hosts/common/optional/services/openssh.nix"
     "hosts/common/optional/homelab-jump-host.nix"
@@ -172,6 +173,11 @@ in
     "disposable-email-domains"
     "my-wordpress-plugins"
   ];
+
+  # Jellyfin maintenance notification: bombadil sits first in the client chain,
+  # so its auto-upgrade rebuilds break the public path too; the notification
+  # posts to feanor's API over the WireGuard path.
+  services.jellyfin-maintenance-notify.enable = true;
 
   system.stateVersion = "26.05";
 

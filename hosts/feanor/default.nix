@@ -98,6 +98,7 @@ in
     "hosts/common/optional/services/docker/open-resume.nix"
     "hosts/common/optional/services/audiobookshelf.nix"
     "hosts/common/optional/services/immich.nix"
+    "hosts/common/optional/services/jellyfin-maintenance-notify.nix" # pre-switch + recovery Jellyfin client message
     "hosts/common/optional/services/jellyfin.nix"
     "hosts/common/optional/services/kavita.nix"
     "hosts/common/optional/services/navidrome.nix"
@@ -427,6 +428,11 @@ in
   ];
 
   services.fail2ban.enable = false; # No direct SSH from outside.
+
+  # Jellyfin maintenance notification: clients get a "going down for
+  # maintenance" popup before any switch and a "back up" once the API
+  # answers again (hosts/common/optional/services/jellyfin-maintenance-notify.nix).
+  services.jellyfin-maintenance-notify.enable = true;
 
   # Jellyfin's database was migrated from cirdan with its media paths
   # unchanged, so those Synology paths must keep resolving here. Bind mounts

@@ -41,6 +41,7 @@
     "hosts/common/optional/services/agent-target.nix" # SSH account for the homelab's agents
     "hosts/common/optional/services/homelab-smokeping.nix" # Wi-Fi investigation, see docs/wifi-diagnostics.md
     "hosts/common/optional/services/hue-bridge-watchdog.nix" # power-cycles the Hue bridge via Hubitat when it drops off
+    "hosts/common/optional/services/jellyfin-maintenance-notify.nix" # pre-switch + recovery Jellyfin client message (feanor's API over LAN)
     # "hosts/common/optional/services/ddclient.nix" # Disabled - HAProxy routes traffic through bombadil
     "hosts/common/optional/services/docker.nix"
     "hosts/common/optional/services/komodo-periphery.nix" # containers visible in Komodo (feanor)
@@ -143,6 +144,9 @@
   # bridge when it is the only thing down. Data lives under /var/lib on estel; how to read it and
   # when to review it is in docs/wifi-diagnostics.md.
   services.hue-bridge-watchdog.enable = true;
+  # Jellyfin runs on feanor; estel's rebuilds break the public chain, so the
+  # same pre-switch notification goes out from here (feanor's API over LAN).
+  services.jellyfin-maintenance-notify.enable = true;
   services.lan-presence-log = {
     enable = true;
     interface = "end0";

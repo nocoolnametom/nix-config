@@ -51,6 +51,7 @@ in
     "hosts/common/optional/services/nzbget.nix"
     "hosts/common/optional/services/nzbhydra.nix"
     "hosts/common/optional/services/oauth2-proxy.nix"
+    "hosts/common/optional/services/jellyfin-maintenance-watchdog.nix" # 10-minute overdue Pushover for Jellyfin outages
     "hosts/common/optional/services/comin.nix" # follows this repo's main branch from GitHub and switches to it
     "hosts/common/optional/services/openssh.nix"
     "hosts/common/optional/services/radarr.nix"
@@ -78,6 +79,11 @@ in
   # Miniflux has write errors trying to connect to Postgresql
   # Easiest right now to just turn it off
   services.miniflux.enable = false;
+
+  # Jellyfin maintenance watchdog: durin is not in the Jellyfin chain
+  # (bombadil -> estel -> feanor) and is always on, so it notices when the
+  # service has been down for over 10 minutes and pushes to Tom.
+  services.jellyfin-maintenance-watchdog.enable = true;
 
   # Homelab Beszel monitoring - filesystems and GPU auto-detected
   # services.homelab-beszel-agent = { };
