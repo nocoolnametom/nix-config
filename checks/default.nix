@@ -187,3 +187,8 @@ in
     inherit inputs pkgs system;
   };
 }
+// pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+  hermes-hindsight = import ./hermes-hindsight.nix {
+    inherit inputs pkgs;
+  };
+}

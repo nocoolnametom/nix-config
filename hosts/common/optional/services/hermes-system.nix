@@ -58,7 +58,11 @@ let
   user = svc.user;
   group = svc.group;
   hermesHome = "${svc.stateDir}/.hermes";
-  hermesBin = lib.getExe' svc.package "hermes";
+  hermesCommon = import (inputs.hermes-agent + /nix/moduleCommon.nix) { inherit lib; };
+  hermesBin = lib.getExe' (hermesCommon.effectivePackage svc) "hermes";
+  hindsightFiles = lib.filterAttrs (
+    name: _: name == "hindsight/config.json" || lib.hasPrefix "plugins/hindsight/" name
+  ) hm.hermesHomeFiles;
   runAsHermes = "${pkgs.util-linux}/bin/runuser -u ${user} --";
   fromHome = config.users.users.${cfg.fromUser}.home;
 
@@ -503,15 +507,11 @@ in
           // lib.filterAttrs (name: _: lib.hasPrefix "NTFY_" name) hm.environment;
           wants = lib.optional (hm.hermesHomeFiles ? "hindsight/config.json") "hindsight.service";
           after = lib.optional (hm.hermesHomeFiles ? "hindsight/config.json") "hindsight.service";
-          restartTriggers = lib.optional (
-            hm.hermesHomeFiles ? "hindsight/config.json"
-          ) hm.hermesHomeFiles."hindsight/config.json";
+          restartTriggers = builtins.attrValues hindsightFiles;
         };
         systemd.services.hermes-backend = lib.mkIf (svc.backend.mode != "none") {
           environment.HERMES_MANAGED = lib.mkForce "false";
-          restartTriggers = lib.optional (
-            hm.hermesHomeFiles ? "hindsight/config.json"
-          ) hm.hermesHomeFiles."hindsight/config.json";
+          restartTriggers = builtins.attrValues hindsightFiles;
         };
 
         users.users.${cfg.fromUser}.extraGroups = [ group ];

@@ -42,6 +42,11 @@ let
     hash = "sha256-7eG12P7synJxuxZ4Dg/resCmoM+mLFcGiKjnOwOuCYQ=";
   };
   hindsightPlugin = "${hindsightSource}/hindsight-integrations/hermes";
+  hindsightPluginFile =
+    name:
+    pkgs.runCommand "hermes-hindsight-${name}" { } ''
+      cp ${hindsightPlugin}/${name} "$out"
+    '';
   hindsightHost =
     let
       host = osConfig.services.hindsight.host;
@@ -451,20 +456,27 @@ in
     ];
     # Hermes discovers memory providers by their exact directory name. Its
     # extraPlugins option prefixes symlinks, so install these files by name.
-    hermesHomeFiles."plugins/hindsight/__init__.py" =
-      lib.mkIf hindsightEnabled "${hindsightPlugin}/__init__.py";
-    hermesHomeFiles."plugins/hindsight/plugin.yaml" =
-      lib.mkIf hindsightEnabled "${hindsightPlugin}/plugin.yaml";
-    hermesHomeFiles."plugins/hindsight/config_schema.py" =
-      lib.mkIf hindsightEnabled "${hindsightPlugin}/config_schema.py";
-    hermesHomeFiles."plugins/hindsight/embedded.py" =
-      lib.mkIf hindsightEnabled "${hindsightPlugin}/embedded.py";
-    hermesHomeFiles."plugins/hindsight/settings.py" =
-      lib.mkIf hindsightEnabled "${hindsightPlugin}/settings.py";
-    hermesHomeFiles."plugins/hindsight/setup.py" =
-      lib.mkIf hindsightEnabled "${hindsightPlugin}/setup.py";
-    hermesHomeFiles."plugins/hindsight/templates.py" =
-      lib.mkIf hindsightEnabled "${hindsightPlugin}/templates.py";
+    hermesHomeFiles."plugins/hindsight/__init__.py" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "__init__.py"
+    );
+    hermesHomeFiles."plugins/hindsight/plugin.yaml" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "plugin.yaml"
+    );
+    hermesHomeFiles."plugins/hindsight/config_schema.py" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "config_schema.py"
+    );
+    hermesHomeFiles."plugins/hindsight/embedded.py" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "embedded.py"
+    );
+    hermesHomeFiles."plugins/hindsight/settings.py" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "settings.py"
+    );
+    hermesHomeFiles."plugins/hindsight/setup.py" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "setup.py"
+    );
+    hermesHomeFiles."plugins/hindsight/templates.py" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "templates.py"
+    );
     hermesHomeFiles."hindsight/config.json" = lib.mkIf hindsightEnabled hindsightConfig;
     settings.memory.provider = if hindsightEnabled then "hindsight" else "";
 
