@@ -238,6 +238,34 @@ let
     browser.allow_private_urls = true;
     desktop.repo_scan_roots =
       if systemMode then [ "${hermesSystem.projects.root}/" ] else [ "~/Projects/nocoolnametom/" ];
+    # The main profile's toolsets, as chosen in the dashboard by 2026-12-08
+    # (herald_phone is the herald-push plugin's phone tools, for the Kyllene
+    # app). One leaf in the merge, so editing the list in the dashboard still
+    # wins; this is what a fresh ~/.hermes starts with.
+    platform_toolsets.cli = [
+      "a2a"
+      "browser"
+      "clarify"
+      "code_execution"
+      "computer_use"
+      "connections"
+      "context_engine"
+      "cronjob"
+      "delegation"
+      "file"
+      "herald_phone"
+      "image_gen"
+      "kanban"
+      "memory"
+      "session_search"
+      "skills"
+      "terminal"
+      "todo"
+      "tts"
+      "video"
+      "vision"
+      "web"
+    ];
   };
 in
 {
@@ -637,6 +665,18 @@ in
         "delete_tag"
         "delete_project_group"
       ];
+    };
+
+    # n8n's built-in MCP server (Settings -> MCP access on feanor's n8n):
+    # workflows exposed to MCP clients. Added in the dashboard, folded in
+    # here. OAuth with dynamic client registration, so nothing
+    # goes in nix-secrets: Hermes signs in once and keeps the token in
+    # ~/.hermes/mcp-tokens/ (state, persisted with the service's home). After
+    # a fresh install, sign in again from the dashboard's MCP page.
+    settings.mcp_servers."n8n-official" = {
+      url = "https://${configVars.networking.subdomains.n8n}.${configVars.homeDomain}/mcp-server/http";
+      auth = "oauth";
+      enabled = true;
     };
 
     # When to reach for TickTick and how to read the calendars it carries.

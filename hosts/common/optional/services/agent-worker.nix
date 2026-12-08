@@ -321,6 +321,18 @@ in
             inherit (cfg.git) name email;
           };
           init.defaultBranch = "main";
+          # The worker's job is working in repositories other users own (e.g.
+          # hermes-system's clones and card worktrees, owned by the hermes
+          # user), and git refuses a repository with another owner. The
+          # system-wide prefix entries (`/var/lib/hermes-projects/*`) satisfy
+          # the git CLI, but Nix opens flakes through libgit2, which accepts
+          # only an exact path or "*": without this, `nix eval`/`make check-*`
+          # in a card's worktree fails with "is not owned by current user",
+          # and cards burned hours working around it (G5, 2026-12-08). The
+          # worktrees are made per card, so exact paths can't be listed. Safe
+          # enough here: the check guards against another user's repo config
+          # running code, and this user only reaches repos it is let into.
+          safe.directory = "*";
         }
       );
     };
