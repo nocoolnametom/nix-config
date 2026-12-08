@@ -36,6 +36,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ElementTree
 
 
 def extract_video_id(url_or_id: str) -> str:
@@ -216,24 +217,37 @@ def _pick_caption_track(watch_page: str, languages):
     return url, track_lang(chosen), None
 
 
+def _clean_caption_text(raw: str) -> str:
+    """Decode leftover HTML entities and drop any residual markup tags."""
+    raw = html_module.unescape(raw)
+    raw = re.sub(r"<[^>]+>", "", raw)
+    return raw.replace("\n", " ").strip()
+
+
 def _parse_xml_captions(payload: bytes) -> list:
-    """Parse timedtext XML (<?xml ...><transcript ...>) into segments."""
+    """Parse timedtext XML (<?xml ...><transcript ...>) into segments.
+
+    Uses a real XML parser, so attribute order doesn't matter and an entry
+    without a dur attribute is kept (duration defaults to zero) instead of
+    being dropped mid-transcript.
+    """
     text = payload.decode("utf-8", errors="replace")
     segments = []
-    # <text start="1.23" dur="2.5">word</text>
-    for m in re.finditer(
-            r'<text[^>]*start="([0-9.]+)"[^>]*dur="([0-9.]+)"[^>]*>'
-            r"((?:[^<]|<(?!/text>))*)</text>",
-            text, re.S):
-        start, dur, raw = m.group(1), m.group(2), m.group(3)
-        # timedtext escapes entities and wraps styled spans.
-        raw = re.sub(r"</?(?:text|s)[^>]*>", "", raw)
-        raw = (raw.replace("&gt;", ">").replace("&lt;", "<")
-                  .replace("&amp;", "&").replace("&#39;", "'")
-                  .replace("&quot;", '"').replace("\n", " "))
-        segments.append({"text": raw.strip(),
+    try:
+        root = ElementTree.fromstring(text)
+    except ElementTree.ParseError:
+        return segments
+    for elem in root.iter("text"):
+        start = elem.get("start")
+        if start is None:
+            continue
+        raw = "".join(elem.itertext())
+        cleaned = _clean_caption_text(raw)
+        if not cleaned:
+            continue
+        segments.append({"text": cleaned,
                          "start": float(start),
-                         "duration": float(dur)})
+                         "duration": float(elem.get("dur") or 0.0)})
     return segments
 
 
