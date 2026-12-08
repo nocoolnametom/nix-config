@@ -69,8 +69,13 @@ let
 in
 {
   pre-commit-check = inputs.pre-commit-hooks.lib.${system}.run {
+    # Point at the repository root, not the checks/ directory: git-hooks.nix
+    # initializes src as a fresh git repository, so the hook's filename-free
+    # scan (git ls-files) must see every tracked file, and the allow-list's
+    # repo-relative path:regex entries must resolve against the root.
+    # From checks/default.nix the repo root is one level up (../.).
     src = builtins.path {
-      path = ./.;
+      path = ../.;
       name = "pre-commit-check-source";
     };
     # pre-push is included so `jj git push` (which invokes git internally)
@@ -124,13 +129,21 @@ in
         description = "forbids RFC 1918 IPs and locally-listed identifying literals in this public repo";
         language = "system";
         entry = "${pkgs.writeShellScriptBin "no-identifying-values" ''
+          # Put GNU grep on PATH: outside `nix develop` on macOS the
+          # caller's PATH may resolve `grep` to BSD grep, which lacks -P;
+          # the hook suppresses that error and would silently pass.
+          export PATH="${pkgs.gnugrep}/bin:$PATH"
           export NO_IDENTIFYING_VALUES_ALLOW=${
             builtins.path {
               path = ./no-identifying-values.allow;
               name = "no-identifying-values.allow";
             }
           }
-          exec ${./no-identifying-values} "$@"
+          # Invoke the hook with the Nix-store Bash interpreter. The hook
+          # carries a `#!/usr/bin/env bash` shebang, but Nix build
+          # sandboxes have no /usr/bin/env, so `exec`-ing the file directly
+          # would fail there even though it works on a normal shell.
+          exec ${pkgs.bash}/bin/bash ${./no-identifying-values} "$@"
         ''}/bin/no-identifying-values";
         types = [ "text" ];
         pass_filenames = false;

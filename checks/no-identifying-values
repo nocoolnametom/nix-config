@@ -37,7 +37,11 @@ forbidden=${NO_IDENTIFYING_VALUES_FORBIDDEN:-${XDG_CONFIG_HOME:-$HOME/.config}/n
 # SVG path coordinates). CIDRs are ranges, not host addresses, and never
 # match. -P because GNU grep -E has no lookaround. (10/8 has three remaining
 # octets after "10"; the other two prefixes already include two.)
-ip_re='(?<![0-9.])(?:10\.(?:[0-9]{1,3}\.){2}[0-9]{1,3}|172\.(?:1[6-9]|2[0-9]|3[01])\.(?:[0-9]{1,3}\.){1}[0-9]{1,3}|192\.168\.(?:[0-9]{1,3}\.){1}[0-9]{1,3})(?![0-9.])'
+# The trailing guard rejects a following "." only when it starts another
+# numeric component (i.e. is part of a longer dot-separated run); a "."
+# that ends a sentence or separates words (e.g. "router 192.168.254.253.")
+# must NOT suppress the match.
+ip_re='(?<![0-9.])(?:10\.(?:[0-9]{1,3}\.){2}[0-9]{1,3}|172\.(?:1[6-9]|2[0-9]|3[01])\.(?:[0-9]{1,3}\.){1}[0-9]{1,3}|192\.168\.(?:[0-9]{1,3}\.){1}[0-9]{1,3})(?!\.?[0-9])'
 
 # Input files.
 if [ "$#" -eq 0 ]; then
@@ -79,15 +83,23 @@ while IFS= read -r f; do
 	while IFS= read -r hit; do
 		lineno=${hit%%:*}
 		line=${hit#*:}
-		keep=1
+		# Remove only the allow-listed fragments from the line (not the whole
+		# line), then rescan the remainder. Stripping just the matched
+		# substring avoids line-wide masking: an allow-listed range (e.g.
+		# "10.0.0.0/8") can no longer suppress an unrelated, unapproved
+		# device address on the same line (e.g. "192.168.1.5").
+		remainder=$line
 		while IFS= read -r re; do
 			[ -n "$re" ] || continue
-			if printf '%s\n' "$line" | grep -qE -- "$re"; then
-				keep=0
-				break
-			fi
+			# Drop only the allow-listed fragment(s) from the line; keep the
+			# rest (sed 's@re@@g' removes each match, leaving the remainder).
+			# '@' is used as the sed delimiter because the allow-regexes
+			# contain '/' (CIDR notation) and '|' (alternation); none contain
+			# '@' (enforced by the allow-list format).
+			remainder=$(printf '%s\n' "$remainder" | sed -E "s@${re}@@g" || true)
 		done < <(allow_re_for "$f" "$rel")
-		if [ "$keep" -eq 1 ]; then
+		# If the remainder still contains an RFC 1918 address, flag the line.
+		if printf '%s\n' "$remainder" | grep -qP -- "$ip_re"; then
 			rc=1
 			printf '%s:%s: RFC 1918 address\n' "$f" "$lineno"
 		fi
