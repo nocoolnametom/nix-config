@@ -222,14 +222,21 @@ let
   # start), and running it as another user would leave that user's files in
   # the service's state, so `sudo -u` it is (wheel only; others are refused
   # by sudo). Started from the state directory, which the service user can
-  # always enter, rather than the caller's.
+  # always enter, rather than the caller's. With the services' umask: a
+  # `hermes kanban dispatch` run by hand creates the card's worktree, and
+  # with a login shell's 022 agent-worker (group only) can't write to it.
+  # Set again past sudo, which ORs in its own 022.
+  hermesShared = pkgs.writeShellScript "hermes-umask" ''
+    umask 0007
+    exec ${hermesBin} "$@"
+  '';
   cli = pkgs.writeShellScriptBin "hermes" ''
     if [ "$(id -un)" = ${user} ]; then
-      exec ${hermesBin} "$@"
+      exec ${hermesShared} "$@"
     fi
     cd ${svc.stateDir}/workspace 2>/dev/null || cd /
     exec /run/wrappers/bin/sudo -u ${user} env HOME=${cfg.stateDir} HERMES_HOME=${hermesHome} \
-      ${hermesBin} "$@"
+      ${hermesShared} "$@"
   '';
 
   migrate = pkgs.writeShellApplication {

@@ -173,8 +173,19 @@ let
       slug=$(sed -E -e 's#^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)##' -e 's#/$##' -e 's#\.git$##' <<<"$url")
       grep -qxF -- "$slug" <<<"$allowed" || fail "origin '$url' is not an allowed repository (allowed: $(tr '\n' ' ' <<<"$allowed"))"
       [ -z "$test_host" ] || [ "$slug" = "$test_repo" ] || fail "test deploys are only for $test_repo"
-      in_worker "git -C '$repo_path' rev-parse --verify --quiet 'refs/heads/$branch'" >/dev/null \
+      tip=$(in_worker "git -C '$repo_path' rev-parse --verify --quiet 'refs/heads/$branch'") \
         || fail "no local branch '$branch' in $repo_path; commit your work on it first"
+      # Only the branch is published. Commits made on a detached HEAD on top of
+      # it would be silently left behind (the push succeeds with nothing new).
+      # A follow-up card's worktree is often detached: the branch stays checked
+      # out in the original card's worktree, so git won't check it out again,
+      # but update-ref still moves it.
+      head=$(in_worker "git -C '$repo_path' rev-parse --verify --quiet HEAD" || true)
+      if [ -n "$head" ] && [ "$head" != "$tip" ] \
+        && ! in_worker "git -C '$repo_path' symbolic-ref -q HEAD" >/dev/null \
+        && in_worker "git -C '$repo_path' merge-base --is-ancestor '$tip' '$head'"; then
+        fail "your commits are on a detached HEAD (''${head:0:8}), not on '$branch' (''${tip:0:8}), and only the branch is published. Move the branch to them (this works even when another worktree has it checked out): git update-ref 'refs/heads/$branch' HEAD $tip; then publish again, and repeat after each later commit"
+      fi
       in_worker "git -C '$repo_path' rev-parse --verify --quiet 'refs/remotes/origin/$base'" >/dev/null \
         || fail "the clone has no origin/$base to compare against"
       dirty=$(in_worker "git -C '$repo_path' status --porcelain --untracked-files=no" || true)
@@ -273,6 +284,15 @@ let
         exit 0
       fi
 
+      # Nothing new: GitHub already has this exact commit, so a push would
+      # "succeed" without changing the pull request (and restart pr-watch's
+      # quiet period for nothing).
+      published=$(git -C "$mirror" rev-parse "refs/publish/$branch")
+      remote_tip=$(git -C "$mirror" ls-remote "$remote" "refs/heads/$branch" | cut -f1) \
+        || fail "could not read '$branch' on $slug"
+      [ "$remote_tip" != "$published" ] \
+        || fail "nothing new to publish: '$branch' on $slug is already at ''${published:0:8}. Commit your changes on '$branch' first (git log -1 '$branch' shows what would be published)"
+
       # No --force and no '+': GitHub refuses anything but a fast-forward.
       if ! out=$(git -C "$mirror" push --porcelain "$remote" "refs/publish/$branch:refs/heads/$branch" 2>&1); then
         fail "push of '$branch' to $slug was rejected (if it diverged on GitHub, start a new branch): $(tail -3 <<<"$out")"
@@ -334,6 +354,7 @@ let
       reviewers=${lib.escapeShellArg (builtins.toJSON cfg.prWatch.reviewers)}
       quiet=${toString (cfg.prWatch.quietMinutes * 60)}
       max_rounds=${toString cfg.prWatch.maxRounds}
+      prio=${toString cfg.prWatch.priority}
       retro=${lib.escapeShellArg (toString cfg.prWatch.retroAssignee)}
       shopt -s nullglob
       files=("$state"/prs/*.json)
@@ -483,7 +504,7 @@ let
 
       $listing"
           fi
-          id=$(card "$ctitle: $slug#$n (round $round)" "$profile" "pr-$slug-$n-conflict-''${tip:0:12}" --workspace "dir:$repo_path" <<EOF
+          id=$(card "$ctitle: $slug#$n (round $round)" "$profile" "pr-$slug-$n-conflict-''${tip:0:12}" --workspace "dir:$repo_path" --priority "$prio" <<EOF
       Pull request $url ("$title", branch $branch in $repo_path, this card's workspace) no longer merges: commits landed on $base_ref after the branch left it, and they conflict with it. Bring $base_ref in and resolve the conflicts so the pull request still does what it set out to do. Card $origin_card opened it; read that card with kanban_show first, to know what the change is for.
 
       1. Don't fetch (this shell has no network): the host keeps origin/$base_ref current, and it already holds $base_ref's tip, ''${tip:0:8}. Work on $branch.
@@ -524,7 +545,7 @@ let
           continue
         fi
 
-        id=$(card "Review follow-up: $slug#$n (round $round)" "$profile" "pr-$slug-$n-r$round" --workspace "dir:$repo_path" <<EOF
+        id=$(card "Review follow-up: $slug#$n (round $round)" "$profile" "pr-$slug-$n-r$round" --workspace "dir:$repo_path" --priority "$prio" <<EOF
       Review comments arrived on pull request $url, which card $origin_card opened from branch $branch in $repo_path (this card's workspace). Deal with every comment below, then finish.
 
       $(comment_rules)
@@ -647,6 +668,11 @@ in
         type = lib.types.ints.positive;
         default = 10;
         description = "Wait this long after the last push, and after the newest new comment, before handing comments to a card (automated reviews take a few minutes, and the human may add to them).";
+      };
+      priority = lib.mkOption {
+        type = lib.types.int;
+        default = 10;
+        description = "Priority of the conflict and review follow-up cards. Above ordinary work, so a pull request waiting on its rework is dealt with before new cards start.";
       };
       maxRounds = lib.mkOption {
         type = lib.types.ints.positive;
