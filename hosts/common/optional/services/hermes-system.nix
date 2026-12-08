@@ -58,7 +58,24 @@ let
   user = svc.user;
   group = svc.group;
   hermesHome = "${svc.stateDir}/.hermes";
-  hermesBin = lib.getExe' svc.package "hermes";
+  hermesCommon = import (inputs.hermes-agent + /nix/moduleCommon.nix) { inherit lib; };
+  hermesBin = lib.getExe' (hermesCommon.effectivePackage svc) "hermes";
+  hindsightFiles = lib.filterAttrs (
+    name: _:
+    let
+      profileConfig = builtins.match "profiles/([^/]+)/config.yaml" name;
+    in
+    name == "hindsight/config.json"
+    || lib.hasPrefix "plugins/hindsight/" name
+    || (
+      lib.hasPrefix "profiles/" name
+      && (lib.hasInfix "/plugins/hindsight/" name || lib.hasSuffix "/hindsight/config.json" name)
+    )
+    || (
+      profileConfig != null
+      && builtins.hasAttr "profiles/${builtins.head profileConfig}/hindsight/config.json" hm.hermesHomeFiles
+    )
+  ) hm.hermesHomeFiles;
   runAsHermes = "${pkgs.util-linux}/bin/runuser -u ${user} --";
   fromHome = config.users.users.${cfg.fromUser}.home;
 
@@ -494,14 +511,20 @@ in
 
         # Managed mode off, as for the user service (barliman.nix): with it on,
         # every config.yaml write from the dashboard is silently refused.
-        systemd.services.hermes-agent.environment = {
-          HERMES_MANAGED = lib.mkForce "false";
-        }
-        # The ntfy adapter's enablement probe reads these from the process
-        # environment, not only from .env.
-        // lib.filterAttrs (name: _: lib.hasPrefix "NTFY_" name) hm.environment;
+        systemd.services.hermes-agent = {
+          environment = {
+            HERMES_MANAGED = lib.mkForce "false";
+          }
+          # The ntfy adapter's enablement probe reads these from the process
+          # environment, not only from .env.
+          // lib.filterAttrs (name: _: lib.hasPrefix "NTFY_" name) hm.environment;
+          wants = lib.optional (hm.hermesHomeFiles ? "hindsight/config.json") "hindsight.service";
+          after = lib.optional (hm.hermesHomeFiles ? "hindsight/config.json") "hindsight.service";
+          restartTriggers = builtins.attrValues hindsightFiles;
+        };
         systemd.services.hermes-backend = lib.mkIf (svc.backend.mode != "none") {
           environment.HERMES_MANAGED = lib.mkForce "false";
+          restartTriggers = builtins.attrValues hindsightFiles;
         };
 
         users.users.${cfg.fromUser}.extraGroups = [ group ];
@@ -623,6 +646,7 @@ in
             Group = group;
             # The user timer's script: the card's body lists the cards to review.
             ExecStart = lib.getExe team.retroCard;
+            UMask = "0007";
           };
         };
         systemd.timers.hermes-build-team-retro = lib.mkIf (team != null && team.retroSchedule != null) {
@@ -653,6 +677,7 @@ in
             Group = group;
             EnvironmentFile = lib.optional (templates ? boardWatch) (systemTemplatePath "boardWatch");
             ExecStart = lib.getExe boardWatch.scripts.watch;
+            UMask = "0007";
           };
         };
         systemd.timers.hermes-board-watch = lib.mkIf (boardWatch != null) {
@@ -668,7 +693,7 @@ in
         # Only cards someone released (ready) are started; created-blocked
         # cards wait for the main profile or Tom to unblock them.
         systemd.services.hermes-board-advance = lib.mkIf cfg.autoDispatch.enable {
-          description = "Hermes board advance: start the next ready card when none is running";
+          description = "Hermes board advance: reclaim cards orphaned by a restart, start the next ready card when none is running";
           environment = {
             HOME = cfg.stateDir;
             HERMES_HOME = hermesHome;
@@ -677,7 +702,27 @@ in
             pkgs.jq
             svc.package
           ];
+          # A restart of hermes-agent (any deploy that changes Hermes, such as
+          # merging one of the board's own PRs) kills the running card's
+          # worker: the run gets a `worker_lost` event but the card stays
+          # "running" with no process, which would hold the board forever.
+          # Reclaim those first; the card goes back to ready and is started
+          # again below.
           script = ''
+            for id in $(hermes kanban list --json | jq -r '.[] | select(.status == "running") | .id'); do
+              card=$(hermes kanban show "$id" --json) || continue
+              if jq -e '(.runs[-1] // {}) as $run
+                  | $run.status == "running"
+                    and any(.events[]; .kind == "worker_lost" and .run_id == $run.id)' \
+                  <<<"$card" >/dev/null; then
+                run=$(jq -r '.runs[-1].id' <<<"$card")
+                hermes kanban comment --author operator "$id" \
+                  "board-advance: run $run lost its worker (Hermes restarted, e.g. a deploy); reclaimed so it starts again." || true
+                hermes kanban reclaim "$id"
+                echo "reclaimed $id (run $run: worker_lost)"
+              fi
+            done
+
             board=$(hermes kanban list --json)
             jq -e 'any(.[]; .status == "running")' <<<"$board" >/dev/null && exit 0
             jq -e 'any(.[]; .status == "ready")' <<<"$board" >/dev/null || exit 0
@@ -687,6 +732,11 @@ in
             Type = "oneshot";
             User = user;
             Group = group;
+            # The same umask as hermes-agent: `dispatch` creates the card's
+            # worktree, which agent-worker (group projects.group) has to write.
+            # Under the default 0022 its folders came out 0755 and the worker
+            # was locked out. The other units here match it for the same reason.
+            UMask = "0007";
           };
         };
         systemd.timers.hermes-board-advance = lib.mkIf cfg.autoDispatch.enable {
@@ -712,6 +762,7 @@ in
             User = user;
             Group = group;
             ExecStart = lib.getExe prWatch.package;
+            UMask = "0007";
           };
         };
         systemd.timers.hermes-pr-watch = lib.mkIf prWatch.enable {
@@ -734,6 +785,7 @@ in
             User = user;
             Group = group;
             ExecStart = lib.getExe boardWatch.scripts.backup;
+            UMask = "0007";
           };
         };
         systemd.timers.hermes-board-backup = lib.mkIf (boardWatch != null) {

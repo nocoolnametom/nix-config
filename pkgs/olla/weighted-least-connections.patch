@@ -1,0 +1,51 @@
+--- a/internal/adapter/balancer/least_connections.go
++++ b/internal/adapter/balancer/least_connections.go
+@@ -55,18 +55,43 @@
+ 	// tied collects every endpoint sharing the current minimum, not just the
+ 	// first one found, so a rotating cursor can distribute selection among
+ 	// them instead of a strict less-than always favouring registration order.
++	//
++	// Weighted by priority: an endpoint's load is (connections+1)/priority,
++	// the share it would carry if it took this request, so an endpoint with
++	// twice the priority takes twice the concurrent requests. Equal loads go
++	// to the higher priority first; only endpoints equal in both rotate.
++	// With every priority equal (the default, 100) this is plain
++	// least-connections.
+ 	tied := make([]*domain.Endpoint, 0, len(routable))
+-	minConnections := int64(-1)
++	var bestLoad, bestWeight int64 // load (connections+1) over weight
++	bestPriority := -1
+ 
+ 	for _, endpoint := range routable {
+-		connections := l.statsCollector.GetConnectionCount(endpoint.URLString)
++		load := l.statsCollector.GetConnectionCount(endpoint.URLString) + 1
++		weight := int64(endpoint.Priority)
++		if weight < 1 {
++			weight = 1
++		}
++
++		// Compare load/weight with bestLoad/bestWeight without dividing.
++		cmp := int64(-1)
++		if bestPriority != -1 {
++			cmp = load*bestWeight - bestLoad*weight
++		}
++		if cmp == 0 && endpoint.Priority != bestPriority {
++			if endpoint.Priority > bestPriority {
++				cmp = -1
++			} else {
++				cmp = 1
++			}
++		}
+ 
+ 		switch {
+-		case minConnections == -1 || connections < minConnections:
+-			minConnections = connections
++		case cmp < 0:
++			bestLoad, bestWeight, bestPriority = load, weight, endpoint.Priority
+ 			tied = tied[:0]
+ 			tied = append(tied, endpoint)
+-		case connections == minConnections:
++		case cmp == 0:
+ 			tied = append(tied, endpoint)
+ 		}
+ 	}

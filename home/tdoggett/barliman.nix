@@ -33,12 +33,80 @@ let
 
   hermesHome = config.services.hermes-agent.hermesHome;
 
+  hindsightEnabled = osConfig.services.hindsight.enable or false;
+  # Match the provider revision reviewed in Hermes's plugin catalog.
+  hindsightSource = pkgs.fetchFromGitHub {
+    owner = "vectorize-io";
+    repo = "hindsight";
+    rev = "0aca9f80ec87237756c445ac27bf9e5affdc67fe";
+    hash = "sha256-7eG12P7synJxuxZ4Dg/resCmoM+mLFcGiKjnOwOuCYQ=";
+  };
+  hindsightPlugin = "${hindsightSource}/hindsight-integrations/hermes";
+  hindsightPluginFile =
+    name:
+    pkgs.runCommand "hermes-hindsight-${name}" { } ''
+      cp ${hindsightPlugin}/${name} "$out"
+    '';
+  hindsightHost =
+    let
+      host = osConfig.services.hindsight.host;
+      connectHost =
+        if host == "0.0.0.0" then
+          "127.0.0.1"
+        else if host == "::" then
+          "::1"
+        else
+          host;
+    in
+    if lib.hasInfix ":" connectHost then "[${connectHost}]" else connectHost;
+  hindsightSettings = {
+    mode = "local_external";
+    api_url = "http://${hindsightHost}:${toString osConfig.services.hindsight.port}";
+  };
+  hindsightConfig = (pkgs.formats.json { }).generate "hermes-hindsight-config.json" hindsightSettings;
+  # Kanban lead reads the team bank; only retro retains Kanban turns to it.
+  hindsightProfiles = {
+    researcher.bank_id = "hermes-researcher";
+    worker.bank_id = "hermes-worker";
+    lead.bank_id = "hermes-build-team";
+    retro = {
+      bank_id = "hermes-build-team";
+      retain_kanban = true;
+    };
+  };
+  hindsightProfileFiles = builtins.listToAttrs (
+    lib.concatMap (
+      profile:
+      [
+        (lib.nameValuePair "profiles/${profile}/hindsight/config.json" (
+          (pkgs.formats.json { }).generate "hermes-${profile}-hindsight-config.json" (
+            hindsightSettings // hindsightProfiles.${profile}
+          )
+        ))
+      ]
+      ++
+        map
+          (name: lib.nameValuePair "profiles/${profile}/plugins/hindsight/${name}" (hindsightPluginFile name))
+          [
+            "__init__.py"
+            "plugin.yaml"
+            "config_schema.py"
+            "embedded.py"
+            "settings.py"
+            "setup.py"
+            "templates.py"
+          ]
+    ) (builtins.attrNames hindsightProfiles)
+  );
+
   # true once Hermes runs as the system `hermes` service
   # (hosts/common/optional/services/hermes-system.nix). Everything below is
   # still declared here either way: that module copies these settings, files
   # and profiles into the system service. What only fits a user service
   # (the user units, their activation steps, ~/.hermes) is switched off.
   hermesSystem = osConfig.services.hermes-system or { };
+  # Folder Hermes shares with Tom for image-prompt-loop batches (null: none).
+  imageJobsDir = osConfig.programs.image-prompt-loop.jobsDir or null;
   systemMode = hermesSystem.enable or false;
   # Where the main profile reads Tom's repos (hermes-system's project clones).
   hermesProjectsRoot = hermesSystem.projects.root or "/var/lib/hermes-projects";
@@ -64,6 +132,9 @@ let
   # as a prefix, and no `user.` (Lemonade's /models drops it for custom
   # models, and that list is what the provider forwards to).
   viaBill = model: "bill.${lib.removePrefix "user." model}";
+  # The image-restyle skill's careful critic: bill's `critic` role, a
+  # thinking vision model (a review takes minutes, not seconds).
+  imageDeepCritic = if billPrimaryLLMs != null then viaBill billPrimaryLLMs.critic else null;
   # Window bill serves its planning model with (hosts/bill/default.nix, recipeOptions)
   billContextLength = 131072;
   # Windows the Hermes-tuned models are served with (recipe_options.ctx_size
@@ -167,6 +238,34 @@ let
     browser.allow_private_urls = true;
     desktop.repo_scan_roots =
       if systemMode then [ "${hermesSystem.projects.root}/" ] else [ "~/Projects/nocoolnametom/" ];
+    # The main profile's toolsets, as chosen in the dashboard by 2026-12-08
+    # (herald_phone is the herald-push plugin's phone tools, for the Kyllene
+    # app). One leaf in the merge, so editing the list in the dashboard still
+    # wins; this is what a fresh ~/.hermes starts with.
+    platform_toolsets.cli = [
+      "a2a"
+      "browser"
+      "clarify"
+      "code_execution"
+      "computer_use"
+      "connections"
+      "context_engine"
+      "cronjob"
+      "delegation"
+      "file"
+      "herald_phone"
+      "image_gen"
+      "kanban"
+      "memory"
+      "session_search"
+      "skills"
+      "terminal"
+      "todo"
+      "tts"
+      "video"
+      "vision"
+      "web"
+    ];
   };
 in
 {
@@ -194,6 +293,9 @@ in
 
     # Hermes Agent - must be imported after inputs are available
     inputs.hermes-agent.homeManagerModules.default
+    {
+      services.hermes-agent.hermesHomeFiles = lib.mkIf hindsightEnabled hindsightProfileFiles;
+    }
   ];
 
   # The team runs on two models, so both stay loaded next to each other in
@@ -223,6 +325,10 @@ in
       environmentFile = config.sops.templates."hermes-build-team.env".path;
       # The offline lab profile (below) uses the same key file.
       envProfiles = [ "lab" ];
+      memoryProfiles = lib.optionals hindsightEnabled [
+        "lead"
+        "retro"
+      ];
       visionModel = hostPrimaryLLMs.hermesFast;
       roleModels = {
         builder = {
@@ -232,7 +338,18 @@ in
         };
         tester = fastModel;
       }
-      // lib.genAttrs [ "lead" "qa" "retro" ] (
+      // lib.optionalAttrs (billPrimaryLLMs != null) {
+        # The reviewer runs another model family (GPT-OSS) than the Qwen
+        # models that plan and build, so it tends to catch different things.
+        # Text only: screenshots go to the vision tool (visionModel).
+        qa = {
+          provider = "lemonade-local";
+          model = viaBill billPrimaryLLMs.worker;
+          # bill serves it with the same window (hosts/bill, recipeOptions).
+          contextLength = billContextLength;
+        };
+      }
+      // lib.genAttrs [ "lead" "retro" ] (
         _:
         if billPrimaryLLMs != null then
           {
@@ -378,10 +495,60 @@ in
     # banner and the gateway API, which advertises that base version to
     # clients). Label the build with the upstream release it corresponds to,
     # so version-gated clients work. Version is extracted from the flake input.
-    package = inputs.hermes-agent.packages.${pkgs.stdenv.hostPlatform.system}.default.override {
+    package = inputs.hermes-agent.packages.${pkgs.stdenv.hostPlatform.system}.default.override (args: {
       version = hermesVersion;
       distance = 0;
-    };
+      # Dashboard actions must use the Nix venv, not PM's standalone Python.
+      # Remove this source override when upstream fixes the action launcher.
+      callPackage =
+        path: callArgs:
+        let
+          result = args.callPackage path callArgs;
+        in
+        if baseNameOf (toString path) == "lib.nix" then
+          result
+          // {
+            pythonSrc = pkgs.applyPatches {
+              name = "hermes-python-source";
+              src = result.pythonSrc;
+              patches = [ ../../pkgs/hermes-agent/nix-action-python.patch ];
+            };
+          }
+        else
+          result;
+    });
+
+    extraPythonPackages = lib.optionals hindsightEnabled [
+      (import ../../pkgs/hermes-agent/hindsight-client.nix {
+        python = config.services.hermes-agent.package.python;
+        src = hindsightSource;
+      })
+    ];
+    # Hermes discovers memory providers by their exact directory name. Its
+    # extraPlugins option prefixes symlinks, so install these files by name.
+    hermesHomeFiles."plugins/hindsight/__init__.py" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "__init__.py"
+    );
+    hermesHomeFiles."plugins/hindsight/plugin.yaml" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "plugin.yaml"
+    );
+    hermesHomeFiles."plugins/hindsight/config_schema.py" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "config_schema.py"
+    );
+    hermesHomeFiles."plugins/hindsight/embedded.py" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "embedded.py"
+    );
+    hermesHomeFiles."plugins/hindsight/settings.py" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "settings.py"
+    );
+    hermesHomeFiles."plugins/hindsight/setup.py" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "setup.py"
+    );
+    hermesHomeFiles."plugins/hindsight/templates.py" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "templates.py"
+    );
+    hermesHomeFiles."hindsight/config.json" = lib.mkIf hindsightEnabled hindsightConfig;
+    settings.memory.provider = if hindsightEnabled then "hindsight" else "";
 
     # Local Lemonade through its OpenAI-compatible endpoint.
     #
@@ -500,6 +667,18 @@ in
       ];
     };
 
+    # n8n's built-in MCP server (Settings -> MCP access on feanor's n8n):
+    # workflows exposed to MCP clients. Added in the dashboard, folded in
+    # here. OAuth with dynamic client registration, so nothing
+    # goes in nix-secrets: Hermes signs in once and keeps the token in
+    # ~/.hermes/mcp-tokens/ (state, persisted with the service's home). After
+    # a fresh install, sign in again from the dashboard's MCP page.
+    settings.mcp_servers."n8n-official" = {
+      url = "https://${configVars.networking.subdomains.n8n}.${configVars.homeDomain}/mcp-server/http";
+      auth = "oauth";
+      enabled = true;
+    };
+
     # When to reach for TickTick and how to read the calendars it carries.
     # Calendars to skip come by name from nix-secrets
     # (configVars.calendars.plannerExcluded); the work calendar shares no
@@ -565,6 +744,100 @@ in
       ./skills/youtube-content/SKILL.md;
     hermesHomeFiles."skills/media/youtube-content/scripts/fetch_transcript.py" =
       ./skills/youtube-content/scripts/fetch_transcript.py;
+
+    # Restyling images (an illustration as the photo it could have been) with
+    # image-prompt-loop (hosts/common/optional/image-prompt-loop.nix), one
+    # sub-agent per image for a folder. Only where the host shares a jobs
+    # folder with Hermes.
+    hermesHomeFiles."skills/creative/image-restyle/SKILL.md" = lib.mkIf (imageJobsDir != null) ''
+      ---
+      name: image-restyle
+      description: Re-render images in another style while keeping their content, e.g. an anime picture as the real-life photograph it could have been; one image or a whole folder (one sub-agent per image). Use for "make this look real", "photoreal version of this", "restyle these images".
+      ---
+
+      # Image restyle (image-prompt-loop)
+
+      `image-prompt-loop refine` (terminal) renders on smeagol's ComfyUI, has
+      a local vision model compare each render with the reference image,
+      rewrites the prompt and renders again. Servers, key, workflow and critic
+      come from /etc/image-prompt-loop/config.toml: don't pass them.
+
+      Work in ${imageJobsDir}/<job>/ (Tom can open it too): the
+      images in `in/`, each run in `out/<image name without extension>/`.
+      Copy images Tom sends you into `in/` first.
+
+      ## One image
+
+      ```
+      image-prompt-loop refine --reference in/NAME.png \
+        --restyle "a realistic photograph of a real person, natural skin texture, real-world lighting" \
+        --model CyberRealistic_zit_v7.0_fp8.safetensors \
+        --negative "anime, illustration, drawing, cartoon, 3d render, cel shading, line art" \
+        --rounds ROUNDS --out out/NAME CRITIC
+      ```
+
+      - Change `--restyle` to what Tom asks for. The diffusion models are
+        CyberRealistic_zit_v7.0_fp8.safetensors (photographs) and
+        CielBleu_ZIT.safetensors (anime); for another, ask Tom.
+      - The size follows the reference's aspect ratio by itself.
+      - The loop stops at score 9 or after `--rounds`. stdout is the best
+        prompt; `out/NAME/log.json` has every round (prompt, score, problems,
+        image) and `best`.
+
+      ## Which critic
+
+      ${
+        if imageDeepCritic != null then
+          ''
+            - Careful (the default): `--critic-model ${imageDeepCritic} --critic-tokens 12000`
+              with `--rounds 4`. A thinking model: it spots what is still wrong
+              (eye color, cropped feet, daylight for night) and rewrites the
+              prompt to fix it. About 5 minutes a round on an idle bill.
+              bill also runs the build team's cards and Tom's chats, and three
+              models at once slow every one of them to a crawl: one careful
+              run at a time, never in parallel.
+            - Quick (when Tom asks for speed, or to try a style out): leave out
+              `--critic-model` and `--critic-tokens`, use `--rounds 6`. About
+              40 seconds a round, but a weak judge: check its result as below.
+          ''
+        else
+          ''
+            Leave out `--critic-model`; use `--rounds 6`. About 40 seconds a
+            round, but a weak judge: check its result as below.
+          ''
+      }
+      ## Check it yourself
+
+      Critics' scores are noisy; a small one has marked a correct photograph
+      down for anime features only the reference had. Look at the reference
+      and the best round with the vision tool, asking the same concrete
+      questions of both (medium, hair and eye color, clothing, pose, setting,
+      framing). If another round is better, use it. If none is right, run
+      again at most twice per image, with what you learned in `--prompt`
+      (the first prompt) or with `--vary-seed`.
+
+      ## A folder: one sub-agent per image
+
+      - Skip images whose `out/NAME/summary.json` exists, so an interrupted
+        batch carries on where it stopped.
+      - delegate_task, one child per image: one at a time with the careful
+        critic, at most 2 with the quick one (more only wait in ComfyUI's
+        queue). Children share no context, so give each a
+        complete goal: the job folder, the exact command for its image, the
+        check above, then "write out/NAME/summary.json with image, best_round,
+        score, prompt, best_image (path), problems_left, and reply with the
+        same". Its images stay in its own context.
+      - Then write `out/summary.md` (a table: image, best image path, score,
+        problems left) and give Tom that table.
+
+      ## Limits
+
+      - Only images Tom gives you; don't fetch others for this.
+      - Never change ComfyUI or Lemonade (no model loading, unloading or
+        downloads).
+      - Images and prompts stay in the job folder: never in git, kanban
+        cards, pull requests or memory.
+    '';
 
     # Approvals (YOLO on/off) are a default, not a pinned setting, so they can
     # be changed from the dashboard - see hermesDefaultConfig.
@@ -640,6 +913,7 @@ in
             cwd = "${osConfig.services.agent-worker.home}/nix-config";
           };
           approvals.mode = "off";
+          memory.provider = if hindsightEnabled then "hindsight" else "";
 
           # The worker remains the strict sandbox for coding tasks, but the
           # barliman Hermes config is also used for general research and page
@@ -672,7 +946,8 @@ in
             # fix_done, from the plugin below. An enabled plugin's tools show up
             # even when not listed; listed anyway, so this list stays complete.
             "extra_work_budget"
-          ];
+          ]
+          ++ lib.optional hindsightEnabled "memory";
 
           # Bounds the work after the fix (home/tdoggett/hermes-plugins/
           # extra-work-budget): once the worker calls fix_done, 25 more tool
@@ -858,7 +1133,7 @@ in
             api = lemonadeUrl;
             key_env = "LEMONADE_API_KEY";
           };
-          # The build team's planning model (lead, qa, retro), else the fast one.
+          # The build team's planning model (lead, retro), else the fast one.
           model =
             if billPrimaryLLMs != null then
               {
@@ -880,6 +1155,7 @@ in
             cwd = osConfig.services.agent-worker.home;
           };
           approvals.mode = "off";
+          memory.provider = if hindsightEnabled then "hindsight" else "";
           # Explicit, so toolsets added by future Hermes updates stay off.
           platform_toolsets.cli = [
             "terminal"

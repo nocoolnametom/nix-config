@@ -42,9 +42,11 @@ in
     "hosts/common/optional/gpg-agent.nix" # GPG-Agent with SSH support
     "hosts/common/optional/services/agent-worker.nix" # Low-privilege user for the coding agent's shell (PLAN.md)
     "hosts/common/optional/services/hermes-system.nix" # Hermes as a system service; off until services.hermes-system.enable
+    "hosts/common/optional/services/hindsight.nix" # Local Hindsight memory server
     "hosts/common/optional/services/comin.nix" # follows this repo's main branch from GitHub and switches to it
     "hosts/common/optional/services/openssh.nix"
     "hosts/common/optional/services/lemonade.nix" # Lemonade wiring: catalog, keys, snapshots
+    "hosts/common/optional/services/olla.nix" # pool.<model>: shared models on whichever of barliman/bill is less busy
     "hosts/common/optional/services/open-webui.nix"
     "hosts/common/optional/services/obscura-web-loader.nix"
     "hosts/common/optional/services/podman.nix"
@@ -72,6 +74,11 @@ in
   # Caption and critic models come from my-sd-models' machinePrimaryLLMs/barliman.nix.
   programs.image-prompt-loop.captionModel = pkgs.my-sd-models.machinePrimaryLLMs.barliman.caption;
   programs.image-prompt-loop.criticModel = pkgs.my-sd-models.machinePrimaryLLMs.barliman.critic;
+  # Hermes runs it too (its image-restyle skill), with a shared batch folder
+  # inside its state directory, the only place its sandbox can write.
+  programs.image-prompt-loop.users = [ "hermes" ];
+  programs.image-prompt-loop.jobsDir = "/var/lib/hermes/image-jobs";
+  programs.image-prompt-loop.jobsDirOwner = "hermes";
 
   # Native OIDC login through Kanidm (Authentik retires with cirdan).
   services.ssoProvider.openwebui = "kanidm-oidc";
@@ -104,7 +111,22 @@ in
     "bill.Ternary-Bonsai-2-27B-GGUF-Q2_0"
     "bill.Huihui-Qwen3.8-27B-abliterated-GGUF-Q6_K"
     "bill.Qwen3.5-9B-Defiant-Fable-GGUF-Q8_0"
+    # Bill only: barliman can't hold it beside the stock Qwen4.
+    "bill.Qwen4-35B-A3B-Unbound-Q6_K-GGUF"
+    # Served by both hosts (services.olla.lemonadePool, below): runs on
+    # whichever is less busy. bill.<id> above still means bill only.
+    "pool.Qwen4-35B-A3B-Q8_0-GGUF"
   ];
+
+  # Models defined identically in both hosts' my-sd-models catalogs are
+  # offered as pool.<id> (hosts/common/optional/services/olla.nix).
+  services.olla.lemonadePool.peers = [ "bill" ];
+  # A third of bill's weight (100), matching Qwen4's slots there (three at
+  # once): bill fills its three before this host gets one. Not for speed
+  # (Qwen4 runs as fast here as on bill) but for room: here a pooled model
+  # and Hermes's local 27B can't both stay loaded, and each swap costs a
+  # reload.
+  services.olla.backends.barliman.priority = 33;
 
   # Lemonade's cloud backend forwards chat only. Audio goes directly to Bill.
   # Both hosts already share this API key; the
@@ -115,8 +137,9 @@ in
     '';
     restartUnits = [ "lemond.service" ];
   };
-  systemd.services.lemond.serviceConfig.EnvironmentFile = lib.mkForce [
-    config.sops.templates."lemonade.env".path
+  # Added to lemonade.nix's lemonade.env (systemd lists concatenate), and to
+  # the pool's key from olla.nix.
+  systemd.services.lemond.serviceConfig.EnvironmentFile = [
     config.sops.templates."lemonade-bill.env".path
   ];
 

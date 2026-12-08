@@ -70,8 +70,7 @@ in
 
     ip = mkOption {
       type = types.str;
-      default = "192.168.0.168";
-      example = "192.168.0.168";
+      example = "192.0.2.10";
       description = "IP address of the Sauron Windows PC";
     };
 

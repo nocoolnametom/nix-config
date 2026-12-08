@@ -19,22 +19,27 @@ URLs, are set in `hosts/common/optional/image-prompt-loop.nix` (the
 
 ## Configuration
 
-The tool reads `~/.config/image-prompt-loop/config.toml` by default, or
-`$XDG_CONFIG_HOME/image-prompt-loop/config.toml` when `XDG_CONFIG_HOME` is set.
-Use `--config PATH` after a subcommand, or `IMAGE_PROMPT_LOOP_CONFIG`, to choose
-another file. Values are read from a `[defaults]` table. Command-line flags
-override file values, file values override environment variables, and
-environment variables override built-in defaults.
+The tool reads `/etc/image-prompt-loop/config.toml` (written by the NixOS
+module, the same for every account), then the user's
+`~/.config/image-prompt-loop/config.toml` (or
+`$XDG_CONFIG_HOME/image-prompt-loop/config.toml`), whose keys override the
+system file's. Use `--config PATH` after a subcommand, or
+`IMAGE_PROMPT_LOOP_CONFIG`, to choose another user file. Values are read from a
+`[defaults]` table. Command-line flags override file values, file values
+override environment variables, and environment variables override built-in
+defaults.
 
 ```toml
 [defaults]
 ollama_url = "http://<llm-host>:13305"
+api_key_file = "/run/secrets/<lemonade-key>"   # bearer key for ollama_url
 caption_model = "<caption-model-name>"
 critic_model = "<critic-model-name>"
 backend = "comfyui"
 comfyui_url = "http://<smeagol-host>:8188"
 invokeai_url = "http://<smeagol-host>:9090"
 template = "comfyui-workflow.json"
+model = "<diffusion-model>.safetensors"         # fills %MODEL%
 rounds = 5
 target_score = 9
 ```
@@ -72,6 +77,11 @@ Styles: `sd`, `booru`, `descriptive`, `straightforward`.
 `examples/comfyui-sdxl-api.json` is a minimal SDXL workflow. Set its
 `ckpt_name` before using it.
 
+`examples/comfyui-zimage-turbo-api.json` is a Z-Image Turbo workflow with
+more slots: `%MODEL%` takes `--model` (the diffusion model's file name), and
+`%WIDTH%`/`%HEIGHT%` take `--size WxH`. The default, `--size auto`, is about a
+megapixel in the reference image's aspect ratio (PNG or JPEG), or 1024x1024.
+
 ```bash
 image-prompt-loop refine --backend comfyui --template my-workflow-api.json \
   --prompt "a red fox sitting in fresh snow, morning light, photograph" --rounds 5
@@ -101,6 +111,34 @@ image-prompt-loop refine --backend comfyui --template my-workflow-api.json \
 
 Without `--prompt`, JoyCaption writes the first prompt from the reference. The
 critic then compares each result against the reference.
+
+### Restyle a reference image
+
+```bash
+image-prompt-loop refine --reference anime.png \
+  --restyle "a realistic photograph of a real person, natural skin texture, real-world lighting" \
+  --model CyberRealistic_zit_v7.0_fp8.safetensors \
+  --negative "anime, illustration, drawing, cartoon, 3d render, cel shading, line art"
+```
+
+`--restyle` keeps the reference's content (subjects, colors, clothing, pose,
+setting, framing) but asks for another style. The critic writes the first
+prompt in the target style, and then judges each result on content against
+the reference and on style against the target. It gets each image in its own
+labelled message and first names the result's medium (`candidate_medium` in
+the log): given both images at once, small critics described the reference's
+style as the result's.
+
+### Critics
+
+From the second round on, every review gets the previous round's problems
+and checks each one again, so a problem is either still listed or moves to
+`matches`. A thinking vision model (Qwen 4, say) makes a much better critic:
+it notices the eye color, the crop or the time of day being wrong, and its
+rewrite targets them. It spends most of its tokens thinking before it
+answers, so give it room: `--critic-model <model> --critic-tokens 12000`.
+With the default 1500 its replies come back empty or cut off. Expect minutes
+per review instead of seconds.
 
 ## Output
 

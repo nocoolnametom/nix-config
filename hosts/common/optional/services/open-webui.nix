@@ -74,8 +74,9 @@ let
   # Declared tools: open-webui-tools/declare-tools.py, run with Open WebUI's
   # own Python modules against its database.
   owuPackage = config.services.open-webui.package;
-  owuDependencies = owuPackage.dependencies or [ ];
-  owuPython = (builtins.head owuDependencies).pythonModule;
+  # The interpreter the package was built with; the module path comes from
+  # its launcher at run time (declare-tools.py, use_open_webui_path).
+  owuPython = (builtins.head owuPackage.dependencies).pythonModule;
   # Lemonade servers by model-id prefix: this host's, and the cloud providers
   # it forwards to (a model `bill.X` is X on the provider named bill).
   lemonadeCloudProviders =
@@ -311,7 +312,13 @@ in
     lib.mkIf (config.services.open-webui.enable && config.services.open-webui.declaredTools != { })
       {
         description = "Install the Nix-declared Open WebUI tools";
-        wantedBy = [ "open-webui.service" ];
+        # open-webui.service: runs at each start of it. multi-user.target: a
+        # switch starts new units only when a target wants them, so without it
+        # a deploy would not run this until Open WebUI next restarts.
+        wantedBy = [
+          "open-webui.service"
+          "multi-user.target"
+        ];
         after = [ "open-webui.service" ];
         bindsTo = [ "open-webui.service" ];
         inherit (config.systemd.services.open-webui) environment;
@@ -325,9 +332,11 @@ in
           StateDirectory = "open-webui";
           WorkingDirectory = config.services.open-webui.stateDir;
           inherit (config.systemd.services.open-webui.serviceConfig) EnvironmentFile;
-          # What bin/open-webui's wrapper sets, which importing its modules needs.
+          # What bin/open-webui's wrappers set up, which importing its modules
+          # needs: the module path (read from the inner wrapper), and the outer
+          # wrapper's variables.
           Environment = [
-            "PYTHONPATH=${owuPackage}/${owuPython.sitePackages}:${owuPython.pkgs.makePythonPath owuDependencies}"
+            "OPEN_WEBUI_WRAPPED=${owuPackage}/bin/.open-webui-wrapped"
             "FRONTEND_BUILD_DIR=${owuPackage.frontend}/share/open-webui"
             "PYTHONNOUSERSITE=true"
           ];
@@ -335,6 +344,12 @@ in
           TimeoutStartSec = "15min";
         };
       };
+
+  services.systemd-failure-alert.additional-services = lib.mkIf (
+    config.services.systemd-failure-alert.enable
+    && config.services.open-webui.enable
+    && config.services.open-webui.declaredTools != { }
+  ) [ "open-webui-declared-tools" ];
 
   # The upstream preStart migration exits early once data/ exists. Run this as
   # a separate command so that its exit cannot skip configuration reconciliation.

@@ -30,8 +30,10 @@
 #  With --comment it replies on the branch's open pull request instead (the
 #  `git_pr_reply` tool). Every pull request it opens or updates is recorded
 #  for `hermes-pr-watch` (prWatch), which hands review comments from the
-#  listed reviewers only back to a follow-up card after a quiet spell, stops
-#  after a few rounds, and creates a retrospective card on merge or close.
+#  listed reviewers only back to a follow-up card after a quiet spell, hands
+#  a pull request that stopped merging (conflicts with its base) to a card
+#  that merges the base in, stops after a few rounds of either, and creates
+#  a retrospective card on merge or close.
 #
 #  Note the service user itself can mint App tokens, so for the unsandboxed
 #  main profile these rules are its SOUL's, not this tool's.
@@ -322,6 +324,7 @@ let
     runtimeInputs = [
       pkgs.coreutils
       pkgs.curl
+      pkgs.git
       pkgs.jq
       hermesPkg
     ];
@@ -391,6 +394,55 @@ let
         if [ -n "$fu" ] && jq -e --arg id "$fu" 'any(.[]; .id == $id and (.status | IN("done", "archived") | not))' <<<"$board" >/dev/null; then
           continue
         fi
+
+        # Conflicts with the base branch (commits landed there meanwhile): a
+        # card merges it in, keeping what the pull request set out to do.
+        # GitHub works mergeability out in the background; until then the
+        # state is "unknown", and the next run looks again.
+        if [ "$(jq -r '.mergeable_state // empty' <<<"$pr")" = dirty ]; then
+          repo_path=$(jq -r .repo_path <<<"$rec") branch=$(jq -r .branch <<<"$rec")
+          base_ref=$(jq -r .base.ref <<<"$pr") title=$(jq -r .title <<<"$pr")
+          tip=$(api "$base/git/ref/heads/$base_ref" | jq -r '.object.sha // empty') && [ -n "$tip" ] \
+            || { echo "$slug#$n: could not read $base_ref" >&2; rc=1; continue; }
+          [ "$(jq -r '.conflict_tip // empty' <<<"$rec")" = "$tip" ] && continue
+          # The card has no network, so it merges the clone's origin/$base_ref:
+          # wait until the host's fetch (hermes-projects-sync) has brought $tip.
+          if [ -d "$repo_path" ] && ! git -c safe.directory='*' -C "$repo_path" \
+            merge-base --is-ancestor "$tip" "origin/$base_ref" 2>/dev/null; then
+            echo "$slug#$n: conflicts with $base_ref; waiting for the clone to fetch ''${tip:0:8}"
+            continue
+          fi
+          round=$(( $(jq -r '.conflict_rounds // 0' <<<"$rec") + 1 ))
+          if [ "$round" -gt "$max_rounds" ] || [ ! -d "$repo_path" ]; then
+            why="it conflicts with $base_ref again after $max_rounds merge rounds"
+            [ -d "$repo_path" ] || why="it conflicts with $base_ref and the card's clone $repo_path is gone"
+            id=$(card "PR $slug#$n needs Tom: $why" "$profile" "pr-$slug-$n-conflict-stuck-''${tip:0:12}" --initial-status blocked <<EOF
+      Pull request $url (branch $branch, from card $origin_card): $why ($base_ref is at ''${tip:0:8}). Not handed to a worker; Tom decides whether to merge $base_ref into it by hand, close it, or start it again from $base_ref.
+      EOF
+            ) || { rc=1; continue; }
+            save "$f" --arg tip "$tip" '.conflict_tip = $tip'
+            echo "$slug#$n: conflicts, blocked on Tom ($id): $why"
+            continue
+          fi
+          id=$(card "Merge conflicts: $slug#$n (round $round)" "$profile" "pr-$slug-$n-conflict-''${tip:0:12}" --workspace "dir:$repo_path" <<EOF
+      Pull request $url ("$title", branch $branch in $repo_path, this card's workspace) no longer merges: commits landed on $base_ref after the branch left it, and they conflict with it. Bring $base_ref in and resolve the conflicts so the pull request still does what it set out to do. Card $origin_card opened it; read that card with kanban_show first, to know what the change is for.
+
+      1. Don't fetch (this shell has no network): the host keeps origin/$base_ref current, and it already holds $base_ref's tip, ''${tip:0:8}. Work on $branch.
+      2. Merge, don't rebase: \`git merge origin/$base_ref\`. git_publish only pushes fast-forwards, so a rebased branch would be refused.
+      3. Resolve each conflict so both sides survive: keep $base_ref's newer changes and carry the pull request's change over onto them. Where the two truly contradict, keep $base_ref's version, adapt the pull request's change to it, and say so in your result. Never drop the pull request's changes just to make a conflict go away, and never undo $base_ref's.
+      4. Commit the merge (git's default merge message is fine), run the checks AGENTS.md names, and publish with git_publish (same branch; it updates the pull request). Then say what you did on the pull request with git_pr_reply (repo_path $repo_path, branch $branch, no reply_to).
+      5. If a conflict can't be resolved without guessing what Tom wants, don't publish: abort the merge (\`git merge --abort\`) and finish with a result that names the files and the decision needed.
+
+      Your result: each conflicted file and how you combined the two sides, the checks you ran, and the merge commit.
+      EOF
+          ) || { rc=1; continue; }
+          save "$f" --arg tip "$tip" --arg id "$id" --argjson r "$round" \
+            '.conflict_tip = $tip | .followups += [$id] | .conflict_rounds = $r'
+          echo "$slug#$n: conflicts with $base_ref, card $id (round $round)"
+          wake=true
+          continue
+        fi
+
         (( $(date +%s) - $(jq -r .pushed <<<"$rec") >= quiet )) || continue
 
         # Comments from the listed reviewers only: the repository may be
@@ -400,13 +452,17 @@ let
         general=$(api "$base/issues/$n/comments?per_page=100") || { rc=1; continue; }
         new=$(jq -n --argjson who "$reviewers" --argjson seen "$(jq -c '.handled // []' <<<"$rec")" \
           --argjson inline "$inline" --argjson reviews "$reviews" --argjson general "$general" '
+          def at: (.updated_at // .submitted_at // .created_at // "1970-01-01T00:00:00Z") | fromdateiso8601;
           [ ($inline[] | {key: "rc:\(.id)", kind: "inline review comment", id, author: .user.login,
-                         where: "\(.path):\(.line // .original_line // "?")", body, reply: true}),
+                         where: "\(.path):\(.line // .original_line // "?")", body, reply: true, at: at}),
             ($reviews[] | select((.body // "") != "") | {key: "rv:\(.id)", kind: "review (\(.state))", id,
-                         author: .user.login, where: "", body, reply: false}),
-            ($general[] | {key: "ic:\(.id)", kind: "comment", id, author: .user.login, where: "", body, reply: false}) ]
+                         author: .user.login, where: "", body, reply: false, at: at}),
+            ($general[] | {key: "ic:\(.id)", kind: "comment", id, author: .user.login, where: "", body, reply: false, at: at}) ]
           | map(select(.author | IN($who[])) | select(.key | IN($seen[]) | not))')
         [ "$(jq length <<<"$new")" -gt 0 ] || continue
+        # Quiet after the newest comment too, so Tom can add his own comments
+        # to a review (Copilot's, say) and they go to the same round.
+        (( $(date +%s) - $(jq 'map(.at) | max' <<<"$new") >= quiet )) || continue
         keys=$(jq -c 'map(.key)' <<<"$new")
         round=$(( $(jq -r '.rounds // 0' <<<"$rec") + 1 ))
         repo_path=$(jq -r .repo_path <<<"$rec") branch=$(jq -r .branch <<<"$rec")
@@ -531,8 +587,9 @@ in
         description = ''
           Watch the pull requests git_publish opens (hermes-pr-watch): after a
           quiet spell, hand new comments from `reviewers` to a follow-up card
-          in the same clone, and on merge or close create a retrospective
-          card. In system mode hermes-system.nix runs it as a timer; on its
+          in the same clone; when one conflicts with its base branch, hand it
+          to a card that merges the base in; and on merge or close create a
+          retrospective card. In system mode hermes-system.nix runs it as a timer; on its
           own this module only builds the script (`prWatch.package`).
         '';
       };
@@ -553,12 +610,12 @@ in
       quietMinutes = lib.mkOption {
         type = lib.types.ints.positive;
         default = 10;
-        description = "Wait this long after the last push before collecting comments (automated reviews take a few minutes).";
+        description = "Wait this long after the last push, and after the newest new comment, before handing comments to a card (automated reviews take a few minutes, and the human may add to them).";
       };
       maxRounds = lib.mkOption {
         type = lib.types.ints.positive;
         default = 3;
-        description = "Follow-up cards per pull request; after that, new comments go to a blocked card for the human.";
+        description = "Follow-up cards per pull request, counted separately for review comments and for conflicts; after that, they go to a blocked card for the human.";
       };
       retroAssignee = lib.mkOption {
         type = lib.types.nullOr lib.types.str;

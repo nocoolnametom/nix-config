@@ -40,9 +40,11 @@
       "/var/lib/docker"
       "/var/lib/fwupd" # LVFS firmware client: pending.db holds queued updates applied at reboot
       "/var/lib/hermes"
+      "/var/lib/hindsight"
       "/var/lib/nixos"
       "/var/lib/nixpkgs-downgrade-guard" # newest nixpkgs ever activated here
       "/var/lib/ollama"
+      "/var/lib/postgresql"
       {
         directory = "/var/lib/private/open-webui";
         mode = "0700";

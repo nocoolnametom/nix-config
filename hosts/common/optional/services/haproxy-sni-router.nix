@@ -9,7 +9,7 @@
 # HAProxy SNI-based router for bombadil
 # Routes traffic based on SNI hostname without terminating TLS:
 # - Friend domains → bombadil nginx (localhost:8080/8443)
-# - Homelab domains → estel Caddy (10.100.0.2:80/443 via WireGuard)
+# - Homelab domains → estel Caddy (its WireGuard address, ports 80/443)
 
 let
   hostName = config.networking.hostName;
