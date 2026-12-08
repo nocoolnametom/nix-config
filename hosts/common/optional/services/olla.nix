@@ -100,7 +100,9 @@ in
     # one of them: started together (every deploy that restarts either),
     # Lemonade finds the pool empty and keeps it empty. So after either
     # starts, wait until Olla lists models, then have Lemonade discover them
-    # again (POST /v1/cloud/auth refreshes a provider's model list).
+    # again. Registering the provider anew with the same settings
+    # (POST /v1/install) does that; POST /v1/cloud/auth would too, but it
+    # refuses (409) while LEMONADE_POOL_API_KEY is set.
     systemd.services.lemonade-pool-refresh = {
       description = "Refresh Lemonade's pool.* models from Olla";
       wantedBy = [
@@ -123,10 +125,10 @@ in
         for _ in $(seq 60); do
           if curl -sf "$olla/olla/proxy/v1/models" | jq -e '.data | length > 0' >/dev/null; then
             curl -sf -H "Authorization: Bearer $key" -H "Content-Type: application/json" \
-              -d "$(jq -n --arg key "$key" '{provider: "pool", api_key: $key, allow_insecure_http: true}')" \
-              "$lemonade/v1/cloud/auth" >/dev/null &&
-              curl -sf -H "Authorization: Bearer $key" "$lemonade/api/v1/models" |
-              jq -e 'any(.data[]; .id | startswith("pool."))' >/dev/null &&
+              -d "$(jq -n --arg url "$olla/olla/proxy/v1" \
+                '{backend: "cloud", provider: "pool", base_url: $url, allow_insecure_http: true}')" \
+              "$lemonade/v1/install" |
+              jq -e '.models_discovered > 0' >/dev/null &&
               { echo "pool models listed"; exit 0; }
           fi
           sleep 5
