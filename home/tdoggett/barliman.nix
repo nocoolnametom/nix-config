@@ -59,10 +59,14 @@ let
           host;
     in
     if lib.hasInfix ":" connectHost then "[${connectHost}]" else connectHost;
-  hindsightConfig = (pkgs.formats.json { }).generate "hermes-hindsight-config.json" {
+  hindsightSettings = {
     mode = "local_external";
     api_url = "http://${hindsightHost}:${toString osConfig.services.hindsight.port}";
   };
+  hindsightConfig = (pkgs.formats.json { }).generate "hermes-hindsight-config.json" hindsightSettings;
+  hindsightResearcherConfig =
+    (pkgs.formats.json { }).generate "hermes-researcher-hindsight-config.json"
+      (hindsightSettings // { bank_id = "hermes-researcher"; });
 
   # true once Hermes runs as the system `hermes` service
   # (hosts/common/optional/services/hermes-system.nix). Everything below is
@@ -478,6 +482,28 @@ in
       hindsightPluginFile "templates.py"
     );
     hermesHomeFiles."hindsight/config.json" = lib.mkIf hindsightEnabled hindsightConfig;
+    hermesHomeFiles."profiles/researcher/plugins/hindsight/__init__.py" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "__init__.py"
+    );
+    hermesHomeFiles."profiles/researcher/plugins/hindsight/plugin.yaml" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "plugin.yaml"
+    );
+    hermesHomeFiles."profiles/researcher/plugins/hindsight/config_schema.py" =
+      lib.mkIf hindsightEnabled (hindsightPluginFile "config_schema.py");
+    hermesHomeFiles."profiles/researcher/plugins/hindsight/embedded.py" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "embedded.py"
+    );
+    hermesHomeFiles."profiles/researcher/plugins/hindsight/settings.py" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "settings.py"
+    );
+    hermesHomeFiles."profiles/researcher/plugins/hindsight/setup.py" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "setup.py"
+    );
+    hermesHomeFiles."profiles/researcher/plugins/hindsight/templates.py" = lib.mkIf hindsightEnabled (
+      hindsightPluginFile "templates.py"
+    );
+    hermesHomeFiles."profiles/researcher/hindsight/config.json" =
+      lib.mkIf hindsightEnabled hindsightResearcherConfig;
     settings.memory.provider = if hindsightEnabled then "hindsight" else "";
 
     # Local Lemonade through its OpenAI-compatible endpoint.
@@ -1054,6 +1080,7 @@ in
             cwd = osConfig.services.agent-worker.home;
           };
           approvals.mode = "off";
+          memory.provider = if hindsightEnabled then "hindsight" else "";
           # Explicit, so toolsets added by future Hermes updates stay off.
           platform_toolsets.cli = [
             "terminal"

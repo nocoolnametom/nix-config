@@ -61,7 +61,12 @@ let
   hermesCommon = import (inputs.hermes-agent + /nix/moduleCommon.nix) { inherit lib; };
   hermesBin = lib.getExe' (hermesCommon.effectivePackage svc) "hermes";
   hindsightFiles = lib.filterAttrs (
-    name: _: name == "hindsight/config.json" || lib.hasPrefix "plugins/hindsight/" name
+    name: _:
+    name == "hindsight/config.json"
+    || lib.hasPrefix "plugins/hindsight/" name
+    || name == "profiles/researcher/config.yaml"
+    || name == "profiles/researcher/hindsight/config.json"
+    || lib.hasPrefix "profiles/researcher/plugins/hindsight/" name
   ) hm.hermesHomeFiles;
   runAsHermes = "${pkgs.util-linux}/bin/runuser -u ${user} --";
   fromHome = config.users.users.${cfg.fromUser}.home;

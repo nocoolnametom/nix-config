@@ -7,6 +7,11 @@
 let
   hostName = config.networking.hostName;
   models = pkgs.my-sd-models.machinePrimaryLLMs.${hostName};
+  planningRecipe =
+    if lib.hasPrefix "user." models.planning || lib.hasPrefix "builtin." models.planning then
+      models.planning
+    else
+      "builtin.${models.planning}";
   lemonadeUrl = "http://127.0.0.1:${toString config.hardware.amd-npu.lemonade.port}";
   rerankerModel = "bge-reranker-v2-m3-GGUF";
 in
@@ -35,6 +40,8 @@ in
       };
 
       hardware.amd-npu.lemonade.models = [ rerankerModel ];
+      # Consolidation prompts exceed Lemonade's 4096-token default.
+      hardware.amd-npu.lemonade.recipeOptions.${planningRecipe}.ctx_size = lib.mkDefault 32768;
 
       sops.secrets."homelab/lemonade/api-key" = { };
       sops.templates."hindsight.env" = {
