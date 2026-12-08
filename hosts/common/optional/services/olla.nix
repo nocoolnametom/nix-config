@@ -89,12 +89,53 @@ in
       restartUnits = [ "lemond.service" ];
     };
 
-    # Lemonade lists a provider's models when it starts; with Olla up first,
-    # the pool.* models are there from the start.
     systemd.services.lemond = {
       wants = [ "olla.service" ];
       after = [ "olla.service" ];
       serviceConfig.EnvironmentFile = [ config.sops.templates."lemonade-pool.env".path ];
+    };
+
+    # Lemonade asks a provider for its models once, when it starts, but Olla
+    # only knows them once its backends answer, and this host's Lemonade is
+    # one of them: started together (every deploy that restarts either),
+    # Lemonade finds the pool empty and keeps it empty. So after either
+    # starts, wait until Olla lists models, then have Lemonade discover them
+    # again (POST /v1/cloud/auth refreshes a provider's model list).
+    systemd.services.lemonade-pool-refresh = {
+      description = "Refresh Lemonade's pool.* models from Olla";
+      wantedBy = [
+        "lemond.service"
+        "olla.service"
+      ];
+      after = [
+        "lemond.service"
+        "olla.service"
+      ];
+      path = [
+        pkgs.curl
+        pkgs.jq
+      ];
+      script = ''
+        key=$(cat ${apiKey})
+        olla=http://127.0.0.1:${toString config.services.olla.port}
+        lemonade=http://127.0.0.1:${lemonadePort}
+        # Olla checks its backends every 30 s; allow a few rounds.
+        for _ in $(seq 60); do
+          if curl -sf "$olla/olla/proxy/v1/models" | jq -e '.data | length > 0' >/dev/null; then
+            curl -sf -H "Authorization: Bearer $key" -H "Content-Type: application/json" \
+              -d "$(jq -n --arg key "$key" '{provider: "pool", api_key: $key, allow_insecure_http: true}')" \
+              "$lemonade/v1/cloud/auth" >/dev/null &&
+              curl -sf -H "Authorization: Bearer $key" "$lemonade/api/v1/models" |
+              jq -e 'any(.data[]; .id | startswith("pool."))' >/dev/null &&
+              { echo "pool models listed"; exit 0; }
+          fi
+          sleep 5
+        done
+        echo "Olla or Lemonade did not list pool models within 5 minutes" >&2
+        exit 1
+      '';
+      # Not oneshot: a deploy would wait for it (up to 5 minutes).
+      serviceConfig.Type = "simple";
     };
   };
 }
