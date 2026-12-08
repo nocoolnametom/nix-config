@@ -6,9 +6,9 @@ Local override of the bundled hermes-agent youtube-content helper (bundled
 version 1.0.0, hermes-agent v0.23.6). Additions over the bundled script:
 
   * HTTP 429 / rate-limit retries with exponential backoff (--retries, --backoff);
-  * auto-caption fallback: a per-language failure retries once with no
-    language, so auto-generated captions are used when no manual subtitles
-    exist for the requested language;
+  * auto-caption fallback: when no requested language is available, the
+    API is retried once with no language, so auto-generated captions are
+    used (reported with the language YouTube actually picked);
   * direct caption fallback: if the transcript API still fails (still
     rate-limited, or the API is the blocked path), fetch the caption track
     straight from the watch page (timedtext XML/JSON3) and parse it;
@@ -29,6 +29,7 @@ Use the isolated helper interpreter prepared by this skill's setup section.
 """
 
 import argparse
+import html as html_module
 import json
 import re
 import sys
@@ -87,8 +88,14 @@ def _api_fetch(video_id: str, languages):
         fetched = api.fetch(video_id, languages=languages)
         language = languages[0]
     else:
+        # No language: take the first available transcript and report its
+        # real language. Older releases expose .language_code on the fetched
+        # object; newer ones on .transcript.language.
         fetched = api.fetch(video_id)
-        language = None
+        language = (getattr(fetched, "language_code", None)
+                    or getattr(getattr(fetched, "transcript", None),
+                               "language", None)
+                    or None)
 
     segments = []
     for snippet in fetched:
@@ -111,14 +118,19 @@ def fetch_via_api(video_id: str, languages, retries: int, backoff: float):
 
     Returns (segments, language, last_error).
     """
-    attempts = list(languages or [None])
+    # Each requested language, then one final no-language attempt: it
+    # selects the first available transcript (auto captions included) and
+    # reports the language it actually picked.
+    attempts = list(languages or []) + [None]
     last_error = None
     for language in attempts:
         lang_list = [language] if language else None
         for attempt in range(retries + 1):
             try:
-                segments, _ = _api_fetch(video_id, lang_list)
-                return segments, language, None
+                segments, fetched_language = _api_fetch(video_id, lang_list)
+                # When no language was requested, trust the API's answer
+                # over our own guess.
+                return segments, (language if language else fetched_language), None
             except Exception as e:  # noqa: BLE001 - all API errors funnel here
                 last_error = e
                 if attempt < retries and is_rate_limited(e):
@@ -131,26 +143,77 @@ def fetch_via_api(video_id: str, languages, retries: int, backoff: float):
     return None, None, last_error
 
 
-def _caption_track_url(watch_page: str) -> str | None:
-    """Pull a timedtext caption URL (XML or JSON3) out of a watch page."""
+def _strip_srv3(url: str) -> str:
+    """Drop ?fmt=srv3/&fmt=srv3 so the track is served as classic XML.
+
+    srv3's <p t=... d=...> markup is not what _parse_xml_captions expects,
+    and upstream youtube-transcript-api strips the parameter the same way.
+    Only the fmt parameter is dropped, so the remaining query (with its
+    original percent escapes) is preserved verbatim.
+    """
+    parts = urllib.parse.urlsplit(url)
+    if not parts.query:
+        return url
+    kept = []
+    for param in parts.query.split("&"):
+        parsed = urllib.parse.parse_qsl(param, keep_blank_values=True)
+        if parsed and parsed[0] == ("fmt", "srv3"):
+            continue  # drop fmt=srv3; keep everything else verbatim
+        kept.append(param)
+    return urllib.parse.urlunsplit(
+        (parts.scheme, parts.netloc, parts.path,
+         "&".join(kept), parts.fragment))
+
+
+def _pick_caption_track(watch_page: str, languages):
+    """Pick a caption track from a watch page.
+
+    Returns (url, language_code, last_error). Tracks are matched against
+    the requested language preference order (first requested, then
+    fallback); when nothing matches (or no language was requested) the
+    first track is used, in each case with its real languageCode.
+    """
     html = urllib.request.urlopen(watch_page, timeout=30).read().decode(
         "utf-8", errors="replace")
+    tracks = None
     # Newer watch pages carry the full captionTracks array inline. Locate the
     # opening bracket and let json's decoder read exactly that array, whatever
-    # follows it.
+    # follows it. The JSON is already URL-decoded, so keep the baseUrl as-is;
+    # only percent-decoding it would turn %20 into a space urlopen rejects
+    # and %26 into a query separator.
     match = re.search(r'"captionTracks"\s*:\s*\[', html)
     if match:
         try:
             tracks, _ = json.JSONDecoder().raw_decode(html[match.end() - 1:])
-            if tracks:
-                return urllib.parse.unquote(tracks[0].get("baseUrl", ""))
         except json.JSONDecodeError:
-            pass
-    # Fallback: a raw timedtext link in the page.
-    match = re.search(r'href="([^"]*timedtext[^"]*)"', html)
-    if match:
-        return urllib.parse.unquote(match.group(1))
-    return None
+            tracks = None
+    if not tracks:
+        # Fallback: a raw timedtext link in the page (HTML-escaped, so
+        # decode HTML entities rather than URL escapes).
+        match = re.search(r'href="([^"]*timedtext[^"]*)"', html)
+        if not match:
+            return None, None, RuntimeError(
+                "no caption track found on the watch page (transcripts "
+                "may be disabled)")
+        track = {"baseUrl": html_module.unescape(match.group(1))}
+        tracks = [track]
+
+    def track_lang(track):
+        return track.get("languageCode") or track.get("language") or None
+
+    preferred = [lang for lang in (languages or []) if lang]
+    chosen = None
+    for wanted in preferred:
+        for track in tracks:
+            if track_lang(track) == wanted:
+                chosen = track
+                break
+        if chosen:
+            break
+    if chosen is None:
+        chosen = tracks[0]
+    url = _strip_srv3(chosen.get("baseUrl", ""))
+    return url, track_lang(chosen), None
 
 
 def _parse_xml_captions(payload: bytes) -> list:
@@ -203,11 +266,9 @@ def fetch_direct(video_id: str, languages):
     """
     watch = f"https://www.youtube.com/watch?v={video_id}&hl=en"
     try:
-        url = _caption_track_url(watch)
+        url, language, err = _pick_caption_track(watch, languages)
         if not url:
-            return None, None, RuntimeError(
-                "no caption track found on the watch page (transcripts "
-                "may be disabled)")
+            return None, None, err
         payload = urllib.request.urlopen(url, timeout=30).read()
         if payload.lstrip()[:1] == b"{":
             segments = _parse_json3_captions(payload)
@@ -215,7 +276,7 @@ def fetch_direct(video_id: str, languages):
             segments = _parse_xml_captions(payload)
         if not segments:
             return None, None, RuntimeError("caption track was empty")
-        return segments, (languages or [None])[0], None
+        return segments, language, None
     except Exception as e:  # noqa: BLE001
         return None, None, e
 
