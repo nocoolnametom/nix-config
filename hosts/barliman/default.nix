@@ -129,8 +129,9 @@ in
     '';
     restartUnits = [ "lemond.service" ];
   };
-  systemd.services.lemond.serviceConfig.EnvironmentFile = lib.mkForce [
-    config.sops.templates."lemonade.env".path
+  # Added to lemonade.nix's lemonade.env (systemd lists concatenate), and to
+  # the pool's key from olla.nix.
+  systemd.services.lemond.serviceConfig.EnvironmentFile = [
     config.sops.templates."lemonade-bill.env".path
   ];
 

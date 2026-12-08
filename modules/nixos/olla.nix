@@ -93,8 +93,12 @@ let
         {
           inherit name;
           inherit (b) url type priority;
-          check_interval = "10s";
-          check_timeout = "5s";
+          # Generous: a server busy loading a model can take several seconds
+          # to answer its health check, and a timed-out check takes the
+          # backend out of rotation (seen with Lemonade: 5 s while loading a
+          # 35B model, against a 5 s timeout).
+          check_interval = "30s";
+          check_timeout = "20s";
           model_filter.include = cfg.models;
         }
         // lib.optionalAttrs (b.modelUrl != null) { model_url = b.modelUrl; }

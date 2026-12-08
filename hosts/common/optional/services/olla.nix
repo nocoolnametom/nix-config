@@ -71,8 +71,6 @@ in
       );
     };
 
-    # No API key: Olla listens on localhost only and adds the Lemonade key
-    # itself for each backend.
     hardware.amd-npu.lemonade.settings.cloud_providers = [
       {
         name = "pool";
@@ -81,11 +79,22 @@ in
       }
     ];
 
+    # Olla checks no key (it listens on localhost and adds the Lemonade key
+    # itself for each backend), but Lemonade discovers no models for a
+    # provider without one (models_discovered 0), so give it the same key.
+    sops.templates."lemonade-pool.env" = {
+      content = ''
+        LEMONADE_POOL_API_KEY=${config.sops.placeholder."homelab/lemonade/api-key"}
+      '';
+      restartUnits = [ "lemond.service" ];
+    };
+
     # Lemonade lists a provider's models when it starts; with Olla up first,
     # the pool.* models are there from the start.
     systemd.services.lemond = {
       wants = [ "olla.service" ];
       after = [ "olla.service" ];
+      serviceConfig.EnvironmentFile = [ config.sops.templates."lemonade-pool.env".path ];
     };
   };
 }
