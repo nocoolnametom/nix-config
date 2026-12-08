@@ -623,6 +623,7 @@ in
             Group = group;
             # The user timer's script: the card's body lists the cards to review.
             ExecStart = lib.getExe team.retroCard;
+            UMask = "0007";
           };
         };
         systemd.timers.hermes-build-team-retro = lib.mkIf (team != null && team.retroSchedule != null) {
@@ -653,6 +654,7 @@ in
             Group = group;
             EnvironmentFile = lib.optional (templates ? boardWatch) (systemTemplatePath "boardWatch");
             ExecStart = lib.getExe boardWatch.scripts.watch;
+            UMask = "0007";
           };
         };
         systemd.timers.hermes-board-watch = lib.mkIf (boardWatch != null) {
@@ -687,6 +689,11 @@ in
             Type = "oneshot";
             User = user;
             Group = group;
+            # The same umask as hermes-agent: `dispatch` creates the card's
+            # worktree, which agent-worker (group projects.group) has to write.
+            # Under the default 0022 its folders came out 0755 and the worker
+            # was locked out. The other units here match it for the same reason.
+            UMask = "0007";
           };
         };
         systemd.timers.hermes-board-advance = lib.mkIf cfg.autoDispatch.enable {
@@ -712,6 +719,7 @@ in
             User = user;
             Group = group;
             ExecStart = lib.getExe prWatch.package;
+            UMask = "0007";
           };
         };
         systemd.timers.hermes-pr-watch = lib.mkIf prWatch.enable {
@@ -734,6 +742,7 @@ in
             User = user;
             Group = group;
             ExecStart = lib.getExe boardWatch.scripts.backup;
+            UMask = "0007";
           };
         };
         systemd.timers.hermes-board-backup = lib.mkIf (boardWatch != null) {
