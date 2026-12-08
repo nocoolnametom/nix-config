@@ -430,7 +430,7 @@ let
       1. Don't fetch (this shell has no network): the host keeps origin/$base_ref current, and it already holds $base_ref's tip, ''${tip:0:8}. Work on $branch.
       2. Merge, don't rebase: \`git merge origin/$base_ref\`. git_publish only pushes fast-forwards, so a rebased branch would be refused.
       3. Resolve each conflict so both sides survive: keep $base_ref's newer changes and carry the pull request's change over onto them. Where the two truly contradict, keep $base_ref's version, adapt the pull request's change to it, and say so in your result. Never drop the pull request's changes just to make a conflict go away, and never undo $base_ref's.
-      4. Commit the merge (git's default merge message is fine), run the checks AGENTS.md names, and publish with git_publish (same branch; it updates the pull request). Then say what you did on the pull request with git_pr_reply (repo_path $repo_path, branch $branch, no reply_to).
+      4. Before committing, do any one-time setup the repository's AGENTS.md asks for under "Checks", if it has such a section (in nix-config: \`nix develop -c true\`, which writes the config its commit hook needs; other repos may need nothing). Then commit the merge (git's default merge message is fine), run the checks AGENTS.md names, and publish with git_publish (same branch; it updates the pull request). Then say what you did on the pull request with git_pr_reply (repo_path $repo_path, branch $branch, no reply_to).
       5. If a conflict can't be resolved without guessing what Tom wants, don't publish: abort the merge (\`git merge --abort\`) and finish with a result that names the files and the decision needed.
 
       Your result: each conflicted file and how you combined the two sides, the checks you ran, and the merge commit.
@@ -488,7 +488,7 @@ let
       The pull request's changes are only what $branch adds over the point it left main: \`git fetch origin\`, then \`git log origin/main..$branch\` and \`git diff origin/main...$branch\` (three dots). A two-dot diff against the current origin/main also shows main's newer commits, reversed; they are not part of the pull request.
 
       For each comment, decide on the merits; the reviewers can be wrong, and the repository's AGENTS.md rules win:
-      - If it is right: fix it in a commit on $branch, run the checks AGENTS.md names, and publish with git_publish (same branch; it updates the pull request). Then reply to the comment saying what changed, citing the commit.
+      - If it is right: fix it in a commit on $branch (before the first commit, do any one-time setup the repository's AGENTS.md asks for under "Checks", if it has such a section; in nix-config that is \`nix develop -c true\`, so the commit hook works), run the checks AGENTS.md names, and publish with git_publish (same branch; it updates the pull request). Then reply to the comment saying what changed, citing the commit.
       - If it is wrong or out of scope: reply explaining why, briefly and politely, without changing code.
       Reply with git_pr_reply (repo_path $repo_path, branch $branch): give reply_to for an inline comment, leave it out for a review or a general comment. A review summary with no request needs no reply.
 

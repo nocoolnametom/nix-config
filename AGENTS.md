@@ -91,6 +91,21 @@ imports = [
 
 **Special args available**: `inputs`, `outputs`, `configVars`, `configLib`, `nixpkgs`, `configurationRevision`
 
+## Checks (run before every commit you hand on)
+
+```bash
+nix develop -c true   # once per new clone or git worktree, before the first commit (seconds)
+make check-fast       # formatting and lint hooks, including the no-identifying-values check
+make check-eval       # evaluates every host in parallel
+```
+
+- The git hooks need `.pre-commit-config.yaml`, which `nix develop` generates (gitignored, so a fresh
+  worktree has none). Without it a commit fails with "config file not found". Run the first line; don't
+  bypass the hook (`PREK_ALLOW_NO_CONFIG=1`, `--no-verify`).
+- Both checks must pass. A parse check (`nix-instantiate --parse`) is not a substitute. Report the
+  commands and their result. If `check-eval` fails only because a host's private inputs can't be fetched
+  from where you are, say which host and why.
+
 ## Essential Commands
 
 ```bash
