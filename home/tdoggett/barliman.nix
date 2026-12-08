@@ -64,9 +64,40 @@ let
     api_url = "http://${hindsightHost}:${toString osConfig.services.hindsight.port}";
   };
   hindsightConfig = (pkgs.formats.json { }).generate "hermes-hindsight-config.json" hindsightSettings;
-  hindsightResearcherConfig =
-    (pkgs.formats.json { }).generate "hermes-researcher-hindsight-config.json"
-      (hindsightSettings // { bank_id = "hermes-researcher"; });
+  # Kanban lead reads the team bank; only retro retains Kanban turns to it.
+  hindsightProfiles = {
+    researcher.bank_id = "hermes-researcher";
+    worker.bank_id = "hermes-worker";
+    lead.bank_id = "hermes-build-team";
+    retro = {
+      bank_id = "hermes-build-team";
+      retain_kanban = true;
+    };
+  };
+  hindsightProfileFiles = builtins.listToAttrs (
+    lib.concatMap (
+      profile:
+      [
+        (lib.nameValuePair "profiles/${profile}/hindsight/config.json" (
+          (pkgs.formats.json { }).generate "hermes-${profile}-hindsight-config.json" (
+            hindsightSettings // hindsightProfiles.${profile}
+          )
+        ))
+      ]
+      ++
+        map
+          (name: lib.nameValuePair "profiles/${profile}/plugins/hindsight/${name}" (hindsightPluginFile name))
+          [
+            "__init__.py"
+            "plugin.yaml"
+            "config_schema.py"
+            "embedded.py"
+            "settings.py"
+            "setup.py"
+            "templates.py"
+          ]
+    ) (builtins.attrNames hindsightProfiles)
+  );
 
   # true once Hermes runs as the system `hermes` service
   # (hosts/common/optional/services/hermes-system.nix). Everything below is
@@ -234,6 +265,9 @@ in
 
     # Hermes Agent - must be imported after inputs are available
     inputs.hermes-agent.homeManagerModules.default
+    {
+      services.hermes-agent.hermesHomeFiles = lib.mkIf hindsightEnabled hindsightProfileFiles;
+    }
   ];
 
   # The team runs on two models, so both stay loaded next to each other in
@@ -263,6 +297,10 @@ in
       environmentFile = config.sops.templates."hermes-build-team.env".path;
       # The offline lab profile (below) uses the same key file.
       envProfiles = [ "lab" ];
+      memoryProfiles = lib.optionals hindsightEnabled [
+        "lead"
+        "retro"
+      ];
       visionModel = hostPrimaryLLMs.hermesFast;
       roleModels = {
         builder = {
@@ -482,28 +520,6 @@ in
       hindsightPluginFile "templates.py"
     );
     hermesHomeFiles."hindsight/config.json" = lib.mkIf hindsightEnabled hindsightConfig;
-    hermesHomeFiles."profiles/researcher/plugins/hindsight/__init__.py" = lib.mkIf hindsightEnabled (
-      hindsightPluginFile "__init__.py"
-    );
-    hermesHomeFiles."profiles/researcher/plugins/hindsight/plugin.yaml" = lib.mkIf hindsightEnabled (
-      hindsightPluginFile "plugin.yaml"
-    );
-    hermesHomeFiles."profiles/researcher/plugins/hindsight/config_schema.py" =
-      lib.mkIf hindsightEnabled (hindsightPluginFile "config_schema.py");
-    hermesHomeFiles."profiles/researcher/plugins/hindsight/embedded.py" = lib.mkIf hindsightEnabled (
-      hindsightPluginFile "embedded.py"
-    );
-    hermesHomeFiles."profiles/researcher/plugins/hindsight/settings.py" = lib.mkIf hindsightEnabled (
-      hindsightPluginFile "settings.py"
-    );
-    hermesHomeFiles."profiles/researcher/plugins/hindsight/setup.py" = lib.mkIf hindsightEnabled (
-      hindsightPluginFile "setup.py"
-    );
-    hermesHomeFiles."profiles/researcher/plugins/hindsight/templates.py" = lib.mkIf hindsightEnabled (
-      hindsightPluginFile "templates.py"
-    );
-    hermesHomeFiles."profiles/researcher/hindsight/config.json" =
-      lib.mkIf hindsightEnabled hindsightResearcherConfig;
     settings.memory.provider = if hindsightEnabled then "hindsight" else "";
 
     # Local Lemonade through its OpenAI-compatible endpoint.
@@ -840,6 +856,7 @@ in
             cwd = "${osConfig.services.agent-worker.home}/nix-config";
           };
           approvals.mode = "off";
+          memory.provider = if hindsightEnabled then "hindsight" else "";
 
           # The worker remains the strict sandbox for coding tasks, but the
           # barliman Hermes config is also used for general research and page
@@ -872,7 +889,8 @@ in
             # fix_done, from the plugin below. An enabled plugin's tools show up
             # even when not listed; listed anyway, so this list stays complete.
             "extra_work_budget"
-          ];
+          ]
+          ++ lib.optional hindsightEnabled "memory";
 
           # Bounds the work after the fix (home/tdoggett/hermes-plugins/
           # extra-work-budget): once the worker calls fix_done, 25 more tool

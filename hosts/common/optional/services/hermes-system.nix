@@ -62,11 +62,19 @@ let
   hermesBin = lib.getExe' (hermesCommon.effectivePackage svc) "hermes";
   hindsightFiles = lib.filterAttrs (
     name: _:
+    let
+      profileConfig = builtins.match "profiles/([^/]+)/config.yaml" name;
+    in
     name == "hindsight/config.json"
     || lib.hasPrefix "plugins/hindsight/" name
-    || name == "profiles/researcher/config.yaml"
-    || name == "profiles/researcher/hindsight/config.json"
-    || lib.hasPrefix "profiles/researcher/plugins/hindsight/" name
+    || (
+      lib.hasPrefix "profiles/" name
+      && (lib.hasInfix "/plugins/hindsight/" name || lib.hasSuffix "/hindsight/config.json" name)
+    )
+    || (
+      profileConfig != null
+      && builtins.hasAttr "profiles/${builtins.head profileConfig}/hindsight/config.json" hm.hermesHomeFiles
+    )
   ) hm.hermesHomeFiles;
   runAsHermes = "${pkgs.util-linux}/bin/runuser -u ${user} --";
   fromHome = config.users.users.${cfg.fromUser}.home;

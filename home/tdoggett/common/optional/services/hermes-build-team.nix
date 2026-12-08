@@ -221,6 +221,7 @@ let
           "vision"
           "skills"
         ]
+        ++ lib.optional (lib.elem name cfg.memoryProfiles) "memory"
         # The plugin's tool, listed beside its plugins.enabled entry below.
         ++ lib.optional (lib.elem name publishProfiles) "git_publish";
         # Only a handful of tools; nothing worth hiding behind tool_search.
@@ -241,6 +242,9 @@ let
           external_dirs = [ cfg.skillsDir ];
           create_dir = cfg.skillsDir;
         };
+      }
+      // lib.optionalAttrs (lib.elem name cfg.memoryProfiles) {
+        memory.provider = "hindsight";
       }
       # Hermes's vision tool reads images through the terminal backend, so it
       # can look at screenshots saved inside the sandbox.
@@ -765,6 +769,11 @@ let
 in
 {
   options.services.hermes-build-team = {
+    memoryProfiles = lib.mkOption {
+      type = lib.types.listOf (lib.types.enum (builtins.attrNames roles));
+      default = [ ];
+      description = "Team roles that use the Hindsight memory provider.";
+    };
     roleNames = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       readOnly = true;
