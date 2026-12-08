@@ -12,7 +12,8 @@
 #  Pooled by default: the custom models (my-sd-models customModels) whose
 #  definitions are identical in this host's catalog and every peer's, which
 #  for the Qwen4 entry is nix/lemonade-pooled.nix there. A model defined
-#  differently anywhere is left out rather than served unevenly.
+#  differently anywhere is left out rather than served unevenly; only the
+#  number of requests a host runs at once (--parallel) may differ.
 #
 #  To roll back, drop this import: clients on bill.<model> are untouched.
 #
@@ -30,8 +31,22 @@ let
   lemonadePort = toString configVars.networking.ports.tcp.lemonade;
   catalogs = pkgs.my-sd-models.machineLemonadeModels or { };
   customModelsOf = host: (catalogs.${host} or { }).customModels or { };
+  # How many requests a host runs at once (llama.cpp's --parallel) may
+  # differ: it changes capacity, not answers.
+  withoutParallel =
+    entry:
+    lib.recursiveUpdate entry (
+      lib.optionalAttrs (entry ? recipe_options.llamacpp_args) {
+        recipe_options.llamacpp_args = lib.concatStrings (
+          lib.filter builtins.isString (
+            builtins.split "--parallel[ =][0-9]+ ?" entry.recipe_options.llamacpp_args
+          )
+        );
+      }
+    );
+  sameModel = a: b: a != null && b != null && withoutParallel a == withoutParallel b;
   shared = lib.filterAttrs (
-    name: entry: lib.all (peer: (customModelsOf peer).${name} or null == entry) cfg.peers
+    name: entry: lib.all (peer: sameModel ((customModelsOf peer).${name} or null) entry) cfg.peers
   ) (customModelsOf hostName);
   apiKey = config.sops.secrets."homelab/lemonade/api-key".path;
   lemonadeBackend = url: {
@@ -63,6 +78,19 @@ in
       enable = true;
       port = configVars.networking.ports.tcp.olla;
       inherit (cfg) models;
+      # Keep a conversation on the host that served its last turn, where its
+      # prompt is still cached: a turn sent to the other host re-reads the
+      # whole chat (about a minute for 30K tokens on either host). A chat is
+      # recognised by the start of its messages; 2 KB reaches past a short
+      # system message into the first user message. Not auth_header: every
+      # request arrives with the same Lemonade key, so that would pin all of
+      # them to one host. A pin lapses after 30 idle minutes.
+      extraSettings.proxy.sticky_sessions = {
+        enabled = true;
+        key_sources = [ "prefix_hash" ];
+        prefix_hash_bytes = 2048;
+        idle_ttl_seconds = 1800;
+      };
       backends = {
         ${hostName} = lemonadeBackend "http://127.0.0.1:${lemonadePort}";
       }

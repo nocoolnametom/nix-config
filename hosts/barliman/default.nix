@@ -111,15 +111,22 @@ in
     "bill.Ternary-Bonsai-2-27B-GGUF-Q2_0"
     "bill.Huihui-Qwen3.8-27B-abliterated-GGUF-Q6_K"
     "bill.Qwen3.5-9B-Defiant-Fable-GGUF-Q8_0"
+    # Bill only: barliman can't hold it beside the stock Qwen4.
+    "bill.Qwen4-35B-A3B-Unbound-Q6_K-GGUF"
     # Served by both hosts (services.olla.lemonadePool, below): runs on
     # whichever is less busy. bill.<id> above still means bill only.
     "pool.Qwen4-35B-A3B-Q8_0-GGUF"
-    "pool.Qwen4-35B-A3B-Unbound-Q6_K-GGUF"
   ];
 
   # Models defined identically in both hosts' my-sd-models catalogs are
   # offered as pool.<id> (hosts/common/optional/services/olla.nix).
   services.olla.lemonadePool.peers = [ "bill" ];
+  # A third of bill's weight (100), matching Qwen4's slots there (three at
+  # once): bill fills its three before this host gets one. Not for speed
+  # (Qwen4 runs as fast here as on bill) but for room: here a pooled model
+  # and Hermes's local 27B can't both stay loaded, and each swap costs a
+  # reload.
+  services.olla.backends.barliman.priority = 33;
 
   # Lemonade's cloud backend forwards chat only. Audio goes directly to Bill.
   # Both hosts already share this API key; the
