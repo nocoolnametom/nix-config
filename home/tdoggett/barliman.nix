@@ -612,7 +612,10 @@ in
             - Careful (the default): `--critic-model ${imageDeepCritic} --critic-tokens 12000`
               with `--rounds 4`. A thinking model: it spots what is still wrong
               (eye color, cropped feet, daylight for night) and rewrites the
-              prompt to fix it. About 5 minutes a round.
+              prompt to fix it. About 5 minutes a round on an idle bill.
+              bill also runs the build team's cards and Tom's chats, and three
+              models at once slow every one of them to a crawl: one careful
+              run at a time, never in parallel.
             - Quick (when Tom asks for speed, or to try a style out): leave out
               `--critic-model` and `--critic-tokens`, use `--rounds 6`. About
               40 seconds a round, but a weak judge: check its result as below.
@@ -637,8 +640,9 @@ in
 
       - Skip images whose `out/NAME/summary.json` exists, so an interrupted
         batch carries on where it stopped.
-      - delegate_task, one child per image, at most 2 at a time (more only
-        wait in ComfyUI's queue). Children share no context, so give each a
+      - delegate_task, one child per image: one at a time with the careful
+        critic, at most 2 with the quick one (more only wait in ComfyUI's
+        queue). Children share no context, so give each a
         complete goal: the job folder, the exact command for its image, the
         check above, then "write out/NAME/summary.json with image, best_round,
         score, prompt, best_image (path), problems_left, and reply with the
