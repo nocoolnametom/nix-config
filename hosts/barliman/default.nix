@@ -46,6 +46,7 @@ in
     "hosts/common/optional/services/comin.nix" # follows this repo's main branch from GitHub and switches to it
     "hosts/common/optional/services/openssh.nix"
     "hosts/common/optional/services/lemonade.nix" # Lemonade wiring: catalog, keys, snapshots
+    "hosts/common/optional/services/olla.nix" # pool.<model>: shared models on whichever of barliman/bill is less busy
     "hosts/common/optional/services/open-webui.nix"
     "hosts/common/optional/services/obscura-web-loader.nix"
     "hosts/common/optional/services/podman.nix"
@@ -110,7 +111,14 @@ in
     "bill.Ternary-Bonsai-2-27B-GGUF-Q2_0"
     "bill.Huihui-Qwen3.8-27B-abliterated-GGUF-Q6_K"
     "bill.Qwen3.5-9B-Defiant-Fable-GGUF-Q8_0"
+    # Served by both hosts (services.olla.lemonadePool, below): runs on
+    # whichever is less busy. bill.<id> above still means bill only.
+    "pool.Qwen4-35B-A3B-Q8_0-GGUF"
   ];
+
+  # Models defined identically in both hosts' my-sd-models catalogs are
+  # offered as pool.<id> (hosts/common/optional/services/olla.nix).
+  services.olla.lemonadePool.peers = [ "bill" ];
 
   # Lemonade's cloud backend forwards chat only. Audio goes directly to Bill.
   # Both hosts already share this API key; the

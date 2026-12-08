@@ -24,6 +24,7 @@ rec {
   github-app-token = pkgs.callPackage ./github-app-token { };
   my-immurok = pkgs.callPackage ./my-immurok { };
   n8n-oidc = pkgs.callPackage ./n8n-oidc { };
+  olla = pkgs.callPackage ./olla { };
   journalofdiscourses = pkgs.callPackage ./journalofdiscourses { };
   image-prompt-loop = pkgs.callPackage ./image-prompt-loop { };
   proton-wg-confgen = pkgs.callPackage ./proton-wg-confgen { };

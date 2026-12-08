@@ -15,6 +15,7 @@
   maestral = import ./maestral.nix;
   nzbget-to-management = import ./nzbget-to-management.nix;
   oauth2-proxy-multi = import ./oauth2-proxy-multi.nix;
+  olla = import ./olla.nix;
   per-user-vpn = import ./per-user-vpn.nix;
   proton-vpn-netns = import ./proton-vpn-netns.nix;
   repo-path = import ./repo-path.nix;
