@@ -69,8 +69,13 @@ let
 in
 {
   pre-commit-check = inputs.pre-commit-hooks.lib.${system}.run {
+    # Point at the repository root, not the checks/ directory: git-hooks.nix
+    # initializes src as a fresh git repository, so the hook's filename-free
+    # scan (git ls-files) must see every tracked file, and the allow-list's
+    # repo-relative path:regex entries must resolve against the root.
+    # From checks/default.nix the repo root is one level up (../.).
     src = builtins.path {
-      path = ./.;
+      path = ../.;
       name = "pre-commit-check-source";
     };
     # pre-push is included so `jj git push` (which invokes git internally)
@@ -104,6 +109,44 @@ in
         language = "fail";
         entry = "submodules are not allowed in this repository:";
         types = [ "directory" ];
+      };
+
+      # This repo is PUBLIC. Catch RFC 1918 host IPs (and any literal from
+      # the local, out-of-repo forbidden-strings file) before they land in
+      # source. Exceptions go in checks/no-identifying-values.allow (one
+      # path:regex per line, reason above). The forbidden-strings file is
+      # ${XDG_CONFIG_HOME:-$HOME/.config}/nix-config/forbidden-strings and is
+      # skipped with a note when absent. Matched literals are never printed.
+      #
+      # The allow-list is a separate file the script reads at runtime.
+      # builtins.path creates a proper Nix store path that git-hooks.nix
+      # can copy to the build machine; the store path is then in
+      # NO_IDENTIFYING_VALUES_ALLOW (set by the wrapper below) so the
+      # script finds it regardless of where it was copied to.
+      no-identifying-values = {
+        enable = true;
+        name = "no identifying values";
+        description = "forbids RFC 1918 IPs and locally-listed identifying literals in this public repo";
+        language = "system";
+        entry = "${pkgs.writeShellScriptBin "no-identifying-values" ''
+          # Put GNU grep on PATH: outside `nix develop` on macOS the
+          # caller's PATH may resolve `grep` to BSD grep, which lacks -P;
+          # the hook suppresses that error and would silently pass.
+          export PATH="${pkgs.gnugrep}/bin:$PATH"
+          export NO_IDENTIFYING_VALUES_ALLOW=${
+            builtins.path {
+              path = ./no-identifying-values.allow;
+              name = "no-identifying-values.allow";
+            }
+          }
+          # Invoke the hook with the Nix-store Bash interpreter. The hook
+          # carries a `#!/usr/bin/env bash` shebang, but Nix build
+          # sandboxes have no /usr/bin/env, so `exec`-ing the file directly
+          # would fail there even though it works on a normal shell.
+          exec ${pkgs.bash}/bin/bash ${./no-identifying-values} "$@"
+        ''}/bin/no-identifying-values";
+        types = [ "text" ];
+        pass_filenames = false;
       };
 
       destroyed-symlinks = {
