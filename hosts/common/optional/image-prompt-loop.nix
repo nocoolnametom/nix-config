@@ -79,6 +79,16 @@ in
         creates. Null makes none.
       '';
     };
+    jobsDirOwner = lib.mkOption {
+      type = lib.types.str;
+      default = "root";
+      example = "hermes";
+      description = ''
+        Owner of `jobsDir`. Inside a directory another account owns (e.g. a
+        service's state directory), it must be that account: systemd-tmpfiles
+        refuses to set the folder's ACL across an ownership change.
+      '';
+    };
   };
 
   config = {
@@ -105,7 +115,7 @@ in
           // lib.optionalAttrs (cfg.model != null) { inherit (cfg) model; };
         };
     systemd.tmpfiles.rules = lib.optionals (cfg.jobsDir != null) [
-      "d ${cfg.jobsDir} 2770 root ${group} - -"
+      "d ${cfg.jobsDir} 2770 ${cfg.jobsDirOwner} ${group} - -"
       # Default ACL: whatever umask the writer has, the other side can edit it.
       "A+ ${cfg.jobsDir} - - - - default:group:${group}:rwX,group:${group}:rwX"
     ];

@@ -76,6 +76,7 @@ in
   # inside its state directory, the only place its sandbox can write.
   programs.image-prompt-loop.users = [ "hermes" ];
   programs.image-prompt-loop.jobsDir = "/var/lib/hermes/image-jobs";
+  programs.image-prompt-loop.jobsDirOwner = "hermes";
 
   # Native OIDC login through Kanidm (Authentik retires with cirdan).
   services.ssoProvider.openwebui = "kanidm-oidc";
