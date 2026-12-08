@@ -26,6 +26,9 @@
 #     own board; there is no ntfy/notification path for it upstream), so a
 #     stuck or review-pending card reaches the phone via the same findings
 #     pipeline as the liveness checks above.
+#     A blocked card's line also says what it waits for: its question with
+#     the commands to answer it, or that it was created blocked and only
+#     needs releasing.
 #
 #     The "assignee" check (built-in, always on) catches cards the dispatcher
 #     can never run and says so: a card that is not done or archived whose
@@ -194,12 +197,28 @@ let
         echo "hermes kanban list failed" >&2
         exit 2
       }
-      # One line per blocked or review card: <status> <id> <assignee|-> <title>
-      jq -r <<<"$board" '
-        .[]
-        | select(.status == "blocked" or .status == "review")
-        | "\(.status) \(.id) \(.assignee // "-") \(.title)"
-      '
+      # One line per blocked or review card: <status> <id> <assignee|-> <title>,
+      # then for a blocked card what it waits for, so the page says what is
+      # being asked. A card created blocked (reason "initial_status") only
+      # waits to be released; any other reason is the card's question. The
+      # reason is the same on every run while the card stays blocked, so the
+      # line stays one dedupe key.
+      jq -r <<<"$board" '.[] | select(.status == "review") | "review \(.id) \(.assignee // "-") \(.title)"'
+      for id in $(jq -r '.[] | select(.status == "blocked") | .id' <<<"$board"); do
+        card=$(hermes kanban show "$id" --json) || {
+          echo "hermes kanban show $id failed" >&2
+          exit 2
+        }
+        jq -r --arg id "$id" '
+          .task as $t
+          | ([.events[]? | select(.kind == "blocked")] | last | .payload.reason // "") as $why
+          | "blocked \($id) \($t.assignee // "-") \($t.title) -- "
+            + (if $why == "" or $why == "initial_status"
+               then "created blocked, waiting to be released: hermes kanban unblock \($id)"
+               else "asks: \($why | gsub("\\s+"; " ") | .[0:300]) -- answer: hermes kanban comment \($id) \"...\"; hermes kanban unblock \($id)"
+               end)
+        ' <<<"$card"
+      done
     '';
   };
 

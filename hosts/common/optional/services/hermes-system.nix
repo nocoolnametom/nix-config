@@ -356,7 +356,16 @@ in
     };
 
     autoDispatch = {
-      enable = lib.mkEnableOption "starting the next ready card whenever no card is running (one at a time)";
+      enable = lib.mkEnableOption "starting the next ready cards whenever fewer than `maxRunning` cards are running";
+      maxRunning = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 2;
+        description = ''
+          How many cards may run at once. Hermes's own dispatcher also caps at
+          kanban.max_in_progress and holds back under memory pressure, so this
+          is the upper bound, not a promise. 1 is the old one-at-a-time board.
+        '';
+      };
       interval = lib.mkOption {
         type = lib.types.str;
         default = "3min";
@@ -688,12 +697,14 @@ in
             OnUnitActiveSec = boardWatch.interval;
           };
         };
-        # Start the next released card whenever the board is idle, one at a
-        # time (the gateway's own dispatcher stays off: it ran many at once).
+        # Start released cards while fewer than autoDispatch.maxRunning are
+        # running (default 2; the gateway's own dispatcher stays off: on
+        # 2026-12-06 it fanned out and ran up to 8 at once). One at a time held
+        # every card behind the slowest (G5 kept the board ~3 h on 2026-12-08).
         # Only cards someone released (ready) are started; created-blocked
         # cards wait for the main profile or Tom to unblock them.
         systemd.services.hermes-board-advance = lib.mkIf cfg.autoDispatch.enable {
-          description = "Hermes board advance: reclaim cards orphaned by a restart, start the next ready card when none is running";
+          description = "Hermes board advance: reclaim cards orphaned by a restart, start ready cards while fewer than maxRunning are running";
           environment = {
             HOME = cfg.stateDir;
             HERMES_HOME = hermesHome;
@@ -724,9 +735,11 @@ in
             done
 
             board=$(hermes kanban list --json)
-            jq -e 'any(.[]; .status == "running")' <<<"$board" >/dev/null && exit 0
+            running=$(jq '[.[] | select(.status == "running")] | length' <<<"$board")
+            free=$(( ${toString cfg.autoDispatch.maxRunning} - running ))
+            [ "$free" -gt 0 ] || exit 0
             jq -e 'any(.[]; .status == "ready")' <<<"$board" >/dev/null || exit 0
-            hermes kanban dispatch --max 1
+            hermes kanban dispatch --max "$free"
           '';
           serviceConfig = {
             Type = "oneshot";

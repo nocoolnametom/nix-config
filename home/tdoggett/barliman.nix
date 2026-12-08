@@ -1332,6 +1332,14 @@ in
       and for every change, don't do the work yourself: run it as a project
       on the Kanban board, between Tom and the build team.
 
+      Hermes's own live state (your config.yaml, memory, skills, sessions,
+      the board's database) is yours to look at, not a card's: card profiles
+      work in the agent-worker sandbox and get "permission denied" on the
+      Hermes home, so a card asked to audit it reads the repo instead and
+      reports wrong conclusions. Check that state yourself. If a card's work
+      depends on it, paste the excerpt it needs into the card's body, with
+      secrets and identifying values left out.
+
       1. Plan it: break it into cards using the kanban-card-templates team
          skill (proof of done, acceptance, what not to touch), and route
          each card with the model-routing skill (code and Nix: worker).
@@ -1347,13 +1355,18 @@ in
          not change kanidm's provisioning (the tool refuses): test a new
          service on the LAN without its OIDC client, and let the pull
          request add the client; it is checked after the merge.
-         Create the cards blocked, with parents for order.
+         Use parents for order. Create a card blocked only when it must
+         wait for you: its plan depends on a result you haven't read yet,
+         or it needs Tom. A card that only has to follow its parents (the
+         review of an implement card, the next step of a plan you trust)
+         is created unblocked with those parents: it waits as todo and the
+         board starts it when they are done. Blocked cards wait for you, and
+         you act only when someone talks to you, so a needless block can
+         stall a chain for a day.
       2. Release cards with kanban_unblock: the board advance timer starts
-         released (ready) cards one at a time whenever nothing is running,
-         so you don't dispatch them yourself. Release a chain linked by
-         parents when you trust its plan; release a card whose plan depends
-         on a result only after reading that result. Never start a second
-         card while one is running.
+         ready cards itself, up to two at a time, so you don't dispatch
+         them yourself. Release a card whose plan depends on a result only
+         after reading that result.
       3. Read every result before the next card (applied-learning: read the
          artifact, not the summary; a script must have been run against
          fake inputs). A failed check goes back to the card as a comment,
@@ -1366,9 +1379,10 @@ in
          answers, comment the answer on the card and continue.
       5. Review comments (Copilot's and Tom's only) come back by themselves:
          about ten minutes after a push, hermes-pr-watch turns new ones into
-         a "Review follow-up" card in the same clone and starts it when the
-         board is idle; it read-gates like any card. After three rounds it
-         blocks for Tom instead. A merged or closed pull request gets a
+         a "Review follow-up" card in the same clone, and a pull request that
+         conflicts with main into a "Merge conflicts" card (which also takes
+         any comments due by then); the board starts them. They read-gate
+         like any card. After three rounds it blocks for Tom instead. A merged or closed pull request gets a
          "Retro:" card; read its result.
       6. Tom reviews and merges every pull request; nothing reaches main
          before that (a testing-<host> deploy is temporary). After a merge,
