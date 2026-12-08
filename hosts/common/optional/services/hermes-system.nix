@@ -685,7 +685,7 @@ in
         # Only cards someone released (ready) are started; created-blocked
         # cards wait for the main profile or Tom to unblock them.
         systemd.services.hermes-board-advance = lib.mkIf cfg.autoDispatch.enable {
-          description = "Hermes board advance: start the next ready card when none is running";
+          description = "Hermes board advance: reclaim cards orphaned by a restart, start the next ready card when none is running";
           environment = {
             HOME = cfg.stateDir;
             HERMES_HOME = hermesHome;
@@ -694,7 +694,27 @@ in
             pkgs.jq
             svc.package
           ];
+          # A restart of hermes-agent (any deploy that changes Hermes, such as
+          # merging one of the board's own PRs) kills the running card's
+          # worker: the run gets a `worker_lost` event but the card stays
+          # "running" with no process, which would hold the board forever.
+          # Reclaim those first; the card goes back to ready and is started
+          # again below.
           script = ''
+            for id in $(hermes kanban list --json | jq -r '.[] | select(.status == "running") | .id'); do
+              card=$(hermes kanban show "$id" --json) || continue
+              if jq -e '(.runs[-1] // {}) as $run
+                  | $run.status == "running"
+                    and any(.events[]; .kind == "worker_lost" and .run_id == $run.id)' \
+                  <<<"$card" >/dev/null; then
+                run=$(jq -r '.runs[-1].id' <<<"$card")
+                hermes kanban comment --author operator "$id" \
+                  "board-advance: run $run lost its worker (Hermes restarted, e.g. a deploy); reclaimed so it starts again." || true
+                hermes kanban reclaim "$id"
+                echo "reclaimed $id (run $run: worker_lost)"
+              fi
+            done
+
             board=$(hermes kanban list --json)
             jq -e 'any(.[]; .status == "running")' <<<"$board" >/dev/null && exit 0
             jq -e 'any(.[]; .status == "ready")' <<<"$board" >/dev/null || exit 0
