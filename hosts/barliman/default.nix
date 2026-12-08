@@ -114,6 +114,7 @@ in
     # Served by both hosts (services.olla.lemonadePool, below): runs on
     # whichever is less busy. bill.<id> above still means bill only.
     "pool.Qwen4-35B-A3B-Q8_0-GGUF"
+    "pool.Qwen4-35B-A3B-Unbound-Q6_K-GGUF"
   ];
 
   # Models defined identically in both hosts' my-sd-models catalogs are
