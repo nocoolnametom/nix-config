@@ -1,0 +1,7 @@
+name: no-progress-watchdog
+version: "0.1.0"
+description: "Catch a card's model that keeps busy without progress: N turns in a row that write no file and return no new tool output, or the same (tool, args, output) repeated K times in a row. The first violation injects a reminder of the task and asks for a different approach; a second one stops the run with a clear, rule-specific reason so the card blocks instead of burning time to the deadline. N and K are settings (config.json beside the file) with sensible defaults."
+provides_hooks:
+  - pre_llm_call
+  - pre_tool_call
+  - transform_tool_result

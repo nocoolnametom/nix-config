@@ -228,8 +228,13 @@ let
         # Board rules the instructions alone didn't hold (see the plugin's
         # header): reviews go to QA, and no card waits on its own children.
         # git-publish (hermes-git-publish.nix) for the roles that module lists.
+        # no-progress-watchdog: catch a role that keeps busy without progress
+        # (N progress-free turns, or the same tool call + output repeated K
+        # times); one nudge, then the run ends with the reason so the card
+        # blocks instead of burning time to the deadline.
         plugins.enabled = [
           "build-team-guards"
+          "no-progress-watchdog"
         ]
         ++ lib.optional (lib.elem name publishProfiles) "git-publish";
         # One skill library for the whole team: every profile loads it, and
@@ -1044,6 +1049,14 @@ in
             {
               max_runtime_cap_seconds = cfg.maxRuntimeCapSeconds;
             };
+        # Catch a role that keeps busy without progress (see the plugin's
+        # header): N progress-free turns, or the same tool call + output
+        # repeated K times. Defaults apply; N and K come from the config.json
+        # beside the file (none here), so this uses _DEFAULTS.
+        "profiles/${name}/plugins/no-progress-watchdog/__init__.py" =
+          ../../../hermes-plugins/no-progress-watchdog/__init__.py;
+        "profiles/${name}/plugins/no-progress-watchdog/plugin.yaml" =
+          ../../../hermes-plugins/no-progress-watchdog/plugin.yaml;
         # Kanban's decompose/assignees read the profile description.
         "profiles/${name}/profile.yaml" = yaml.generate "hermes-${name}-profile.yaml" {
           inherit (role) description;

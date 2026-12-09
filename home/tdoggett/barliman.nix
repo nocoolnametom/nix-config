@@ -669,6 +669,11 @@ in
             "git-publish"
             "herald-push"
             "next-prompt"
+            # Catch a card's model that keeps busy without progress (N
+            # progress-free turns, or the same tool call + output repeated K
+            # times): one nudge, then the run ends with the reason so the card
+            # blocks instead of burning time to the deadline.
+            "no-progress-watchdog"
           ];
           # Hermes hides plugin tools behind its tool_search bridge, so the
           # first fix_done call failed with "does not exist". With ~8 tools
@@ -917,6 +922,15 @@ in
       ./hermes-plugins/extra-work-budget/__init__.py;
     hermesHomeFiles."profiles/worker/plugins/extra-work-budget/plugin.yaml" =
       ./hermes-plugins/extra-work-budget/plugin.yaml;
+
+    # no-progress-watchdog: catch a card's model that keeps busy without
+    # progress (N progress-free turns, or the same tool call + output repeated
+    # K times). One nudge, then the run ends with a clear reason so the card
+    # blocks instead of burning time to the deadline.
+    hermesHomeFiles."profiles/worker/plugins/no-progress-watchdog/__init__.py" =
+      ./hermes-plugins/no-progress-watchdog/__init__.py;
+    hermesHomeFiles."profiles/worker/plugins/no-progress-watchdog/plugin.yaml" =
+      ./hermes-plugins/no-progress-watchdog/plugin.yaml;
 
     # herald-push plugin: end-to-end encrypted notifications for the Herald app
     # Fetched from github:Giton22/hermes-herald-push via flake input
