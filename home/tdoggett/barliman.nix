@@ -645,6 +645,19 @@ in
         };
       };
     };
+    # The Webapp (Hermes 1.0's replacement for the dashboard above): served by
+    # the gateway itself, at https://<subdomains.hermes-app>.<domain> through
+    # estel's Caddy. It signs in with the same settings.dashboard.oauth
+    # provider and honours dashboard.trusted_proxies, but builds its OIDC
+    # callback on its own public_url, never dashboard.public_url. The gateway
+    # reads this block only when it starts: after changing it, restart
+    # hermes-agent (a switch alone does not).
+    settings.webapp = {
+      enabled = true;
+      host = "0.0.0.0";
+      port = configVars.networking.ports.tcp.hermes-app;
+      public_url = "https://${configVars.networking.subdomains.hermes-app}.${configVars.domain}";
+    };
 
     # Hubitat first-party MCP server: the hub's built-in "AI (MCP) Connector
     # Integration" app turns the hub itself into a local MCP server (see the

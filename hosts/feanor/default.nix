@@ -97,7 +97,8 @@ in
     "hosts/common/optional/services/docker/monline.nix"
     "hosts/common/optional/services/docker/open-resume.nix"
     "hosts/common/optional/services/audiobookshelf.nix"
-    "hosts/common/optional/services/immich.nix"
+    # Disabled 2026-12-09: Build failure after nixpkgs update (openexr: unmet build dependencies)
+    # "hosts/common/optional/services/immich.nix"
     "hosts/common/optional/services/jellyfin.nix"
     "hosts/common/optional/services/kavita.nix"
     "hosts/common/optional/services/navidrome.nix"

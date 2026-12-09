@@ -471,16 +471,24 @@ in
                     # the code exchange with 401, which surfaced in the browser as
                     # "Provider unreachable: OIDC token endpoint returned 401".
                     # (`public` enforces PKCE and forbids basicSecretFile.)
-                    hermeswebui = makeClient "hermeswebui" {
-                      displayName = "Hermes Agent";
-                      originUrl = [
-                        "https://${configVars.networking.subdomains.hermeswebui}.${configVars.domain}/oauth2/callback"
-                        "https://${configVars.networking.subdomains.hermes-app}.${configVars.domain}/oauth2/callback"
-                      ];
-                      domain = "domain";
-                      callbackPath = "/auth/callback";
-                      public = true;
-                    };
+                    #
+                    # The same client signs in to the gateway's Webapp (Hermes 1.0's
+                    # replacement for the dashboard) on its own hostname. Both build
+                    # the callback as <public_url>/auth/callback. makeClient sets
+                    # originUrl to the dashboard's only, so the list is set after it.
+                    hermeswebui =
+                      makeClient "hermeswebui" {
+                        displayName = "Hermes Agent";
+                        domain = "domain";
+                        callbackPath = "/auth/callback";
+                        public = true;
+                      }
+                      // {
+                        originUrl = map (sub: "https://${sub}.${configVars.domain}/auth/callback") [
+                          configVars.networking.subdomains.hermeswebui
+                          configVars.networking.subdomains.hermes-app
+                        ];
+                      };
 
                     # Audiobookshelf keeps its OIDC settings in its own database (set in
                     # its admin UI); the secret there must equal this sops one.
