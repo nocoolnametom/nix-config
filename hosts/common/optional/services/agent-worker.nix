@@ -274,6 +274,23 @@ in
       defaultText = lib.literalExpression "with pkgs; [ git opencode ripgrep jq nixfmt python3 ]";
       description = "Tools on the worker's PATH. nix and nixos-rebuild come from the system.";
     };
+
+    memory = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = {
+        MemoryHigh = "40%";
+        MemoryMax = "50%";
+        MemorySwapMax = "8G";
+      };
+      description = ''
+        systemd memory limits for everything the worker runs (its user slice),
+        as percentages of RAM or sizes. Over MemoryMax the kernel kills inside
+        the slice only. Without this, one `nix flake check` (every host in one
+        evaluator, 60 GB) filled RAM and swap on barliman (2026-12-08) and
+        took the Hermes gateway and every running card down with it. Nix
+        builds run in the daemon, outside the slice.
+      '';
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -298,6 +315,28 @@ in
       # `loginctl disable-linger`, so logind stops and cleans up the manager
       # once the last session ends.
       linger = false;
+    };
+
+    # The limits go on user-<uid>.slice, and the uid is allocated, not
+    # declared, so they're applied at boot (and on every switch that changes
+    # them) once the uid is known. --runtime: nothing left in /etc.
+    systemd.services.agent-worker-memory = lib.mkIf (cfg.memory != { }) {
+      description = "Memory limits for agent-worker's sessions";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "systemd-logind.service" ];
+      path = [
+        pkgs.coreutils
+        pkgs.systemd
+      ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+      };
+      script = ''
+        systemctl set-property --runtime "user-$(id -u ${cfg.user}).slice" ${
+          lib.escapeShellArgs (lib.mapAttrsToList (k: v: "${k}=${v}") cfg.memory)
+        }
+      '';
     };
 
     # Without an identity `git commit` refuses, and committing is how the

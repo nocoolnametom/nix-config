@@ -149,6 +149,25 @@ in
         pass_filenames = false;
       };
 
+      # Agents' tool output masks secret-looking text as `***`, and an agent
+      # editing a file can write the mask back: PR #25 merged
+      # `Authorization: Bearer ***` in place of `$token`, and every GitHub
+      # API call from git_publish failed with 401. Code never needs `***`.
+      no-redaction-marks = {
+        enable = true;
+        name = "no redaction marks";
+        description = "forbids `***` (a masked secret written back by an agent) in code";
+        language = "system";
+        entry = "${pkgs.writeShellScript "no-redaction-marks" ''
+          if ${pkgs.gnugrep}/bin/grep -nF '***' -- "$@"; then
+            echo "Found '***' above: probably a masked value an agent wrote back. Restore the original text." >&2
+            exit 1
+          fi
+        ''}";
+        files = "\\.(nix|sh|bash|py|ya?ml|json|toml)$";
+        excludes = [ "^checks/default\\.nix$" ]; # this hook's own pattern
+      };
+
       destroyed-symlinks = {
         enable = true;
         name = "destroyed-symlinks";

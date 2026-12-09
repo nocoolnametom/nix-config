@@ -199,7 +199,7 @@ let
       export GIT_CONFIG_VALUE_0 GIT_TERMINAL_PROMPT=0
       remote=https://github.com/$slug
       api() {
-        curl -sS --fail-with-body -H "Authorization: Bearer ***" \
+        curl -sS --fail-with-body -H "Authorization: Bearer $token" \
           -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"
       }
       owner=''${slug%%/*}
@@ -304,18 +304,30 @@ let
         exit 0
       fi
 
-      # Nothing new: GitHub already has this exact commit, so a push would
-      # "succeed" without changing the pull request (and restart pr-watch's
-      # quiet period for nothing).
+      # The open pull request for this branch, if any. Looked up before the
+      # push, so an API failure stops here with nothing half done.
+      if ! existing=$(api "https://api.github.com/repos/$slug/pulls?state=open&head=$owner:$branch"); then
+        fail "could not look up pull requests for '$branch' on $slug ($(jq -r '.message // .' <<<"$existing" 2>/dev/null | head -1)); nothing was pushed"
+      fi
+      existing=$(jq -c '.[0] // empty' <<<"$existing")
+
+      # GitHub already has this exact commit. With a pull request open, there
+      # is nothing to publish (a push would "succeed" without changing it and
+      # restart pr-watch's quiet period for nothing). Without one, an earlier
+      # publish pushed and then failed to open it: open it now.
       published=$(git -C "$mirror" rev-parse "refs/publish/$branch")
       remote_tip=$(git -C "$mirror" ls-remote "$remote" "refs/heads/$branch" | cut -f1) \
         || fail "could not read '$branch' on $slug"
-      [ "$remote_tip" != "$published" ] \
-        || fail "nothing new to publish: '$branch' on $slug is already at ''${published:0:8}. Commit your changes on '$branch' first (git log -1 '$branch' shows what would be published)"
-
-      # No --force and no '+': GitHub refuses anything but a fast-forward.
-      if ! out=$(git -C "$mirror" push --porcelain "$remote" "refs/publish/$branch:refs/heads/$branch" 2>&1); then
-        fail "push of '$branch' to $slug was rejected (if it diverged on GitHub, start a new branch): $(tail -3 <<<"$out")"
+      if [ "$remote_tip" = "$published" ]; then
+        [ -z "$existing" ] \
+          || fail "nothing new to publish: '$branch' on $slug is already at ''${published:0:8} and its pull request is open. Commit your changes on '$branch' first (git log -1 '$branch' shows what would be published)"
+        pushed="'$branch' was already on $slug at ''${published:0:8} (an earlier publish pushed it)"
+      else
+        # No --force and no '+': GitHub refuses anything but a fast-forward.
+        if ! out=$(git -C "$mirror" push --porcelain "$remote" "refs/publish/$branch:refs/heads/$branch" 2>&1); then
+          fail "push of '$branch' to $slug was rejected (if it diverged on GitHub, start a new branch): $(tail -3 <<<"$out")"
+        fi
+        pushed="Pushed $ahead commit(s) on $branch to $slug"
       fi
 
       # Remember the pull request for hermes-pr-watch, which hands its review
@@ -332,13 +344,12 @@ let
            | .profile = (.profile // (if $profile == "" then null else $profile end))
            | .created = (.created // $now)' >"$f.tmp" && mv "$f.tmp" "$f"
       }
-      existing=$(api "https://api.github.com/repos/$slug/pulls?state=open&head=$owner:$branch" | jq -c '.[0] // empty')
       note=""
       [ -n "$dirty" ] && note=" Uncommitted changes in the clone were not published."
       if [ -n "$existing" ]; then
         track "$(jq -r .number <<<"$existing")" "$(jq -r .html_url <<<"$existing")"
         assign_pr "$(jq -r .number <<<"$existing")"
-        echo "Pushed $ahead commit(s) on $branch to $slug; the open pull request is updated: $(jq -r .html_url <<<"$existing").$note"
+        echo "$pushed; the open pull request is updated: $(jq -r .html_url <<<"$existing").$note"
         exit 0
       fi
       footer="Opened by Hermes''${origin:+ ($origin)} with git_publish."
@@ -349,7 +360,7 @@ let
         || fail "pushed $branch, but opening the pull request failed: $(jq -r '.message // .' <<<"$response" 2>/dev/null | head -3)"
       track "$(jq -r .number <<<"$response")" "$(jq -r .html_url <<<"$response")"
       assign_pr "$(jq -r .number <<<"$response")"
-      echo "Pushed $ahead commit(s) on $branch to $slug and opened $(jq -r .html_url <<<"$response").$note${lib.optionalString cfg.prWatch.enable " Review comments (from ${lib.concatStringsSep ", " cfg.prWatch.reviewers}) come back to the board as a follow-up card about ${toString cfg.prWatch.quietMinutes} minutes after the last push; nothing to wait for here."}"
+      echo "$pushed and opened $(jq -r .html_url <<<"$response").$note${lib.optionalString cfg.prWatch.enable " Review comments (from ${lib.concatStringsSep ", " cfg.prWatch.reviewers}) come back to the board as a follow-up card about ${toString cfg.prWatch.quietMinutes} minutes after the last push; nothing to wait for here."}"
     '';
   };
   # The Hermes package, for the `hermes` CLI the watch runs (the system

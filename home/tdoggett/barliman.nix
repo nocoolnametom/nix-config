@@ -1468,8 +1468,15 @@ in
         on an affected host, e.g.
         `nix eval .#nixosConfigurations.<host>.config.<option.path>` (see
         AGENTS.md for Home Manager and Darwin forms), and quote the command
-        and its output. `nix flake check --no-build` checks that everything
-        still evaluates.
+        and its output. Then run the checks the repo's AGENTS.md names (in
+        nix-config: `make check-fast` and `make check-eval`, which evaluate
+        every host). Never `nix flake check`: it evaluates every host in one
+        process, and on 2026-12-08 that took 60 GB and killed every running
+        card on barliman.
+      - Never skip the commit hook (`PREK_ALLOW_NO_CONFIG=1`, `--no-verify`).
+        If it complains that its config is missing, do the AGENTS.md setup
+        step (`nix develop -c true` in nix-config); if it still fails, say
+        so in the report.
       - A parse check (`nix-instantiate --parse`) is not verification.
 
       Reporting - the human decides from this, so it must be exactly true:

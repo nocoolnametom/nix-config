@@ -741,14 +741,13 @@ in
               fi
             done
 
-            board=$(hermes kanban list --json)
-            running=$(jq '[.[] | select(.status == "running")] | length' <<<"$board")
-            [ "$running" -lt ${toString cfg.autoDispatch.maxRunning} ] || exit 0
-            jq -e 'any(.[]; .status == "ready")' <<<"$board" >/dev/null || exit 0
-            # --max is the dispatcher's cap on running cards (the ones already
-            # running included), not a count of new ones: `--max 1` with one
-            # card running starts nothing (the board stalled that way on
-            # 2026-12-08).
+            # Every time, even with the board full or nothing ready: dispatch is
+            # also what notices a "running" card whose worker died (crashed,
+            # timed out) and reclaims it. Skipping it while two such cards
+            # counted as running held the board all night (2026-12-08, after
+            # barliman ran out of memory). --max is the dispatcher's cap on
+            # running cards (the ones already running included), not a count
+            # of new ones, so it never starts more than that.
             hermes kanban dispatch --max ${toString cfg.autoDispatch.maxRunning}
           '';
           serviceConfig = {
