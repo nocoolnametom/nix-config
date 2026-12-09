@@ -100,10 +100,10 @@ in
       port = lib.mkDefault dashboardPort;
     };
     settings.webapp = {
-      enabled = lib.mkDefault true;
-      host = lib.mkDefault "0.0.0.0";
-      port = lib.mkDefault webAppPort;
-      public_url = lib.mkDefault webAppUrl;
+      enabled = true;
+      host = "0.0.0.0";
+      port = webAppPort;
+      public_url = webAppUrl;
     };
     settings.dashboard = {
       # Builds the OIDC callback (<public_url>/auth/callback) and is the only
