@@ -8,7 +8,7 @@
 
 # HAProxy SNI-based router for bombadil
 # Routes traffic based on SNI hostname without terminating TLS:
-# - Friend domains → bombadil nginx (localhost:8080/8443)
+# - Friend domains → bombadil nginx (localhost:8080/8443, with PROXY protocol for client IPs)
 # - Homelab domains → estel Caddy (its WireGuard address, ports 80/443)
 
 let
@@ -150,13 +150,17 @@ in
           default_backend homelab_https
 
         # Backend: Bombadil nginx (friend domains)
+        # send-proxy-v2 prefixes each connection with a PROXY protocol header carrying the real
+        # client address; without it nginx sees every visitor as 127.0.0.1, which breaks per-IP
+        # rate limits, logs and any IP-based blocking. nginx's 0.0.0.0:8080/8443 listeners require
+        # the header (see hosts/bombadil/nginx.nix). check-send-proxy sends it on health checks too.
         backend bombadil_http
           mode tcp
-          server bombadil_nginx 127.0.0.1:8080 check
+          server bombadil_nginx 127.0.0.1:8080 check send-proxy-v2 check-send-proxy
 
         backend bombadil_https
           mode tcp
-          server bombadil_nginx 127.0.0.1:8443 check
+          server bombadil_nginx 127.0.0.1:8443 check send-proxy-v2 check-send-proxy
 
         # Backend: Homelab via WireGuard (estel Caddy)
         backend homelab_http

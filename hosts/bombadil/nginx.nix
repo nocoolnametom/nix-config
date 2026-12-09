@@ -35,7 +35,25 @@
   # Listen on internal ports - HAProxy will forward to these
   services.nginx.defaultHTTPListenPort = 8080;
   services.nginx.defaultSSLListenPort = 8443;
+  # HAProxy connects to 0.0.0.0:8080/8443 (via 127.0.0.1) and sends a PROXY protocol header with
+  # the real client address (send-proxy-v2 in haproxy-sni-router.nix), so those listeners require
+  # it. The [::] listeners stay plain: the nixpkgs module asserts that every ACME vhost has at least
+  # one non-PROXY HTTP listener, and the firewall keeps 8080/8443 off the internet either way.
+  # Every vhost must use this same address set (see the localhost note below), so any vhost that
+  # sets `listen` itself has to mirror it, as `_default` does.
+  services.nginx.defaultListen = [
+    {
+      addr = "0.0.0.0";
+      proxyProtocol = true;
+    }
+    { addr = "[::]"; }
+  ];
   services.nginx.commonHttpConfig = ''
+    # Take the client address from the PROXY protocol header HAProxy sends, so $remote_addr
+    # (logs, rate limits, X-Forwarded-For to Mastodon, REMOTE_ADDR for WordPress) is the visitor.
+    set_real_ip_from 127.0.0.1;
+    real_ip_header proxy_protocol;
+
     # limit clients doing too many requests
     # can be tested with ab -n 20 -c 10 <host>
     limit_req_zone $binary_remote_addr zone=req_limit_per_ip:10m rate=25r/s;
@@ -60,9 +78,20 @@
         addr = "0.0.0.0";
         port = 8443;
         ssl = true;
+        proxyProtocol = true;
       }
       {
         addr = "0.0.0.0";
+        port = 8080;
+        proxyProtocol = true;
+      }
+      {
+        addr = "[::]";
+        port = 8443;
+        ssl = true;
+      }
+      {
+        addr = "[::]";
         port = 8080;
       }
     ];

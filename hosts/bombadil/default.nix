@@ -46,7 +46,8 @@ in
     "hosts/common/optional/services/mastodon.nix"
     "hosts/common/optional/services/mormonsites.nix"
     "hosts/common/optional/services/postgresql.nix"
-    "hosts/common/optional/services/opensearch.nix"
+    # opensearch.nix dropped 2026-12-09: Mastodon full-text search wasn't worth ~630MB of RAM on
+    # this 4GB VPS, and the service failed often. Mastodon falls back to account/hashtag search.
     "hosts/common/optional/services/mailserver.nix"
     "hosts/common/optional/services/systemd-failure-pushover.nix"
     "hosts/common/optional/services/wireguard-bombadil-estel.nix"
@@ -63,7 +64,6 @@ in
   # Send alerts on systemd service failures
   services.systemd-failure-alert.additional-services = [
     "akkoma"
-    "opensearch"
     "fmd"
     "mastodon-web"
     "mormonsites-canon"
@@ -134,12 +134,6 @@ in
   programs.nostr.enable = true;
   programs.nostr.domain = configVars.domain;
 
-  # Limit Elasticsearch Memory Usage - Minimum and Maximum
-  services.opensearch.extraJavaOptions = [
-    "-Xms128m"
-    "-Xmx256m"
-  ];
-
   # OpenSSH
   services.openssh.ports = [
     configVars.networking.ports.tcp.remoteSsh # Only accessible via remote SSH port
@@ -171,6 +165,8 @@ in
   headlessServer.extraUpdateInputs = [
     "disposable-email-domains"
     "my-wordpress-plugins"
+    # Keeps pkgs.bleeding (wpPkgBase above) current on every daily auto-upgrade.
+    "nixpkgs-master"
   ];
 
   system.stateVersion = "26.05";

@@ -12,8 +12,9 @@ in
 {
 
   # For Elasticsearch service we store the password in sops: mastodon/<hostname>/elasticsearch-password
-  # Expected username is elasticsearch-mastodon
-  sops.secrets."elasticsearch-mastodon-password" = {
+  # Expected username is elasticsearch-mastodon. Only needed when the host runs OpenSearch
+  # (hosts/common/optional/services/opensearch.nix); without it Mastodon has no full-text search.
+  sops.secrets."elasticsearch-mastodon-password" = lib.mkIf config.services.opensearch.enable {
     key = "mastodon/${config.networking.hostName}/elasticsearch-password";
     owner = config.services.mastodon.user;
     group = config.services.mastodon.group;

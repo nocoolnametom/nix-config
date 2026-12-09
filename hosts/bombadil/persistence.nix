@@ -31,7 +31,6 @@
       "/var/lib/acme"
       "/var/lib/akkoma"
       "/var/lib/chrony"
-      "/var/lib/elasticsearch"
       "/var/lib/fail2ban"
       "/var/lib/fmd"
       "/var/lib/gotosocial"
@@ -44,7 +43,6 @@
       "/var/lib/redis-mastodon"
       "/var/lib/systemd/coredump"
       "/var/lib/private/ntfy-sh"
-      "/var/lib/private/opensearch"
       "/var/lib/private/uptime-kuma"
       "/var/lib/wordpress"
     ];
