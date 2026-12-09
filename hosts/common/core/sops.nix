@@ -23,6 +23,10 @@ in
 
   environment.systemPackages = [ pkgs.sops ];
 
+  nix.extraOptions = ''
+    !include ${config.sops.templates."nix-github.conf".path}
+  '';
+
   sops = {
     defaultSopsFile = "${secretsFile}";
     validateSopsFiles = true;
@@ -53,6 +57,19 @@ in
         owner = config.users.users.root.name;
         group = config.users.users.root.group;
       };
+
+      # Access for nix flake to hit github as being authenticated
+      "nixos-flake-github-api-key" = { };
+    };
+
+    # Root and the primary user can read this; other users use their own credentials.
+    templates."nix-github.conf" = {
+      content = ''
+        access-tokens = github.com=${config.sops.placeholder.nixos-flake-github-api-key}
+      '';
+      owner = configVars.username;
+      mode = "0400";
+      restartUnits = [ "nix-daemon.service" ];
     };
   };
 

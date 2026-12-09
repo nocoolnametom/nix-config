@@ -109,16 +109,12 @@
     jovian.url = "github:Jovian-Experiments/Jovian-NixOS";
     jovian.inputs.nixpkgs.follows = "nixpkgs-unstable";
 
-    # Eden Emulator
-    eden.url = "github:grantimatter/eden-flake";
-    eden.inputs.nixpkgs.follows = "nixpkgs";
-
     # Hermes Agent (Nous Research): self-hosted personal agent, used through its
     # own NixOS module. Updating will probably always update the lockfile as
     # main moves several times a day. nixpkgs is deliberately NOT followed:
     # the package is built with uv2nix against upstream's own lock, and
     # following ours risks breaking it.
-    hermes-agent.url = "github:NousResearch/hermes-agent/v0.23.6";
+    hermes-agent.url = "github:NousResearch/hermes-agent/v1.0.0";
 
     # Hermes plugins
     hermes-herald-push.url = "github:Giton22/hermes-herald-push";
@@ -176,7 +172,6 @@
       nixified-ai,
       nix-flatpak,
       jovian,
-      eden,
       disposable-email-domains,
       my-wordpress-plugins,
       my-sd-models,
