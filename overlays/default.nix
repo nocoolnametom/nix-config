@@ -179,20 +179,6 @@ in
       hermes-agent = prev.hermes-agent.overridePythonAttrs (_old: {
         version = hermesVersion;
       });
-
-      # openexr: Use master/bleeding version which has the postPatch fix for
-      # cmake.targets -> build.targets (NixOS/nixpkgs master already includes this).
-      # This allows immich-ml to build successfully with scikit-build-core >= 1.0.2.
-      # Once stable (26.11) is rebased with this fix or bumps openexr version,
-      # check the postPatch and remove this override if the fix is present.
-      openexr = final.bleeding.openexr;
-
-      # Also override Python openexr to get the postPatch fix from bleeding
-      pythonPackagesExtensions = prev.pythonPackagesExtensions ++ [
-        (pySelf: pyPrev: {
-          openexr = final.bleeding.python314Packages.openexr;
-        })
-      ];
     };
 
   # When applied, the stable nixpkgs set (declared in the flake inputs) will

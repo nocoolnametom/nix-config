@@ -122,6 +122,14 @@ in
   # hardware.ugreenNas is a NixOS module auto-imported from modules/nixos/ugreen-nas.nix;
   hardware.ugreenNas.enable = true;
 
+  # Temporary - Use newest immich until the python dependency issue is fixed
+  # openexr: Use master/bleeding version which has the postPatch fix for
+  # cmake.targets -> build.targets (NixOS/nixpkgs master already includes this).
+  # This allows immich-ml to build successfully with scikit-build-core >= 1.0.2.
+  # Once stable (26.11) is rebased with this fix or bumps openexr version,
+  # check the postPatch and remove this override if the fix is present.
+  services.immich.package = pkgs.bleeding.immich;
+
   # diskiomon lights up bay LEDs on I/O and monitors SMART health
   # even without knowing interface names
   hardware.ugreenNas.leds.enable = true;
