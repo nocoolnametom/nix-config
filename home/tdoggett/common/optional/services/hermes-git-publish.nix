@@ -377,6 +377,7 @@ let
       quiet=${toString (cfg.prWatch.quietMinutes * 60)}
       max_rounds=${toString cfg.prWatch.maxRounds}
       prio=${toString cfg.prWatch.priority}
+      close_grace=${toString (cfg.prWatch.closeGraceMinutes * 60)}
       retro=${lib.escapeShellArg (toString cfg.prWatch.retroAssignee)}
       shopt -s nullglob
       files=("$state"/prs/*.json)
@@ -460,11 +461,15 @@ let
         # A closed pull request can vanish from the pulls API (404, e.g. once its
         # branch is deleted) while its issue still says closed and whether merged.
         pr=$(api "$base/pulls/$n" 2>/dev/null) \
-          || pr=$(api "$base/issues/$n" | jq -c '{state, merged: (.pull_request.merged_at != null)}') \
+          || pr=$(api "$base/issues/$n" | jq -c '{state, closed_at, merged: (.pull_request.merged_at != null)}') \
           || { echo "$slug#$n: could not read the pull request" >&2; rc=1; continue; }
 
         # Merged or closed: a short retrospective card, then stop watching.
+        # Not straight away: Tom often closes first and explains in a comment
+        # a minute later, and the retro should get that comment.
         if [ "$(jq -r .state <<<"$pr")" = closed ]; then
+          closed_at=$(jq -r '(.closed_at // "1970-01-01T00:00:00Z") | fromdateiso8601' <<<"$pr")
+          (( $(date +%s) - closed_at >= close_grace )) || continue
           outcome=closed
           [ "$(jq -r .merged <<<"$pr")" = true ] && outcome=merged
           failed=""
@@ -744,6 +749,11 @@ in
         type = lib.types.ints.positive;
         default = 10;
         description = "Wait this long after the last push, and after the newest new comment, before handing comments to a card (automated reviews take a few minutes, and the human may add to them).";
+      };
+      closeGraceMinutes = lib.mkOption {
+        type = lib.types.ints.unsigned;
+        default = 5;
+        description = "Wait this long after a pull request is merged or closed before writing its retro (and, when closed unmerged, cancelling its cards), so a comment explaining the close still makes it in.";
       };
       priority = lib.mkOption {
         type = lib.types.int;
