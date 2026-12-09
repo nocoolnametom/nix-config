@@ -182,6 +182,12 @@ in
 
     # HAProxy depends on WireGuard being up
     systemd.services.haproxy = {
+      # The nixpkgs unit reads /etc/haproxy.cfg indirectly and sets no reloadTriggers, so a
+      # config-only change leaves the unit identical and switch-to-configuration never reloads
+      # it: the new config only took effect at the next restart. On 2026-12-09 that took every
+      # bombadil site down when nginx (restarted) began requiring the PROXY header HAProxy (not
+      # reloaded) wasn't sending yet. ExecReload is a hitless USR2 reload.
+      reloadTriggers = [ config.environment.etc."haproxy.cfg".source ];
       after = [ "wireguard-wg-homelab.service" ];
       wants = [ "wireguard-wg-homelab.service" ];
     };
