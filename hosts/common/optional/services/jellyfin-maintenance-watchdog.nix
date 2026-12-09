@@ -80,6 +80,7 @@ let
 
     hostName=$(${pkgs.hostname}/bin/hostname)
     ${pkgs.curl}/bin/curl -s --fail \
+      --max-time 15 \
       --form-string "token=$(${pkgs.coreutils}/bin/cat ${alertCfg.pushover.apiTokenFile})" \
       --form-string "user=$(${pkgs.coreutils}/bin/cat ${alertCfg.pushover.userKeyFile})" \
       --form-string "title=[$hostName] Jellyfin unreachable" \
