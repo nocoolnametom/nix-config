@@ -389,8 +389,16 @@ let
       # the repository may be public, and anyone else's text would become a
       # worker's instructions.
       comments_due() {
-        local inline reviews general
         (( $(date +%s) - $(jq -r .pushed <<<"$rec") >= quiet )) || return 1
+        unhandled || return
+        # Quiet after the newest comment too, so Tom can add his own comments
+        # to a review (Copilot's, say) and they go to the same round.
+        (( $(date +%s) - $(jq 'map(.at) | max' <<<"$new") >= quiet )) || return 1
+      }
+      # The listed reviewers' comments no card has been given yet, due or not.
+      # Sets new, keys and listing; returns like comments_due.
+      unhandled() {
+        local inline reviews general
         inline=$(api "$base/pulls/$n/comments?per_page=100") || return 2
         reviews=$(api "$base/pulls/$n/reviews?per_page=100") || return 2
         general=$(api "$base/issues/$n/comments?per_page=100") || return 2
@@ -404,9 +412,6 @@ let
             ($general[] | {key: "ic:\(.id)", kind: "comment", id, author: .user.login, where: "", body, reply: false, at: at}) ]
           | map(select(.author | IN($who[])) | select(.key | IN($seen[]) | not))')
         [ "$(jq length <<<"$new")" -gt 0 ] || return 1
-        # Quiet after the newest comment too, so Tom can add his own comments
-        # to a review (Copilot's, say) and they go to the same round.
-        (( $(date +%s) - $(jq 'map(.at) | max' <<<"$new") >= quiet )) || return 1
         keys=$(jq -c 'map(.key)' <<<"$new")
         listing=$(jq -r '.[] | "### \(.kind) by \(.author)\(if .where != "" then " at \(.where)" else "" end)\(if .reply then " (reply_to: \(.id))" else "" end)\n\n\(.body)\n"' <<<"$new")
       }
@@ -440,9 +445,58 @@ let
         if [ "$(jq -r .state <<<"$pr")" = closed ]; then
           outcome=closed
           [ "$(jq -r .merged <<<"$pr")" = true ] && outcome=merged
+          failed=""
+          if [ "$outcome" = closed ]; then
+            # Closed without merging is Tom cancelling the project: the work
+            # still open under the card that opened it (its descendants, and
+            # this pull request's follow-ups) is archived, not left to run on.
+            # Not its parents: they may hold other work.
+            ids=$(jq -r '.followups[]?' <<<"$rec") queue=""
+            [ "$origin_card" = none ] || queue=$origin_card
+            seen=" "
+            while [ -n "$queue" ]; do
+              id=''${queue%% *} queue=''${queue#"$id"} queue=''${queue# }
+              [[ $seen == *" $id "* ]] && continue
+              seen+="$id " ids+=$'\n'$id
+              queue+=" $(hermes kanban show "$id" --json 2>/dev/null | jq -r '.children // [] | join(" ")')"
+              queue=''${queue# }
+            done
+            readarray -t cancel < <(sort -u <<<"$ids")
+            for id in "''${cancel[@]}"; do
+              [ -n "$id" ] || continue
+              status=$(jq -r --arg id "$id" '.[] | select(.id == $id) | .status' <<<"$board")
+              case $status in "" | done | archived) continue ;; esac
+              hermes kanban comment "$id" "Cancelled: Tom closed $url without merging, so this project is stopped. hermes-pr-watch archived this card; the retro card records why." >/dev/null || true
+              [ "$status" = running ] && { hermes kanban reclaim "$id" --reason "pull request closed without merging" >/dev/null || true; }
+              if hermes kanban archive "$id" >/dev/null; then
+                failed+="$id "
+                echo "$slug#$n: closed without merging, archived $id ($status)"
+              else
+                echo "$slug#$n: could not archive $id" >&2
+                rc=1
+              fi
+            done
+          fi
           if [ -n "$retro" ]; then
+            why=""
+            if [ "$outcome" = closed ]; then
+              st=0
+              unhandled || st=$?
+              case $st in
+                0) closing=$listing ;;
+                1) closing="(nothing: he left no comment after the last round)" ;;
+                *) closing="(GitHub could not be read: open $url and read the last comments)" ;;
+              esac
+              why="Closed without merging: Tom cancelled the project, so treat it as a failure and find out why. Archived as cancelled: ''${failed:-none}. Archived cards are still part of the record (kanban_show reads them). What Tom and the reviewers wrote that no card was given, usually why he closed it:
+
+      $closing
+
+      Base the retrospective on that: where the work went wrong (the plan, the research, the implementation, the review rounds) and what would have caught it earlier."
+            fi
             card "Retro: $slug#$n ($outcome)" "$retro" "pr-retro-$slug-$n" >/dev/null <<EOF || { rc=1; continue; }
       Pull request $url was $outcome. It came from card $origin_card (profile $profile) and took $(jq -r '.rounds // 0' <<<"$rec") review round(s) (follow-up cards: $(jq -r '[.followups[]?] | join(", ") | if . == "" then "none" else . end' <<<"$rec")).
+
+      $why
 
       Improvements are to our Hermes on barliman and the homelab, through nix-config (team skills, instructions, plugins, checks), never to Hermes Agent itself or anything upstream.
 

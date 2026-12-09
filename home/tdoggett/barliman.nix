@@ -751,8 +751,7 @@ in
     # modified copy stops receiving bundled updates - the override's SKILL.md
     # header names the bundled version it was based on; rebase by hand when
     # the bundled version moves.
-    hermesHomeFiles."skills/media/youtube-content/SKILL.md" =
-      ./skills/youtube-content/SKILL.md;
+    hermesHomeFiles."skills/media/youtube-content/SKILL.md" = ./skills/youtube-content/SKILL.md;
     hermesHomeFiles."skills/media/youtube-content/scripts/fetch_transcript.py" =
       ./skills/youtube-content/scripts/fetch_transcript.py;
 
