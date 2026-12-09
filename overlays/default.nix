@@ -179,6 +179,11 @@ in
       hermes-agent = prev.hermes-agent.overridePythonAttrs (_old: {
         version = hermesVersion;
       });
+
+      # openexr 3.5.4 requires scikit-build-core>=1.1.1, which is not yet in nixpkgs.
+      # TODO: Remove this override once NixOS/nixpkgs#572785 is merged.
+      # Pin to 3.5.2 which works with the current scikit-build-core 1.0.2.
+      openexr = final.old.openexr;
     };
 
   # When applied, the stable nixpkgs set (declared in the flake inputs) will
