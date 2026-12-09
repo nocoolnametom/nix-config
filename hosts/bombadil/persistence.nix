@@ -12,7 +12,9 @@
   lib,
   ...
 }:
-
+let
+  wpStateDir = "/var/lib/wordpress/${inputs.nix-secrets.networking.blog.friends.domain}";
+in
 {
   imports = [
     inputs.impermanence.nixosModules.impermanence
@@ -44,9 +46,23 @@
       "/var/lib/systemd/coredump"
       "/var/lib/private/ntfy-sh"
       "/var/lib/private/uptime-kuma"
-      "/var/lib/wordpress"
+    ]
+    # WordPress state is persisted piecemeal, NOT as all of /var/lib/wordpress, so that
+    # secret-keys.php lives on the wiped root: the wordpress-init service regenerates it when
+    # missing, which rotates the auth keys/salts on every boot (after the 2026-07 compromise the
+    # old keys had been readable through SQL injection). The site directory itself is recreated
+    # wordpress:nginx 0750 by the module's tmpfiles rule. webp-express (an empty leftover from an
+    # uninstalled plugin) is deliberately dropped.
+    ++ map (sub: "${wpStateDir}/${sub}") [
+      "uploads"
+      "fonts"
+      "mmr" # writable dir symlinked into wp-content (see wordpress.nix)
+      "wpdatatables" # same
     ];
     files = [
+      # Lets wordpress-migrate-database notice a WordPress version change across a reboot
+      # (it is written in place with `echo >`, so a bind-mounted file is fine here).
+      "${wpStateDir}/src-version"
       "/etc/machine-id"
       "/etc/nix/id_rsa"
       # logrotate.status is NOT bind-mounted: logrotate writes via atomic rename

@@ -26,7 +26,8 @@ in
           maxconn 4096
           user haproxy
           group haproxy
-          daemon
+          # No `daemon`: the nixpkgs unit runs HAProxy in systemd master-worker mode (-Ws),
+          # which ignores it and logs a warning on every start/reload.
 
         defaults
           log     global

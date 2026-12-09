@@ -1053,11 +1053,11 @@
         "wp-main": "wp-main"
       },
       "locked": {
-        "lastModified": 1785428134,
-        "narHash": "sha256-vyLCXXmNzYL/8XLKjGfJEIIYNiONV0gKzVNrsEPzzq4=",
+        "lastModified": 1796827270,
+        "narHash": "sha256-nP2yM2l5gWUcEZCg1Vf9R3S7dro3inZE4KCPktyXgtc=",
         "owner": "nocoolnametom",
         "repo": "my-wordpress-plugins",
-        "rev": "8dda6ed80c56aa23244dbdd881581ef4ed0249b0",
+        "rev": "7c8a164b8bad352b2598a172f494443353053a70",
         "type": "github"
       },
       "original": {
