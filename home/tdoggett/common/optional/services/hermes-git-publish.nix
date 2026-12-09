@@ -199,10 +199,30 @@ let
       export GIT_CONFIG_VALUE_0 GIT_TERMINAL_PROMPT=0
       remote=https://github.com/$slug
       api() {
-        curl -sS --fail-with-body -H "Authorization: Bearer $token" \
+        curl -sS --fail-with-body -H "Authorization: Bearer ***" \
           -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" "$@"
       }
       owner=''${slug%%/*}
+      # Extra assignees beyond the derived owner (see cfg.assignees), as JSON.
+      extra_assignees_json=${lib.escapeShellArg (builtins.toJSON cfg.assignees)}
+      # Best-effort: assign the repo owner (derived from origin's URL, not
+      # hardcoded) plus any extra logins, so the owner is notified. A
+      # failure here (403/422/etc.) does not fail the publish; only a
+      # warning is printed. Idempotent: a PR already assigned to the owner
+      # returns 200 from the API, no error.
+      assign_pr() { # $1 = PR number
+        local pr_number=$1
+        local json_body response
+        # Build {"assignees": [owner, ...extras]} using jq.
+        json_body=$(jq -cn --arg owner "$owner" --argjson extra "$extra_assignees_json" \
+          '{assignees: ([ $owner ] + $extra)}')
+        if ! response=$(echo "$json_body" | api -X PUT -d @- \
+          "https://api.github.com/repos/$slug/issues/$pr_number"); then
+          echo "Warning: could not assign $owner to the pull request (API call failed); publish still succeeded." >&2
+          return 0
+        fi
+        echo "Assigned $owner to the pull request." >&2
+      }
 
       # Comment mode: answer review feedback on this branch's open pull
       # request (one Hermes opened: the branch rules above already hold).
@@ -317,6 +337,7 @@ let
       [ -n "$dirty" ] && note=" Uncommitted changes in the clone were not published."
       if [ -n "$existing" ]; then
         track "$(jq -r .number <<<"$existing")" "$(jq -r .html_url <<<"$existing")"
+        assign_pr "$(jq -r .number <<<"$existing")"
         echo "Pushed $ahead commit(s) on $branch to $slug; the open pull request is updated: $(jq -r .html_url <<<"$existing").$note"
         exit 0
       fi
@@ -327,6 +348,7 @@ let
         | api -X POST -d @- "https://api.github.com/repos/$slug/pulls") \
         || fail "pushed $branch, but opening the pull request failed: $(jq -r '.message // .' <<<"$response" 2>/dev/null | head -3)"
       track "$(jq -r .number <<<"$response")" "$(jq -r .html_url <<<"$response")"
+      assign_pr "$(jq -r .number <<<"$response")"
       echo "Pushed $ahead commit(s) on $branch to $slug and opened $(jq -r .html_url <<<"$response").$note${lib.optionalString cfg.prWatch.enable " Review comments (from ${lib.concatStringsSep ", " cfg.prWatch.reviewers}) come back to the board as a follow-up card about ${toString cfg.prWatch.quietMinutes} minutes after the last push; nothing to wait for here."}"
     '';
   };
@@ -750,6 +772,15 @@ in
         defaultText = lib.literalMD "the `hermes-pr-watch` script";
         description = "The watch script.";
       };
+    };
+    assignees = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = ''
+        Extra GitHub logins to assign to every pull request this tool opens,
+        in addition to the repository owner (derived from the clone's origin
+        URL). Best-effort: a failed assign call does not fail the publish.
+      '';
     };
     appId = lib.mkOption {
       type = lib.types.either lib.types.ints.positive lib.types.str;
