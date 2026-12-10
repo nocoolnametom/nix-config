@@ -956,6 +956,16 @@ in
           ExecStartPre = "+${pkgs.systemd}/bin/systemctl stop ${concatStringsSep " " uniqueServiceNamesWithSuffix}";
           ExecStart = "${serverScript}";
 
+          # The ExecStartPre above waits for every blocked unit to stop, so the
+          # start timeout must outlast their stop timeouts. Arion units get
+          # TimeoutStopSec=5min (modules/nixos/arion-container-cleanup.nix) for
+          # slow, disk-bound container teardown; under systemd's 90s default
+          # this unit failed mid-stop (smeagol, 2026-12-10), its ExecStopPost
+          # restarted the blocked services while their containers were still
+          # being torn down, and dockerd was left holding arion-invokeai's
+          # container name.
+          TimeoutStartSec = "6min";
+
           # '-+' prefix: ignore failures, run with full privileges (bypass sandbox)
           ExecStopPost = "-+${pkgs.systemd}/bin/systemctl --no-block start work-block-restart-services.service";
 

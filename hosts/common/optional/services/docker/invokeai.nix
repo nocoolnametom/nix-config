@@ -487,6 +487,14 @@ in
       services.arion-container-cleanup.projects.invokeai.containers = [ "arion-invokeai" ];
 
       virtualisation.arion.projects."invokeai".settings = {
+        # Run docker's init (tini) as PID 1 so it reaps InvokeAI's orphaned
+        # children. Without it a defunct worker can sit as a zombie that
+        # `docker stop` cannot kill; the stop then hangs, gets forced from
+        # outside, and dockerd is left reserving the container name for a
+        # container it no longer has (every later `arion up` dies with a name
+        # conflict until dockerd restarts). Arion has no typed option for
+        # compose's `init`, hence the raw passthrough.
+        services."invokeai".out.service = mkIf cfg.active { init = true; };
         services."invokeai".service = mkIf cfg.active (mkMerge [
           # Base configuration
           {

@@ -66,6 +66,15 @@ let
 
         echo "[DEBUG] GraphQL Response: $RESPONSE"
 
+        # Only a real findScenes answer may drive the page/query state below.
+        # Anything else (stash stopped, a placeholder page on its port, an auth
+        # or GraphQL error) would otherwise read as "no scenes" and advance or
+        # reset the state as if the library were exhausted.
+        if ! echo "$RESPONSE" | ${pkgs.jq}/bin/jq -e '.data.findScenes.scenes | type == "array"' >/dev/null 2>&1; then
+          echo "[ERROR] Stash did not return scene results (is it running and reachable?); leaving state untouched" >&2
+          exit 1
+        fi
+
         # Parse response and extract scenes
         SCENES=$(echo "$RESPONSE" | ${pkgs.jq}/bin/jq -r '.data.findScenes.scenes // []')
         SCENE_COUNT=$(echo "$SCENES" | ${pkgs.jq}/bin/jq 'length')
