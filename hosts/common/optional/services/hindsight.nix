@@ -13,7 +13,7 @@ let
     else
       "builtin.${models.planning}";
   lemonadeUrl = "http://127.0.0.1:${toString config.hardware.amd-npu.lemonade.port}";
-  rerankerModel = "bge-reranker-v2-m3-GGUF";
+  rerankerModel = models.reranker;
 in
 {
   config = lib.mkMerge [

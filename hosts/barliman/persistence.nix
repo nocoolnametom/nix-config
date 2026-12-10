@@ -49,7 +49,6 @@
         directory = "/var/lib/private/open-webui";
         mode = "0700";
       }
-      "/var/lib/strata"
       "/var/lib/systemd/coredump"
     ]
     # Hermes's project clones, once Hermes runs as a system service

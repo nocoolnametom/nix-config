@@ -62,6 +62,8 @@ let
   # commit Lemonade last pulled that repo at, because Lemonade always pulls
   # the repo's latest commit and deletes the folder of the previous one.
   allSnapshots = if builtins.isAttrs catalog then catalog.snapshots or [ ] else [ ];
+  # Models to load as soon as lemond is up (lemonade-preload, below).
+  preload = if builtins.isAttrs catalog then catalog.preload or [ ] else [ ];
   followsLemonade = s: s.revision == "lemonade";
   snapshots = lib.filter (s: !followsLemonade s) allSnapshots;
   followSnapshots = lib.filter followsLemonade allSnapshots;
@@ -240,6 +242,23 @@ let
   };
 in
 {
+  # recipeOptions are keyed by model name (builtin.<id> or user.<id>): a key
+  # naming nothing this host declares would be silently ignored by lemond.
+  assertions =
+    let
+      bare = id: lib.removePrefix "builtin." (lib.removePrefix "user." id);
+      declaredIds = map bare (models ++ moduleModels);
+      stray = lib.filter (k: !lib.elem (bare k) declaredIds) (
+        lib.attrNames config.hardware.amd-npu.lemonade.recipeOptions
+      );
+    in
+    [
+      {
+        assertion = stray == [ ];
+        message = "hardware.amd-npu.lemonade.recipeOptions on ${hostName}: not in its my-sd-models catalog: ${lib.concatStringsSep ", " stray}";
+      }
+    ];
+
   # Keep all local AI payloads under one root; Lemonade keeps its own tree below it.
   systemd.tmpfiles.rules = [
     "d '/var/lib/ai-models' 0755 root root - -"
@@ -443,6 +462,10 @@ in
       ''
       + ''
         systemctl start lemonade-check.service
+      ''
+      + lib.optionalString (preload != [ ]) ''
+        # Load again anything auto-eviction unloaded.
+        systemctl restart lemonade-preload.service || true
       '';
   };
   systemd.timers.lemonade-refresh = {
@@ -465,6 +488,55 @@ in
     };
   };
 
+  # The catalog's `preload` models, loaded once lemond is up and they are
+  # downloaded (the first download can take a while), so the first request
+  # doesn't wait for a load. PartOf lemond: a lemond restart runs it again.
+  # Auto-eviction under memory pressure can still unload one; the nightly
+  # lemonade-refresh loads it again.
+  systemd.services.lemonade-preload = lib.mkIf (preload != [ ]) {
+    description = "Load Lemonade's preload models";
+    wantedBy = [ "lemond.service" ];
+    partOf = [ "lemond.service" ];
+    after = [ "lemond.service" ];
+    path = [
+      pkgs.curl
+      pkgs.jq
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      RemainAfterExit = true;
+      User = configVars.username;
+      EnvironmentFile = config.sops.templates."lemonade-model-sync.env".path;
+      TimeoutStartSec = "3h";
+    };
+    script = ''
+      api=http://127.0.0.1:${port}/api/v1
+      auth="Authorization: Bearer $LEMONADE_API_KEY"
+      downloaded() {
+        curl -fsS --max-time 60 -H "$auth" "$api/models?show_all=true" |
+          jq -e --arg m "''${1#user.}" \
+            'any(.data[]; (.id | sub("^user\\."; "")) == $m and .downloaded)' >/dev/null
+      }
+      status=0
+      for model in ${lib.escapeShellArgs preload}; do
+        for _ in $(seq 180); do downloaded "$model" && break; sleep 60; done
+        if ! downloaded "$model"; then
+          echo "$model: not downloaded after 3 hours; not loading it" >&2
+          status=1
+          continue
+        fi
+        if curl -fsS --max-time 600 -H "$auth" -H 'Content-Type: application/json' \
+          -d "$(jq -n --arg m "$model" '{model_name: $m}')" "$api/load" >/dev/null; then
+          echo "$model: loaded"
+        else
+          echo "$model: load failed" >&2
+          status=1
+        fi
+      done
+      exit "$status"
+    '';
+  };
+
   services.systemd-failure-alert.additional-services = [
     "lemond"
     "lemonade-check"
@@ -472,5 +544,6 @@ in
   ]
   ++ lib.optional (snapshots != [ ]) "lemonade-extra-snapshots"
   ++ lib.optional (followSnapshots != [ ]) "lemonade-follow-snapshots"
+  ++ lib.optional (preload != [ ]) "lemonade-preload"
   ++ lib.optional strataEnabled "strata-prepare";
 }

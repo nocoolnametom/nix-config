@@ -33,7 +33,6 @@ in
     };
     model = lib.mkOption {
       type = lib.types.str;
-      default = "qwen3-coder:30b-a3b";
       description = "Model to start with, by (partial) name as the server lists it.";
     };
     contextWindow = lib.mkOption {

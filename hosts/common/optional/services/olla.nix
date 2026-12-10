@@ -74,6 +74,24 @@ in
   };
 
   config = {
+    # Olla can only route a model some backend's catalog declares; a name
+    # nothing serves would answer 404 at request time instead.
+    assertions =
+      let
+        served = lib.concatMap (
+          host: map (lib.removePrefix "user.") ((catalogs.${host} or { }).models or [ ])
+        ) ([ hostName ] ++ cfg.peers);
+        unserved = lib.filter (
+          m: !lib.elem (lib.removePrefix "user." m) served
+        ) config.services.olla.models;
+      in
+      [
+        {
+          assertion = unserved == [ ];
+          message = "services.olla.models: not in the my-sd-models catalog of ${hostName} or its pool peers: ${lib.concatStringsSep ", " unserved}";
+        }
+      ];
+
     services.olla = {
       enable = true;
       port = configVars.networking.ports.tcp.olla;

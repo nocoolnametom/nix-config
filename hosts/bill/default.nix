@@ -152,6 +152,18 @@
     };
   };
 
+  # Never let lemond-models delete "unlisted" models (nix-amd-ai's
+  # pruneUnlistedModels), whatever else sets it. Its check compares the
+  # declared names with `lemonade list`, whose table drops the `user.` prefix,
+  # so every declared user.* model (the Hermes adapters, Inkling, Qwen4,
+  # Clef-Flash, ...) would look unlisted and be deleted on every activation;
+  # it would also delete registrations whose files declared models share, and
+  # where Strata runs, its model, which nix-amd-ai registers outside
+  # lemonade.models.
+  # lemonade-check reports undeclared models instead; delete those by hand
+  # (`lemonade delete <model>`).
+  hardware.amd-npu.lemonade.pruneUnlistedModels = lib.mkOverride 0 false;
+
   # Context windows for the big models (Lemonade's own default is smaller).
   # barliman's Hermes is told the planning model's window in
   # home/tdoggett/barliman.nix (billContextLength); keep the two equal.

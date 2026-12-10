@@ -2,11 +2,17 @@
   lib,
   config,
   configVars,
+  pkgs,
   ...
 }:
 let
   ssoProvider = config.services.ssoProvider.mealie or "authentik";
   useKanidm = ssoProvider == "kanidm-oidc";
+  # Same small model Open WebUI uses for its background tasks (barliman's
+  # Lemonade catalog in my-sd-models), so a rename or removal there fails
+  # this evaluation instead of Mealie's requests. It replaced Qwen3.5-4B,
+  # which was served from the vLLM backend dropped on 2026-12-02.
+  lemonadeModel = pkgs.my-sd-models.machineLemonadeModels.barliman.defaults.task.model;
 in
 {
   sops.secrets."homelab/smtp/host" = { };
@@ -40,7 +46,7 @@ in
       # barliman's Lemonade endpoint (same OpenAI-compatible API family,
       # but served by the local AMD AI runtime instead of the Ollama daemon).
       OPENAI_BASE_URL = "http://${configVars.networking.subnets.barliman.ip}:${builtins.toString configVars.networking.ports.tcp.lemonade}/api/v1";
-      OPENAI_MODEL = "Qwen3.5-4B";
+      OPENAI_MODEL = lemonadeModel;
       OPENAI_ENABLE_IMAGE_SERVICES = "false";
       OPENAI_REQUEST_TIMEOUT = "180";
     }

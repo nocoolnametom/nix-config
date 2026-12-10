@@ -198,12 +198,15 @@ let
   #    in ~/.hermes/.config.yaml.nix-state.json. To hand a key back to Nix,
   #    delete it from config.yaml (or set it to the Nix value).
   hermesDefaultConfig = (pkgs.formats.json { }).generate "hermes-default-config.json" {
-    # Chat runs on bill's large model when bill is in service (the lead and QA
-    # already keep it loaded there), leaving barliman's memory to the build
-    # team.
+    # Chat runs on Inkling-2-Mini with its Hermes adapter (the "hermesFast"
+    # role), the copy already loaded here for the tester and screenshot
+    # reading, so it costs no extra memory and leaves bill's large models to
+    # the lead, retro and researcher. Chat mostly gathers what a request needs
+    # and turns it into a kanban project; the lead plans that on bill. For
+    # something harder, pick a bigger model for the session in the dashboard.
     model = {
       provider = "lemonade-local";
-      default = if billPrimaryLLMs != null then viaBill billPrimaryLLMs.planning else hermesModel;
+      default = hostPrimaryLLMs.hermesFast;
       # No context_length: Lemonade reports each model's served window
       # (its ctx_size) and Hermes uses it. A value here overrides that for
       # every model picked in the dashboard: 196608 with Strata (96768) made
@@ -324,9 +327,16 @@ in
   # window is bill's (n_ctx 262144), so smolcoder's num_ctx causes no reload.
   services.smolcoder-web = {
     ollamaHost = "http://127.0.0.1:${toString osConfig.services.olla.port}/olla/lemonade";
-    model = "Qwen3-Coder-Next";
+    # bill's "coding" role (Qwen3-Coder-Next); Olla must offer it.
+    model = pkgs.my-sd-models.machinePrimaryLLMs.bill.coding;
     contextWindow = 262144;
   };
+  assertions = [
+    {
+      assertion = lib.elem config.services.smolcoder-web.model osConfig.services.olla.models;
+      message = "smolcoder-web's model ${config.services.smolcoder-web.model} is not in services.olla.models (hosts/barliman), so Olla would not route it.";
+    }
+  ];
 
   # The team runs on two models, so both stay loaded next to each other in
   # barliman's GPU memory instead of swapping at every hand-off. Both are
@@ -360,6 +370,9 @@ in
         "retro"
       ];
       visionModel = hostPrimaryLLMs.hermesFast;
+      # Session titles on the same loaded Inkling, not on each role's own
+      # model (the lead, QA and retro run large models on bill).
+      titleModel = hostPrimaryLLMs.hermesFast;
       roleModels = {
         builder = {
           provider = "lemonade-local";
@@ -1274,6 +1287,11 @@ in
           skills.external_dirs = [ config.services.hermes-build-team.skillsDir ];
           agent.local_stream_stale_timeout = cardStaleTimeout;
           agent.run_budget_seconds = 14400;
+          # Session titles on the loaded Inkling, as for the build team.
+          auxiliary.title_generation = {
+            provider = "lemonade-local";
+            model = hostPrimaryLLMs.hermesFast;
+          };
         };
     hermesHomeFiles."profiles/researcher/SOUL.md" = ''
       # Researcher: docs, sources, verification

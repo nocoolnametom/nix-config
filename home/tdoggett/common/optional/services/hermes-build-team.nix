@@ -250,11 +250,20 @@ let
       }
       # Hermes's vision tool reads images through the terminal backend, so it
       # can look at screenshots saved inside the sandbox.
-      // lib.optionalAttrs (cfg.visionModel != null) {
-        auxiliary.vision = {
-          provider = "lemonade-local";
-          model = cfg.visionModel;
-        };
+      // lib.optionalAttrs (cfg.visionModel != null || cfg.titleModel != null) {
+        auxiliary =
+          lib.optionalAttrs (cfg.visionModel != null) {
+            vision = {
+              provider = "lemonade-local";
+              model = cfg.visionModel;
+            };
+          }
+          // lib.optionalAttrs (cfg.titleModel != null) {
+            title_generation = {
+              provider = "lemonade-local";
+              model = cfg.titleModel;
+            };
+          };
       }
     );
 
@@ -865,6 +874,16 @@ in
       default = hostPrimaryLLMs.visual or null;
       defaultText = lib.literalExpression "machinePrimaryLLMs.<host>.visual or null";
       description = "Model the vision tool uses to read screenshots; null leaves Hermes's default.";
+    };
+    titleModel = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "user.Inkling-2-Mini-GGUF-hermes";
+      description = ''
+        Model that names each profile's sessions (auxiliary.title_generation),
+        so the short title call doesn't wait behind real work on a profile's
+        own, larger model. Null leaves Hermes's default: the profile's model.
+      '';
     };
     providerUrl = lib.mkOption {
       type = lib.types.str;

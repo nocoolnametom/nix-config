@@ -90,6 +90,25 @@ let
       ]
       [ ]
       config;
+  # Model IDs as this host's Lemonade lists them, the only names
+  # lemonadeChatModels can use: this host's my-sd-models catalog and the
+  # Strata model nix-amd-ai registers; `<provider>.<id>` for each cloud
+  # provider that is another host's Lemonade (its catalog); and `pool.<id>`
+  # for what Olla offers (hosts/common/optional/services/olla.nix). Lemonade
+  # lists custom models without their `user.` prefix.
+  withoutUser = lib.removePrefix "user.";
+  catalogIds = host: map withoutUser ((lemonadeCatalogs.${host} or { }).models or [ ]);
+  lemonadeIds =
+    map withoutUser (config.hardware.amd-npu.lemonade.models or [ ])
+    ++ lib.optional (config.hardware.amd-npu.strata.enable or false
+    ) config.hardware.amd-npu.strata.modelName
+    ++ lib.concatMap (p: map (id: "${p.name}.${id}") (catalogIds p.name)) lemonadeCloudProviders
+    ++ lib.optionals (lib.any (p: p.name == "pool") lemonadeCloudProviders) (
+      map (id: "pool.${withoutUser id}") config.services.olla.models
+    );
+  unknownChatModels = lib.filter (
+    id: !lib.elem id lemonadeIds
+  ) config.services.open-webui.lemonadeChatModels;
   declaredToolsConfig = pkgs.writeText "open-webui-declared-tools.json" (
     builtins.toJSON {
       tools = lib.mapAttrsToList (id: t: {
@@ -127,6 +146,16 @@ in
           An explicit nonempty list prevents newly installed non-chat or restricted
           models from appearing automatically. Model access grants are managed in
           Open WebUI separately.
+        '';
+      };
+      options.services.open-webui.defaultChatModel = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "Inkling-2-Mini-GGUF";
+        description = ''
+          Model new chats start on (DEFAULT_MODELS), one of lemonadeChatModels.
+          A default only: Open WebUI reads it while its database holds no
+          default of its own, so a default picked in the admin settings wins.
         '';
       };
       options.services.open-webui.lemonadeAudioApiBase = lib.mkOption {
@@ -180,6 +209,21 @@ in
       assertion = config.services.open-webui.lemonadeChatModels != [ ];
       message = "Open WebUI's Lemonade chat model list must not be empty.";
     }
+    {
+      assertion =
+        config.services.open-webui.defaultChatModel == null
+        || lib.elem config.services.open-webui.defaultChatModel config.services.open-webui.lemonadeChatModels;
+      message = "services.open-webui.defaultChatModel must be one of lemonadeChatModels.";
+    }
+    {
+      assertion = unknownChatModels == [ ];
+      message = ''
+        services.open-webui.lemonadeChatModels names models Lemonade on
+        ${config.networking.hostName} doesn't serve: ${lib.concatStringsSep ", " unknownChatModels}.
+        Known: this host's my-sd-models catalog, its Strata model,
+        <provider>.<id> from the provider host's catalog, and pool.<id> for Olla's models.
+      '';
+    }
   ];
   services.open-webui.enable = lib.mkDefault true;
   # Open WebUI's PyTorch only does small CPU work here (local embeddings,
@@ -226,6 +270,10 @@ in
     };
     ENABLE_OPENAI_API = "true";
     ENABLE_OLLAMA_API = "false";
+    # Not in managedConfigKeys: a default the admin settings can override.
+    DEFAULT_MODELS = lib.mkIf (
+      config.services.open-webui.defaultChatModel != null
+    ) config.services.open-webui.defaultChatModel;
     TASK_MODEL = taskDefaults.model;
     TASK_MODEL_EXTERNAL = taskDefaults.externalModel;
     ENABLE_SUBAGENTS = "true";
@@ -359,6 +407,12 @@ in
       if [ -f "$database" ]; then
         ${pkgs.sqlite}/bin/sqlite3 "$database" <<'SQL'
       DELETE FROM config WHERE key IN (${managedConfigKeysSql});
+      ${lib.optionalString (config.services.open-webui.defaultChatModel != null) ''
+        -- Open WebUI seeds only keys missing from the database, and a stored
+        -- null (no default chosen) would keep DEFAULT_MODELS from applying.
+        -- A default picked in the admin settings is a value and is kept.
+        DELETE FROM config WHERE key = 'ui.default_models' AND (value IS NULL OR value IN ('null', '""'));
+      ''}
       SQL
       fi
     '')

@@ -16,6 +16,10 @@
 }:
 let
   billLemonadeApiBase = "http://${configVars.networking.subnets.bill.ip}:${toString configVars.networking.ports.tcp.lemonade}/api/v1";
+  # Role models from my-sd-models (machinePrimaryLLMs/<host>.nix), checked
+  # there against each host's Lemonade catalog.
+  primaryLLMs = pkgs.my-sd-models.machinePrimaryLLMs.barliman;
+  billPrimaryLLMs = pkgs.my-sd-models.machinePrimaryLLMs.bill;
 in
 {
   imports = [
@@ -72,8 +76,8 @@ in
   ]);
 
   # Caption and critic models come from my-sd-models' machinePrimaryLLMs/barliman.nix.
-  programs.image-prompt-loop.captionModel = pkgs.my-sd-models.machinePrimaryLLMs.barliman.caption;
-  programs.image-prompt-loop.criticModel = pkgs.my-sd-models.machinePrimaryLLMs.barliman.critic;
+  programs.image-prompt-loop.captionModel = primaryLLMs.caption;
+  programs.image-prompt-loop.criticModel = primaryLLMs.critic;
   # Hermes runs it too (its image-restyle skill), with a shared batch folder
   # inside its state directory, the only place its sandbox can write.
   programs.image-prompt-loop.users = [ "hermes" ];
@@ -97,10 +101,14 @@ in
     "Qwen3.8-27B-GGUF"
     "Llama-3.2-3B-Instruct-GGUF"
     "Inkling-2-Mini-GGUF"
-    "Qwen3.8-Flash-Next-Strata"
+    # The default (below): the one Inkling copy Hermes's main chat, tester and
+    # screenshot reader already keep loaded, so chats here add no memory. The
+    # plain entry above is a second ~25 GB copy that would crowd out the
+    # builders' 27B.
+    "Inkling-2-Mini-GGUF-hermes"
     "Inkling-2-Mini-GGUF-uncensored"
     # Bill's chat models, via local Lemonade's cloud provider. Duplicates,
-    # Hermes adapters and audio models stay out. The coders, Qwen3.6, Bonsai,
+    # other Hermes adapters and audio models stay out. The coders, Qwen3.6, Bonsai,
     # Huihui and Defiant Fable moved there from barliman on 2026-12-05.
     "bill.Qwen3.5-122B-A10B-MTP-GGUF"
     "bill.gpt-oss-120b-mxfp-GGUF"
@@ -118,6 +126,8 @@ in
     # whichever is less busy. bill.<id> above still means bill only.
     "pool.Qwen4-35B-A3B-Q8_0-GGUF"
   ];
+  # Hermes's "hermesFast" role, as Lemonade lists it (no `user.`).
+  services.open-webui.defaultChatModel = lib.removePrefix "user." primaryLLMs.hermesFast;
 
   # Models defined identically in both hosts' my-sd-models catalogs are
   # offered as pool.<id> (hosts/common/optional/services/olla.nix).
@@ -133,9 +143,9 @@ in
   # Ollama API and sends the name as Lemonade's Ollama listing tags it,
   # "<name>:latest", which Olla doesn't map back to the bare name by itself.
   # Side effect: it is also offered as pool.Qwen3-Coder-Next-GGUF.
-  services.olla.models = [ "Qwen3-Coder-Next-GGUF" ];
-  services.olla.extraSettings.model_aliases."Qwen3-Coder-Next-GGUF:latest" = [
-    "Qwen3-Coder-Next-GGUF"
+  services.olla.models = [ billPrimaryLLMs.coding ];
+  services.olla.extraSettings.model_aliases."${billPrimaryLLMs.coding}:latest" = [
+    billPrimaryLLMs.coding
   ];
 
   # Lemonade's cloud backend forwards chat only. Audio goes directly to Bill.
@@ -178,9 +188,20 @@ in
   hardware.amdUnifiedMemory.gpuMemoryGiB = 52;
   hardware.amdUnifiedMemory.systemMemoryGiB = 62; # 64 GB minus the 0.5 GB BIOS carve-out
 
-  # AMD AI stack on Strix Halo: ROCm + Vulkan + XDNA-2 NPU + FLM + Strata
-  # (Qwen3.8-Flash-Next with custom attention); lemond routes each model to
-  # the backend it was trained/quantised for.
+  # Never let lemond-models delete "unlisted" models (nix-amd-ai's
+  # pruneUnlistedModels), whatever else sets it. Its check compares the
+  # declared names with `lemonade list`, whose table drops the `user.` prefix,
+  # so every declared user.* model (the Hermes adapters, Inkling, Qwen4,
+  # Clef-Flash, ...) would look unlisted and be deleted on every activation;
+  # it would also delete registrations whose files declared models share, and
+  # where Strata runs, its model, which nix-amd-ai registers outside
+  # lemonade.models.
+  # lemonade-check reports undeclared models instead; delete those by hand
+  # (`lemonade delete <model>`).
+  hardware.amd-npu.lemonade.pruneUnlistedModels = lib.mkOverride 0 false;
+
+  # AMD AI stack on Strix Halo: ROCm + Vulkan + XDNA-2 NPU + FLM; lemond
+  # routes each model to the backend it was trained/quantised for.
   hardware.amd-npu = {
     enable = true;
     gpuTarget = "gfx1151";
@@ -197,16 +218,13 @@ in
     # needed here.
     enableVllm = false;
 
-    # Strata: dedicated Qwen3.8-Flash-Next server optimised for Strix Halo.
-    # strata.prepare auto-runs to pre-pack the model; defaults (UD-IQ4_XS quant,
-    # /var/lib/strata pack+mtp paths) are fine for this box.
-    strata.enable = true;
-    # 96768 rather than the 131072 default: the window picked in Lemonade's UI
-    # (adopted 2026-12-02). Sets both Strata's --max-context and Lemonade's
-    # ctx_size for the model. Strata already aborts for lack of memory when
-    # another big model is loaded alongside it (Lemonade then evicts and
-    # retries), so a bigger window is not free here. Hermes needs >= 64K.
-    strata.contextSize = 96768;
+    # No Strata (dropped 2026-12-10). It served Qwen3.8-Flash-Next (88 GB,
+    # experts streamed into a ~20 GB GPU cache), which needed most of this
+    # box's GPU memory and evicted the build team's llama.cpp models when
+    # loaded; nothing used it any more. Strata 0.2.20+ also runs Inkling 2
+    # Mini, batching many requests on one copy: worth testing as this host's
+    # Inkling server once nix-amd-ai packages it (check LoRA and image input).
+    strata.enable = false;
 
     # Shared Lemonade wiring (LAN listener, catalog, keys) comes from
     # hosts/common/optional/services/lemonade.nix.

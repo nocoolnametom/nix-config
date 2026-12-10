@@ -23,6 +23,16 @@ stdenv.mkDerivation (finalAttrs: {
 
   dontBuild = true;
 
+  # Count only a positive model_info.*.context_length from /api/show as the
+  # model's maximum. Ollama-compatible servers that don't know it (Lemonade
+  # reports -1) otherwise cap the window to -1, even with --ctx, and every
+  # request is refused as over budget.
+  postPatch = ''
+    substituteInPlace dist/detect.js \
+      --replace-fail 'key.endsWith(".context_length") && typeof mi[key] === "number"' \
+                     'key.endsWith(".context_length") && typeof mi[key] === "number" && mi[key] > 0'
+  '';
+
   installPhase = ''
     runHook preInstall
     mkdir -p "$out/lib/smolcoder" "$out/bin"
