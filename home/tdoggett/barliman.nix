@@ -9,7 +9,7 @@
   ...
 }:
 let
-  importantSlacksTopic = configVars.ntfy.topics.important-slacks;
+  hermesAlertsTopic = configVars.ntfy.topics.hermes-alerts;
   # Card profiles (worker, lab, researcher): how long a model request may go
   # without a token before Hermes drops it and retries. Was 12 h, so that a
   # card waiting its turn on a busy GPU never gave up (T1, 2026-10-12, hit
@@ -408,11 +408,11 @@ in
   # Outside liveness for the gateway and the board, and a daily backup of
   # kanban.db (hermes-board-watch.nix). ntfy delivery reuses the gateway's
   # server and topic (NTFY_SERVER_URL / NTFY_TOPIC in hermes-agent's unit,
-  # below) and the same ACL token hermes-agent.env carries.
+  # below) and the same hermes-agent credentials hermes-agent.env carries.
   services.hermes-board-watch = {
     enable = true;
     ntfy.url = "https://${configVars.networking.subdomains.ntfy}.${configVars.homeDomain}";
-    ntfy.topic = importantSlacksTopic;
+    ntfy.topic = hermesAlertsTopic;
     ntfy.environmentFile = config.sops.templates."hermes-board-watch.env".path;
   };
 
@@ -441,7 +441,9 @@ in
   # client, rejected the unauthenticated code exchange with 401.
   sops.secrets."homelab/hermes/api-server-key" = { };
   sops.secrets."homelab/lemonade/api-key" = { };
-  sops.secrets."homelab/ntfy/topics/${importantSlacksTopic}/token" = { };
+  # Password of the hermes-agent ntfy service account (the same key bombadil's
+  # ntfy-sh.nix syncs into ntfy's user.db).
+  sops.secrets."ntfy/hermes-agent" = { };
   # Bearer token shown in the hub's AI (MCP) Connector app UI (Integrations
   # -> AI (MCP) Connector Integration). The hub's built-in first-party MCP
   # server at http://<hub>/mcp (port 80, local-only) requires it.
@@ -463,13 +465,11 @@ in
     MCP_HUBITAT_API_KEY=${config.sops.placeholder."hubitat/mcp-bearer-token"}
     # Bearer for TickTick's MCP server (settings.mcp_servers.ticktick).
     MCP_TICKTICK_API_KEY=${config.sops.placeholder."homelab/ticktick/api-token"}
-    # ntfy ACL token (tk_..., minted on bombadil for user hermes-alerts,
-    # scoped rw to importantSlacksTopic). The ntfy adapter picks it up via
-    # NTFY_TOKEN. Server still runs auth-default-access = read-write, so
-    # anonymous publishing works too; tightening that is a server-wide
-    # policy decision (ntfy-sh.nix) — see also the per-topic subscriber
-    # token needed on phones if that ever flips.
-    NTFY_TOKEN=${config.sops.placeholder."homelab/ntfy/topics/${importantSlacksTopic}/token"}
+    # ntfy credentials for the hermes-agent service account, which alone has
+    # rw on hermesAlertsTopic (the topic denies everyone else, ntfy-sh.nix).
+    # The ntfy adapter sends a NTFY_TOKEN of the form user:pass as Basic
+    # auth, anything else as a Bearer token.
+    NTFY_TOKEN=hermes-agent:${config.sops.placeholder."ntfy/hermes-agent"}
   '';
 
   # The build team's profiles (lead, tester, builder, qa, retro): the same
@@ -479,10 +479,10 @@ in
   '';
 
   # The board watch timer's env file (systemd user unit EnvironmentFile):
-  # only the ntfy ACL token, the same key hermes-agent.env already carries
+  # only the ntfy credentials, the same user:pass hermes-agent.env carries
   # for the gateway's NTFY_TOKEN.
   sops.templates."hermes-board-watch.env".content = ''
-    NTFY_TOKEN=${config.sops.placeholder."homelab/ntfy/topics/${importantSlacksTopic}/token"}
+    NTFY_TOKEN=hermes-agent:${config.sops.placeholder."ntfy/hermes-agent"}
   '';
 
   # The `hermes` CLI on PATH. Upstream's switch for it: it adds the same build
@@ -604,8 +604,9 @@ in
     # model.* (provider, default, context_length) are defaults, not pinned -
     # see hermesDefaultConfig - so the dashboard's model picker sticks.
 
-    # ntfy delivers agent/cron output to the importantSlacksTopic topic (the
-    # adapter also subscribes, so replies from the phone reach the agent).
+    # ntfy delivers agent/cron output to the hermesAlertsTopic topic (the
+    # adapter also subscribes, and NTFY_ALLOWED_USERS below admits the topic,
+    # so replies from the phone reach the agent).
     # One gateway serves every profile (default, the build team, worker, ...).
     settings.multiplex_profiles = true;
 
@@ -614,8 +615,8 @@ in
         enabled = true;
         extra = {
           server = "https://${configVars.networking.subdomains.ntfy}.${configVars.homeDomain}";
-          topic = importantSlacksTopic;
-          publish_topic = importantSlacksTopic;
+          topic = hermesAlertsTopic;
+          publish_topic = hermesAlertsTopic;
           markdown = true;
         };
       };
@@ -873,15 +874,23 @@ in
       API_SERVER_HOST = "0.0.0.0";
       API_SERVER_PORT = toString configVars.networking.ports.tcp.hermes;
       # ntfy platform plugin gates enablement on NTFY_TOPIC (requires_env).
-      # Outbound-only: no NTFY_ALLOWED_USERS, so inbound topic messages are
-      # ignored — the phone receives pushes but the channel is one-way.
-      # importantSlacksTopic is the alert topic; NTFY_TOKEN (env template) gives it
-      # topic ACL auth. NTFY_HOME_CHANNEL is the cron delivery target 'ntfy'.
+      # hermesAlertsTopic is the alert topic; NTFY_TOKEN (env template, the
+      # hermes-agent user:pass) gives it topic ACL auth. NTFY_HOME_CHANNEL is
+      # the cron delivery target 'ntfy'.
+      #
+      # Two-way: the adapter treats a whole topic as one sender (ntfy has no
+      # authenticated publisher identity), so NTFY_ALLOWED_USERS lists topic
+      # names. Allowing hermesAlertsTopic lets messages posted to it from the
+      # phone reach the agent. That is only safe because the topic is private
+      # (ntfy-sh.nix): just hermes-agent and ntfy admins can post to it, and
+      # the owner is the only admin. Hermes's own posts carry an echo tag the
+      # adapter skips, so it never answers itself.
       NTFY_SERVER_URL = "https://${configVars.networking.subdomains.ntfy}.${configVars.homeDomain}";
-      NTFY_TOPIC = importantSlacksTopic;
-      NTFY_PUBLISH_TOPIC = importantSlacksTopic;
-      NTFY_HOME_CHANNEL = importantSlacksTopic;
-      NTFY_HOME_CHANNEL_NAME = importantSlacksTopic;
+      NTFY_ALLOWED_USERS = hermesAlertsTopic;
+      NTFY_TOPIC = hermesAlertsTopic;
+      NTFY_PUBLISH_TOPIC = hermesAlertsTopic;
+      NTFY_HOME_CHANNEL = hermesAlertsTopic;
+      NTFY_HOME_CHANNEL_NAME = hermesAlertsTopic;
       # HERMES_YOLO_MODE is deliberately NOT set (turned off 2026-10-12).
       # It disabled dangerous-command approval, so anyone holding the one
       # bearer key - or any web page or document whose text steered the model -
@@ -1547,8 +1556,8 @@ in
         # not enough for the enablement probe). NTFY_TOKEN (secret) arrives
         # via the sops template folded into ~/.hermes/.env.
         "NTFY_SERVER_URL=https://${configVars.networking.subdomains.ntfy}.${configVars.homeDomain}"
-        "NTFY_TOPIC=${importantSlacksTopic}"
-        "NTFY_PUBLISH_TOPIC=${importantSlacksTopic}"
+        "NTFY_TOPIC=${hermesAlertsTopic}"
+        "NTFY_PUBLISH_TOPIC=${hermesAlertsTopic}"
       ]
     );
     hermes-backend.Service.Environment = (

@@ -161,9 +161,18 @@ let
       url=${lib.escapeShellArg (toString cfg.ntfy.url)}
       topic=${lib.escapeShellArg (toString cfg.ntfy.topic)}
       if [ -n "$url" ] && [ -n "$topic" ]; then
-        auth=()
-        [ -n "''${NTFY_TOKEN:-}" ] && auth=(-H "Authorization: Bearer $NTFY_TOKEN")
-        if ! curl -fsS --max-time 30 -o /dev/null -H "Title: Hermes board watch" "''${auth[@]}" \
+        # user:pass -> Basic auth, anything else -> Bearer (as Hermes's ntfy
+        # adapter reads NTFY_TOKEN). The header goes through a file
+        # descriptor, not argv, so the secret never shows up in ps.
+        # An empty line adds no header.
+        authhdr=""
+        case "''${NTFY_TOKEN:-}" in
+          "") ;;
+          *:*) authhdr="Authorization: Basic $(printf '%s' "$NTFY_TOKEN" | base64 -w0)" ;;
+          *) authhdr="Authorization: Bearer $NTFY_TOKEN" ;;
+        esac
+        if ! curl -fsS --max-time 30 -o /dev/null -H "Title: Hermes board watch" \
+          -H @<(printf '%s\n' "$authhdr") \
           --data-binary "$(head -c 3500 <<<"$new")" "$url/$topic"; then
           echo "hermes-board-watch: ntfy publish failed; the findings are only in this log" >&2
           exit 1
@@ -381,7 +390,7 @@ in
         type = lib.types.nullOr lib.types.str;
         default = null;
         example = lib.literalExpression ''config.sops.templates."hermes-board-watch.env".path'';
-        description = "Path to an env file with NTFY_TOKEN; sent as a Bearer token when set.";
+        description = "Path to an env file with NTFY_TOKEN: `user:pass` is sent as Basic auth, anything else as a Bearer token.";
       };
     };
 

@@ -15,6 +15,19 @@ let
     role = if lib.elem "server-admins" user.groups then "admin" else "user";
   }) inputs.nix-secrets.sso.users;
 
+  # Service accounts with no SSO identity: plain (non-admin) ntfy users whose
+  # passwords also come from nix-secrets as ntfy/<username>. Each reaches its
+  # private topic only through its explicit grant in ntfy-user-sync.
+  serviceUsers = [
+    # Hermes gateway on barliman: publishes to and subscribes to hermesTopic,
+    # with Basic auth (user:pass).
+    {
+      name = hermesUser;
+      role = "user";
+    }
+  ];
+  allUsers = ntfyUsers ++ serviceUsers;
+
   authFile = "/var/lib/ntfy-sh/user.db";
   # Use unstable to track the most recent stable-ish ntfy version.
   ntfyPackage = pkgs.unstable.ntfy-sh;
@@ -27,6 +40,12 @@ let
   # lives in nix-secrets).
   slkPublisherUser = "hermes-alerts";
   slkTopic = configVars.ntfy.topics.important-slacks;
+
+  # Hermes's own alert topic (agent replies, cron output, board-watch
+  # findings), private to the hermes-agent service account. Not to be confused
+  # with the hermes-alerts *user* above, which publishes only to slkTopic.
+  hermesUser = "hermes-agent";
+  hermesTopic = configVars.ntfy.topics.hermes-alerts;
 in
 {
   services.ntfy-sh.enable = lib.mkDefault true;
@@ -56,8 +75,13 @@ in
   #   admin, which already implies rw)
   # Verified live on ntfy 2.37.2: anon publish/subscribe -> 403,
   # token publish -> 200, anon publish/subscribe on other topics -> 200.
+  #
+  # The Hermes alert topic works the same way: denied to every user without
+  # a grant, ${hermesUser}:topic read-write (the gateway subscribes as well
+  # as publishes), and ${slkUser} reads it as an admin.
   services.ntfy-sh.settings.auth-access = [
     "*:${slkTopic}:deny-all"
+    "*:${hermesTopic}:deny-all"
   ];
 
   # One sops secret per SSO user — each file contains only the plaintext password.
@@ -65,8 +89,8 @@ in
   #   ntfy:
   #     username1: "somepassword"
   #     username2: "somepassword"
-  # Extra ntfy/* secrets beyond the SSO user list are ignored.
-  sops.secrets = lib.listToAttrs (map (u: lib.nameValuePair "ntfy/${u.name}" { }) ntfyUsers);
+  # plus one per entry in serviceUsers. Any other ntfy/* secret is ignored.
+  sops.secrets = lib.listToAttrs (map (u: lib.nameValuePair "ntfy/${u.name}" { }) allUsers);
 
   # Sync declared users into ntfy's SQLite DB on every boot/rebuild.
   # Idempotent: creates users that don't exist, updates passwords and roles for those that do.
@@ -100,7 +124,7 @@ in
 
         ${lib.concatMapStrings (u: ''
           setup_user "${u.name}" "${u.role}" "${config.sops.secrets."ntfy/${u.name}".path}"
-        '') ntfyUsers}
+        '') allUsers}
 
         # Explicit publisher/subscriber grant for the private Slack triage
         # topic (idempotent): anonymous is denied by auth-access in
@@ -123,6 +147,9 @@ in
         # publish 403s. ${slkPublisherUser} is a plain (non-admin) user, so
         # the command succeeds normally.
         ${ntfyBin} access "${slkPublisherUser}" "${slkTopic}" read-write
+
+        # Hermes's alert topic: the same reasoning, for its service account.
+        ${ntfyBin} access "${hermesUser}" "${hermesTopic}" read-write
       '';
       User = "root";
     };
