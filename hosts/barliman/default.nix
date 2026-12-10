@@ -105,8 +105,9 @@ in
     "bill.Qwen3.5-122B-A10B-MTP-GGUF"
     "bill.gpt-oss-120b-mxfp-GGUF"
     "bill.Qwen4-35B-A3B-Q8_0-GGUF"
+    # The only coder: Qwen3-Coder-30B-A3B was dropped on 2026-12-10, after
+    # scoring last of the four candidates in the worker model trials.
     "bill.Qwen3-Coder-Next-GGUF"
-    "bill.Qwen3-Coder-30B-A3B-Instruct-GGUF"
     "bill.Qwen3.6-35B-A3B-MTP-GGUF"
     "bill.Ternary-Bonsai-2-27B-GGUF-Q2_0"
     "bill.Huihui-Qwen3.8-27B-abliterated-GGUF-Q6_K"
@@ -127,6 +128,15 @@ in
   # and Hermes's local 27B can't both stay loaded, and each swap costs a
   # reload.
   services.olla.backends.barliman.priority = 33;
+  # Olla also routes Qwen3-Coder-Next (bill only) for smolcoder, which can't
+  # send Lemonade's key (home/tdoggett/barliman.nix). smolcoder speaks the
+  # Ollama API and sends the name as Lemonade's Ollama listing tags it,
+  # "<name>:latest", which Olla doesn't map back to the bare name by itself.
+  # Side effect: it is also offered as pool.Qwen3-Coder-Next-GGUF.
+  services.olla.models = [ "Qwen3-Coder-Next-GGUF" ];
+  services.olla.extraSettings.model_aliases."Qwen3-Coder-Next-GGUF:latest" = [
+    "Qwen3-Coder-Next-GGUF"
+  ];
 
   # Lemonade's cloud backend forwards chat only. Audio goes directly to Bill.
   # Both hosts already share this API key; the

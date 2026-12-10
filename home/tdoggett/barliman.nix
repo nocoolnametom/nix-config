@@ -317,6 +317,17 @@ in
     }
   ];
 
+  # smolcoder's web UI on Qwen3-Coder-Next (bill), through Olla's Lemonade
+  # route: Olla adds the Lemonade key that smolcoder can't send, and sends the
+  # model to bill, the only host serving it. This host's Olla (hosts/barliman)
+  # routes Coder-Next and maps the ":latest" name smolcoder sends to it. The
+  # window is bill's (n_ctx 262144), so smolcoder's num_ctx causes no reload.
+  services.smolcoder-web = {
+    ollamaHost = "http://127.0.0.1:${toString osConfig.services.olla.port}/olla/lemonade";
+    model = "Qwen3-Coder-Next";
+    contextWindow = 262144;
+  };
+
   # The team runs on two models, so both stay loaded next to each other in
   # barliman's GPU memory instead of swapping at every hand-off. Both are
   # served at 96K with an 8-bit KV cache: together 47.7 GB of 55.8 (85%),
