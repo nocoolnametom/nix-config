@@ -18,6 +18,7 @@
     common/optional/desktops
     common/optional/desktops/bluetooth-applet.nix
     common/optional/desktops/plasma6.nix
+    common/optional/desktops/vt-unlock-hint.nix
     common/optional/desktops/vscode.nix
     common/optional/devenv.nix
     common/optional/notification-leds.nix
