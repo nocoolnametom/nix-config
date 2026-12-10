@@ -183,6 +183,7 @@ in
   services.stash-video-conversion.remoteHost = configVars.networking.subnets.durin.ip;
   services.stash-video-conversion.remoteUser = configVars.username;
   services.stash-video-conversion.remoteUploadDir = "/arkenstone/stash/library/unorganized/_staging/finished";
+  services.stash-video-conversion.remoteFileGroup = "media";
   services.stash-video-conversion.incomingDir = "/var/lib/stash-video-conversion/incoming";
   services.stash-video-conversion.transcodingDir = "/var/lib/stash-video-conversion/transcoding";
   services.stash-video-conversion.finishedDir = "/var/lib/stash-video-conversion/finished";

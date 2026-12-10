@@ -14,6 +14,32 @@ with lib.types;
 let
   cfg = config.services.stash-video-conversion;
 
+  # One file per converted video awaiting upload, named after the local file
+  # and holding the original's path on the remote host.
+  originsDir = "${cfg.stateDirectory}/origins";
+
+  # While this file exists the launcher does nothing, so the pipeline stays
+  # stopped across rebuilds and reboots.
+  pauseFlag = "${cfg.stateDirectory}/paused";
+
+  pauseCommand = pkgs.writeShellScriptBin "stash-video-pause" ''
+    set -euo pipefail
+    if [[ $EUID -ne 0 ]]; then exec sudo "$0" "$@"; fi
+    touch "${pauseFlag}"
+    # Stops the retry timer and any running stage (an interrupted encode
+    # restarts from its incoming file on resume).
+    ${pkgs.systemd}/bin/systemctl stop stash-video-conversion.target
+    echo "Stash video conversion paused; it stays off until stash-video-resume."
+  '';
+
+  resumeCommand = pkgs.writeShellScriptBin "stash-video-resume" ''
+    set -euo pipefail
+    if [[ $EUID -ne 0 ]]; then exec sudo "$0" "$@"; fi
+    rm -f "${pauseFlag}"
+    ${pkgs.systemd}/bin/systemctl start stash-video-conversion.target
+    echo "Stash video conversion resumed."
+  '';
+
   # Fetch script: Query GraphQL, download first unconverted video
   fetchScript = pkgs.writeShellScript "stash-video-fetch.sh" ''
         set -euo pipefail
@@ -24,19 +50,23 @@ let
         CURRENT_QUERY="$STATE_DIR/current-query"
         CURRENT_PAGE="$STATE_DIR/current-page"
         INCOMING_DIR="${cfg.incomingDir}"
+        ORIGINS_DIR="${originsDir}"
 
         # Initialize state files
         mkdir -p "$STATE_DIR" "$INCOMING_DIR"
         touch "$COMPLETED_IDS" "$FAILED_IDS"
 
         # Read or initialize query state
-        if [[ ! -f "$CURRENT_QUERY" ]]; then
-          echo "high-res" > "$CURRENT_QUERY"
-          echo "1" > "$CURRENT_PAGE"
+        # An emptied or garbled state file counts as missing (start over), so
+        # truncating the files resets the cycle just like deleting them.
+        QUERY_TYPE=$(cat "$CURRENT_QUERY" 2>/dev/null || true)
+        PAGE=$(cat "$CURRENT_PAGE" 2>/dev/null || true)
+        if [[ "$QUERY_TYPE" != "high-res" && "$QUERY_TYPE" != "low-res" ]] || [[ ! "$PAGE" =~ ^[1-9][0-9]*$ ]]; then
+          QUERY_TYPE="high-res"
+          PAGE=1
+          echo "$QUERY_TYPE" > "$CURRENT_QUERY"
+          echo "$PAGE" > "$CURRENT_PAGE"
         fi
-
-        QUERY_TYPE=$(cat "$CURRENT_QUERY")
-        PAGE=$(cat "$CURRENT_PAGE")
 
         echo "[INFO] Fetching videos - Query: $QUERY_TYPE, Page: $PAGE"
 
@@ -137,6 +167,12 @@ let
           "${cfg.remoteUser}@${cfg.remoteHost}:$VIDEO_PATH" \
           "$INCOMING_DIR/"
 
+        # Remember where the original lives so the upload service can put the
+        # converted file next to it. Keyed by the local file name; the convert
+        # service re-keys it to the converted file's name.
+        mkdir -p "$ORIGINS_DIR"
+        printf '%s\n' "$VIDEO_PATH" > "$ORIGINS_DIR/$(basename "$VIDEO_PATH")"
+
         # Store the video ID for the convert service to use
         echo "$VIDEO_ID" > "$STATE_DIR/current-video-id"
 
@@ -157,6 +193,7 @@ let
     PRESET_FILE="${cfg.handbrakePresetJsonFilePath}"
     PRESET_NAME="${cfg.handbrakePreset}"
     EMPTY_FLAG="$STATE_DIR/empty-incoming-flag"
+    ORIGINS_DIR="${originsDir}"
 
     mkdir -p "$TRANSCODING_DIR" "$FINISHED_DIR"
 
@@ -166,12 +203,12 @@ let
     shopt -u nullglob
 
     if [[ ''${#FILES[@]} -eq 0 ]]; then
-      echo "[ERROR] No files found in incoming directory!"
-      # Set flag to prevent infinite loop
+      # Normal when fetch found nothing left to convert. The flag stops the
+      # upload service from looping back into fetch; ExecStartPost still runs
+      # the upload so anything already finished gets sent.
+      echo "[INFO] Nothing to convert; ending this cycle after the upload"
       touch "$EMPTY_FLAG"
-      echo "[INFO] Starting upload service to sync any completed files before stopping"
-      systemctl start stash-video-upload.service
-      exit 1
+      exit 0
     fi
 
     # Clear empty flag if it exists
@@ -203,6 +240,14 @@ let
         FORMAT_ARG="--format av_webm"
       fi
 
+      # The converted file is uploaded next to the original, so it must never
+      # take the original's name (a source that is already .webm).
+      if [[ "$(basename "$final_file")" == "$filename" ]]; then
+        ext="''${final_file##*.}"
+        output_file="$TRANSCODING_DIR/$base_name.av1.$ext"
+        final_file="$FINISHED_DIR/$base_name.av1.$ext"
+      fi
+
       # Get video ID if available
       VIDEO_ID=""
       if [[ -f "$CURRENT_VIDEO_ID" ]]; then
@@ -221,6 +266,11 @@ let
         mv "$output_file" "$final_file"
         rm -f "$input_file"
 
+        # Carry the original's location over to the converted file's name.
+        if [[ -f "$ORIGINS_DIR/$filename" ]]; then
+          mv "$ORIGINS_DIR/$filename" "$ORIGINS_DIR/$(basename "$final_file")"
+        fi
+
         # Mark as completed
         if [[ -n "$VIDEO_ID" ]]; then
           echo "$VIDEO_ID" >> "$COMPLETED_IDS"
@@ -230,7 +280,7 @@ let
         rm -f "$CURRENT_VIDEO_ID"
       else
         echo "[ERROR] Conversion failed for $input_file"
-        rm -f "$output_file" "$input_file"
+        rm -f "$output_file" "$input_file" "$ORIGINS_DIR/$filename"
 
         # Mark as failed
         if [[ -n "$VIDEO_ID" ]]; then
@@ -245,55 +295,85 @@ let
     echo "[INFO] All conversions complete"
   '';
 
-  # Upload script: Rsync finished videos back to bert
+  # Upload script: send each converted file back next to its original, as a
+  # sibling with the converted suffix (X.mp4 -> X.webm). Library managers that
+  # own the original's path see the original untouched; once the original is
+  # deleted, the converted file is already in the expected folder. Files with
+  # no recorded origin (converted before origins were tracked) go to the
+  # remoteUploadDir staging directory as before.
   uploadScript = pkgs.writeShellScript "stash-video-upload.sh" ''
     set -euo pipefail
 
     STATE_DIR="${cfg.stateDirectory}"
     FINISHED_DIR="${cfg.finishedDir}"
     EMPTY_FLAG="$STATE_DIR/empty-incoming-flag"
+    ORIGINS_DIR="${originsDir}"
+    REMOTE="${cfg.remoteUser}@${cfg.remoteHost}"
+    SSH=(${pkgs.openssh}/bin/ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
 
     # Check for files to upload (both webm and mkv)
     shopt -s nullglob
     FILES=("$FINISHED_DIR"/*.webm "$FINISHED_DIR"/*.mkv)
     shopt -u nullglob
 
-    if [[ ''${#FILES[@]} -gt 0 ]]; then
-      echo "[INFO] Uploading ''${#FILES[@]} converted files to ${cfg.remoteHost}"
+    FAILED=0
+    for file in "''${FILES[@]}"; do
+      name="$(basename "$file")"
+      record="$ORIGINS_DIR/$name"
+      dest="${cfg.remoteUploadDir}"
 
-      # Rsync all finished files back
-      # Don't exit on rsync errors - we'll check if files were actually removed
+      if [[ -f "$record" ]]; then
+        origin_dir="$(dirname "$(cat "$record")")"
+        # Never overwrite something already at the sibling path; fall back to
+        # staging so it can be sorted out by hand.
+        set +e
+        "''${SSH[@]}" "$REMOTE" "test -e $(printf '%q' "$origin_dir/$name")"
+        exists_rc=$?
+        set -e
+        if [[ $exists_rc -eq 1 ]]; then
+          dest="$origin_dir"
+        elif [[ $exists_rc -eq 0 ]]; then
+          echo "[WARN] $origin_dir/$name already exists; uploading to staging instead"
+        else
+          echo "[ERROR] Could not check $origin_dir on ${cfg.remoteHost} (ssh exit $exists_rc); leaving $name for the next run"
+          FAILED=$((FAILED + 1))
+          continue
+        fi
+      else
+        echo "[INFO] No recorded origin for $name; uploading to staging"
+      fi
+
+      echo "[INFO] Uploading $name to $dest/"
+      # Don't exit on rsync errors - whether the local file was removed is the
+      # real success indicator.
       set +e
-      ${pkgs.rsync}/bin/rsync -avz --progress --remove-source-files \
-        -e "${pkgs.openssh}/bin/ssh -i $SSH_KEY_PATH -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
-        "$FINISHED_DIR/" \
-        "${cfg.remoteUser}@${cfg.remoteHost}:${cfg.remoteUploadDir}/"
+      ${pkgs.rsync}/bin/rsync -av --progress --remove-source-files \
+        --chmod=F664 ${optionalString (cfg.remoteFileGroup != null) "--chown=:${cfg.remoteFileGroup}"} \
+        -e "''${SSH[*]}" \
+        "$file" \
+        "$REMOTE:$dest/"
       RSYNC_EXIT=$?
       set -e
 
-      # Check if files were actually removed (the real success indicator)
-      shopt -s nullglob
-      REMAINING_FILES=("$FINISHED_DIR"/*.webm "$FINISHED_DIR"/*.mkv)
-      shopt -u nullglob
-
-      if [[ ''${#REMAINING_FILES[@]} -eq 0 ]]; then
-        # All files removed = successful upload (even if rsync returned non-zero for non-critical errors)
-        echo "[INFO] Upload complete, all files removed from local system"
-      elif [[ $RSYNC_EXIT -ne 0 ]]; then
-        # Files remain AND rsync failed = actual failure
-        echo "[ERROR] Upload failed with exit code $RSYNC_EXIT, ''${#REMAINING_FILES[@]} files remain"
-        exit $RSYNC_EXIT
+      if [[ ! -e "$file" ]]; then
+        rm -f "$record"
+        echo "[INFO] Uploaded $name"
       else
-        # This shouldn't happen (rsync succeeded but files remain?) but handle it
-        echo "[WARN] Rsync succeeded but ''${#REMAINING_FILES[@]} files remain - continuing anyway"
+        echo "[ERROR] Upload of $name failed (rsync exit $RSYNC_EXIT); it stays in $FINISHED_DIR"
+        FAILED=$((FAILED + 1))
       fi
-    else
+    done
+
+    if [[ ''${#FILES[@]} -eq 0 ]]; then
       echo "[INFO] No files to upload"
+    elif [[ $FAILED -gt 0 ]]; then
+      echo "[ERROR] $FAILED of ''${#FILES[@]} uploads failed"
+      exit 1
     fi
 
     # Check if we should stop (empty flag was set by convert service)
     if [[ -f "$EMPTY_FLAG" ]]; then
-      echo "[WARN] Empty incoming directory flag detected, stopping conversion cycle"
+      echo "[INFO] Nothing left to convert; stopping this conversion cycle"
       # Exit successfully but let ExecStartPost handle not restarting
       exit 0
     fi
@@ -301,11 +381,53 @@ let
     echo "[INFO] Upload complete, will restart fetch service"
   '';
 
-  # Launcher script: Just starts the fetch service and exits immediately
+  # Launcher script: (re)start the fetch -> convert -> upload chain at whichever
+  # stage has pending work. Runs on activation and from a timer, so a cycle that
+  # died (stash unreachable, a failed upload) resumes on its own. Does nothing
+  # while any stage is already running.
   launcherScript = pkgs.writeShellScript "stash-video-launcher.sh" ''
     set -euo pipefail
-    echo "[INFO] Starting stash-video-conversion state machine"
-    ${pkgs.systemd}/bin/systemctl start --no-block stash-video-fetch.service
+    systemctl=${pkgs.systemd}/bin/systemctl
+
+    # Set by stash-video-pause; survives rebuilds and reboots, which would
+    # otherwise start the target (and so this launcher) again.
+    if [[ -e "${pauseFlag}" ]]; then
+      echo "[INFO] Paused (${pauseFlag} exists); run stash-video-resume to continue"
+      exit 0
+    fi
+
+    for unit in stash-video-fetch stash-video-convert stash-video-upload; do
+      state="$($systemctl show -p ActiveState --value "$unit.service")"
+      case "$state" in
+        active | activating | deactivating | reloading)
+          echo "[INFO] $unit is $state; leaving the running cycle alone"
+          exit 0
+          ;;
+      esac
+    done
+
+    shopt -s nullglob
+    finished=("${cfg.finishedDir}"/*.webm "${cfg.finishedDir}"/*.mkv)
+    incoming=("${cfg.incomingDir}"/*)
+    shopt -u nullglob
+
+    if [[ ''${#finished[@]} -gt 0 ]]; then
+      echo "[INFO] Resuming at upload (''${#finished[@]} finished files)"
+      next=stash-video-upload
+    elif [[ ''${#incoming[@]} -gt 0 ]]; then
+      echo "[INFO] Resuming at convert (''${#incoming[@]} incoming files)"
+      next=stash-video-convert
+    else
+      echo "[INFO] Starting a new cycle at fetch"
+      # A new cycle: clear the previous cycle's "nothing left" marker so the
+      # upload service loops back into fetch again.
+      rm -f "${cfg.stateDirectory}/empty-incoming-flag"
+      next=stash-video-fetch
+    fi
+
+    # A unit that hit its start limit stays refused until reset.
+    $systemctl reset-failed "$next.service" 2>/dev/null || true
+    $systemctl start --no-block "$next.service"
   '';
 
 in
@@ -356,8 +478,33 @@ in
 
     remoteUploadDir = mkOption {
       type = str;
-      description = "Remote directory path where converted files will be uploaded";
+      description = ''
+        Remote staging directory for converted files whose original location
+        is unknown or already taken. Normally a converted file is uploaded
+        next to its original instead.
+      '';
       example = "/arkenstone/stash/library/unorganized/_staging/finished";
+    };
+
+    remoteFileGroup = mkOption {
+      type = nullOr str;
+      default = null;
+      example = "media";
+      description = ''
+        Group to give uploaded files on the remote host (the remote user must
+        be a member). Null keeps the remote user's default group.
+      '';
+    };
+
+    launcherInterval = mkOption {
+      type = nullOr str;
+      default = "*:0/30";
+      description = ''
+        systemd OnCalendar expression for re-running the launcher, which
+        resumes a cycle that stopped (for example while stash was unreachable)
+        or starts a new one. Null disables the timer, leaving only activation
+        to start cycles.
+      '';
     };
 
     incomingDir = mkOption {
@@ -411,6 +558,11 @@ in
   };
 
   config = mkIf cfg.enable {
+    environment.systemPackages = [
+      pauseCommand
+      resumeCommand
+    ];
+
     # Create user and group
     users.users.${cfg.user} = {
       isSystemUser = true;
@@ -426,10 +578,12 @@ in
       "d ${cfg.incomingDir} 0755 ${cfg.user} ${cfg.group} -"
       "d ${cfg.transcodingDir} 0755 ${cfg.user} ${cfg.group} -"
       "d ${cfg.finishedDir} 0755 ${cfg.user} ${cfg.group} -"
+      "d ${originsDir} 0755 ${cfg.user} ${cfg.group} -"
     ];
 
     # Fetch service: Query GraphQL and download video
     systemd.services.stash-video-fetch = {
+      partOf = [ "stash-video-conversion.target" ];
       description = "Stash Video Conversion - Fetch Service";
 
       # Rate limiting: max 5 restarts in 5 minutes
@@ -446,12 +600,17 @@ in
         ExecStartPost = "+${pkgs.systemd}/bin/systemctl start --no-block stash-video-convert.service";
       };
 
+      # A switch must not kill a running transfer or a long encode midway; the
+      # new script takes effect from the next cycle.
+      restartIfChanged = false;
+
       # Don't start on boot
       wantedBy = mkForce [ ];
     };
 
     # Convert service: Transcode videos
     systemd.services.stash-video-convert = {
+      partOf = [ "stash-video-conversion.target" ];
       description = "Stash Video Conversion - Convert Service";
 
       # Rate limiting: max 5 restarts in 5 minutes
@@ -468,12 +627,17 @@ in
         ExecStartPost = "+${pkgs.systemd}/bin/systemctl start --no-block stash-video-upload.service";
       };
 
+      # A switch must not kill a running transfer or a long encode midway; the
+      # new script takes effect from the next cycle.
+      restartIfChanged = false;
+
       # Don't start on boot
       wantedBy = mkForce [ ];
     };
 
     # Upload service: Rsync back to bert
     systemd.services.stash-video-upload = {
+      partOf = [ "stash-video-conversion.target" ];
       description = "Stash Video Conversion - Upload Service";
 
       # Rate limiting: max 5 restarts in 5 minutes
@@ -499,12 +663,31 @@ in
           '';
       };
 
+      # A switch must not kill a running transfer or a long encode midway; the
+      # new script takes effect from the next cycle.
+      restartIfChanged = false;
+
       # Don't start on boot
       wantedBy = mkForce [ ];
     };
 
+    # Retry timer: resumes a cycle that died, or starts a new one to pick up
+    # newly added scenes.
+    systemd.timers.stash-video-launcher = mkIf (cfg.launcherInterval != null) {
+      description = "Stash Video Conversion - resume or start a cycle";
+      # Hangs off the target (not timers.target) so stopping the target stops
+      # the retries too.
+      wantedBy = [ "stash-video-conversion.target" ];
+      partOf = [ "stash-video-conversion.target" ];
+      timerConfig = {
+        OnCalendar = cfg.launcherInterval;
+        RandomizedDelaySec = "2min";
+      };
+    };
+
     # Launcher service: Kicks off the state machine and returns immediately
     systemd.services.stash-video-launcher = {
+      partOf = [ "stash-video-conversion.target" ];
       description = "Stash Video Conversion - Launcher";
 
       serviceConfig = {
@@ -516,9 +699,16 @@ in
       wantedBy = mkForce [ ];
     };
 
-    # Target to control all services
+    # On/off switch for the whole pipeline. Every stage and the retry timer are
+    # PartOf this target:
+    #   start   -> arms the timer and runs the launcher (resumes pending work)
+    #   stop    -> disarms the timer and stops any running stage
+    #   restart -> both; an interrupted encode restarts from its incoming file
+    # Started at boot (and again by rebuilds), so a plain stop is temporary.
+    # For a pause that sticks, use stash-video-pause / stash-video-resume.
     systemd.targets.stash-video-conversion = {
       description = "Stash Video Conversion Target";
+      wantedBy = [ "multi-user.target" ];
       wants = [
         "stash-video-launcher.service"
       ];
