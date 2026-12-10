@@ -90,6 +90,8 @@ in
   #     username1: "somepassword"
   #     username2: "somepassword"
   # plus one per entry in serviceUsers. Any other ntfy/* secret is ignored.
+  # Each password must be at most 72 bytes: ntfy hashes with bcrypt, which
+  # refuses anything longer (ntfy-user-sync skips such a user and fails).
   sops.secrets = lib.listToAttrs (map (u: lib.nameValuePair "ntfy/${u.name}" { }) allUsers);
 
   # Sync declared users into ntfy's SQLite DB on every boot/rebuild.
@@ -111,19 +113,35 @@ in
         set -euo pipefail
         export NTFY_AUTH_FILE="${authFile}"
 
+        # One bad user (or grant) must not stop the rest: each failure is
+        # reported and recorded, and the unit fails once everything else
+        # has been applied.
+        failed=0
+
         setup_user() {
           local user=$1 role=$2 pass_file=$3
-          local pass
+          local pass out
           pass=$(cat "$pass_file")
-          # Try to add; if user already exists, update password and role instead.
-          if ! printf '%s\n%s\n' "$pass" "$pass" | ${ntfyBin} user add --role="$role" "$user" 2>/dev/null; then
-            printf '%s\n%s\n' "$pass" "$pass" | ${ntfyBin} user change-pass "$user"
-            ${ntfyBin} user change-role "$user" "$role"
+          # ntfy stores bcrypt hashes, and bcrypt refuses passwords over 72
+          # bytes ("bcrypt: password length exceeds 72 bytes").
+          if [ "$(printf '%s' "$pass" | wc -c)" -gt 72 ]; then
+            echo "ntfy user $user: password in ntfy/$user is longer than 72 bytes, which ntfy (bcrypt) rejects; skipped" >&2
+            return 1
+          fi
+          # Try to add; if the user already exists, update password and role
+          # instead. Any other add error is shown, not mistaken for "exists".
+          if ! out=$(printf '%s\n%s\n' "$pass" "$pass" | ${ntfyBin} user add --role="$role" "$user" 2>&1); then
+            if ! printf '%s\n' "$out" | grep -q 'already exists'; then
+              printf 'ntfy user %s: add failed:\n%s\n' "$user" "$out" >&2
+              return 1
+            fi
+            printf '%s\n%s\n' "$pass" "$pass" | ${ntfyBin} user change-pass "$user" || return 1
+            ${ntfyBin} user change-role "$user" "$role" || return 1
           fi
         }
 
         ${lib.concatMapStrings (u: ''
-          setup_user "${u.name}" "${u.role}" "${config.sops.secrets."ntfy/${u.name}".path}"
+          setup_user "${u.name}" "${u.role}" "${config.sops.secrets."ntfy/${u.name}".path}" || failed=1
         '') allUsers}
 
         # Explicit publisher/subscriber grant for the private Slack triage
@@ -146,10 +164,13 @@ in
         # any user without an explicit entry, so without this the token
         # publish 403s. ${slkPublisherUser} is a plain (non-admin) user, so
         # the command succeeds normally.
-        ${ntfyBin} access "${slkPublisherUser}" "${slkTopic}" read-write
+        ${ntfyBin} access "${slkPublisherUser}" "${slkTopic}" read-write || failed=1
 
         # Hermes's alert topic: the same reasoning, for its service account.
-        ${ntfyBin} access "${hermesUser}" "${hermesTopic}" read-write
+        # (Fails with "user does not exist" if setup_user skipped it above.)
+        ${ntfyBin} access "${hermesUser}" "${hermesTopic}" read-write || failed=1
+
+        exit "$failed"
       '';
       User = "root";
     };
