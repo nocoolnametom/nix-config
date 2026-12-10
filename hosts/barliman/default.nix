@@ -116,7 +116,6 @@ in
     # The only coder: Qwen3-Coder-30B-A3B was dropped on 2026-12-10, after
     # scoring last of the four candidates in the worker model trials.
     "bill.Qwen3-Coder-Next-GGUF"
-    "bill.Qwen3.6-35B-A3B-MTP-GGUF"
     "bill.Ternary-Bonsai-2-27B-GGUF-Q2_0"
     "bill.Huihui-Qwen3.8-27B-abliterated-GGUF-Q6_K"
     "bill.Qwen3.5-9B-Defiant-Fable-GGUF-Q8_0"
@@ -210,7 +209,9 @@ in
     enableLemonade = true;
     enableROCm = true;
     enableVulkan = true;
-    enableImageGen = true; # sd-cpp: cpu / rocm / vulkan backends
+    # No image generation (dropped 2026-12-10): ComfyUI on smeagol does all of
+    # it. This host and bill serve text and audio only.
+    enableImageGen = false;
     # No vLLM (dropped 2026-12-02): for one user on this box llama.cpp is as
     # fast or faster, takes quantized models (vLLM ran a 4B at FP16, 9 GB),
     # and gets new architectures sooner (Inkling 2 runs on llama.cpp, in no
