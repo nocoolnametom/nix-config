@@ -35,11 +35,14 @@ let
 
   # Subscriber on the phone: the family admin account, which bypasses ACLs.
   slkUser = configVars.username;
-  # Account that owns the Hermes gateway publisher token for the private
-  # Slack triage topic (created on bombadil with `ntfy token add`; the token
-  # lives in nix-secrets).
+  # Account that owns n8n's publisher token (created on bombadil with `ntfy
+  # token add`; the token lives in nix-secrets under the Slack topic's key).
+  # Its name predates its job: n8n publishes the Slack alerts and the trip
+  # watch announcements with it.
   slkPublisherUser = "hermes-alerts";
   slkTopic = configVars.ntfy.topics.important-slacks;
+  # Trip watch announcements (n8n bouncie-hubitat.nix), same publisher.
+  vehicleTopic = configVars.ntfy.topics.vehicle-alerts;
 
   # Hermes's own alert topic (agent replies, cron output, board-watch
   # findings), private to the hermes-agent service account. Not to be confused
@@ -78,10 +81,12 @@ in
   #
   # The Hermes alert topic works the same way: denied to every user without
   # a grant, ${hermesUser}:topic read-write (the gateway subscribes as well
-  # as publishes), and ${slkUser} reads it as an admin.
+  # as publishes), and ${slkUser} reads it as an admin. So does the vehicle
+  # topic: ${slkPublisherUser} (n8n) publishes, ${slkUser} reads as an admin.
   services.ntfy-sh.settings.auth-access = [
     "*:${slkTopic}:deny-all"
     "*:${hermesTopic}:deny-all"
+    "*:${vehicleTopic}:deny-all"
   ];
 
   # One sops secret per SSO user — each file contains only the plaintext password.
@@ -165,6 +170,7 @@ in
         # publish 403s. ${slkPublisherUser} is a plain (non-admin) user, so
         # the command succeeds normally.
         ${ntfyBin} access "${slkPublisherUser}" "${slkTopic}" read-write || failed=1
+        ${ntfyBin} access "${slkPublisherUser}" "${vehicleTopic}" write-only || failed=1
 
         # Hermes's alert topic: the same reasoning, for its service account.
         # (Fails with "user does not exist" if setup_user skipped it above.)

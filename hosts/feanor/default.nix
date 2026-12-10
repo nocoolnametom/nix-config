@@ -337,6 +337,12 @@ in
   # spoken text out during meetings and time off; the hours here are a
   # second check.
   services.n8n.slackAlerts.hubitat.deviceId = 653;
+  # One-shot "tell me when the car starts its next trip" (armed by Hermes on
+  # barliman): announced on the same office speaker and on ntfy.
+  services.n8n.bouncieHubitat.tripWatch = {
+    enable = true;
+    speaker.deviceId = 653;
+  };
 
   ######################## Container Layer (Komodo) ###########################
   #
