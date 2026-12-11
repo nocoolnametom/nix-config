@@ -5,8 +5,8 @@ into candidate events needing attention, and prints or POSTs them as JSON.
 
   slack-watch [--backfill SECONDS]     one-shot: print JSON (READ-ONLY —
                                        only the daemon owns delivery state)
-  slack-watch --daemon                 poll every SLACK_WATCH_POLL_SECONDS
-                                       (default 5); POST HMAC-signed batches
+  slack-watch --daemon                 read the cache whenever slk writes to
+                                       it (see Waking); POST HMAC-signed batches
                                        (generic V2) to SLACK_WATCH_WEBHOOK_URL
                                        when candidates exist
                                        or, with SLACK_WATCH_EXEC set, run that
@@ -23,6 +23,13 @@ rowid on edits and re-fetches (they are not re-reported), and slk never
 replaces, deletes or VACUUMs messages; its own FTS index depends on those
 rowids staying stable. If a future slk did any of that, rows could be
 renumbered or reused and this cursor would need replacing.
+
+Waking: where the OS has kqueue (macOS, the BSDs) the daemon sleeps on
+slk's cache files and reads them as soon as slk writes, so a message is
+picked up when it arrives rather than at the next tick. It still reads at
+least every IDLE_SECONDS as a safety net, and every SLACK_WATCH_POLL_SECONDS
+(default 5) while rows are deferred, as it always did. Without kqueue it
+reads every SLACK_WATCH_POLL_SECONDS.
 
 Freshness: slk caches old history (opening an old DM, scrolling back) as
 brand-new rows, so ingestion order alone would alert on stale messages. A
@@ -67,6 +74,7 @@ import hmac
 import json
 import os
 import re
+import select
 import sqlite3
 import subprocess
 import sys
@@ -91,6 +99,8 @@ for _pair in os.environ.get("SLACK_WATCH_SELF_IDS", "").replace(" ", ",").split(
 MAX_AGE = float(os.environ.get("SLACK_WATCH_MAX_AGE_HOURS", "24")) * 3600
 EXEC_TIMEOUT = float(os.environ.get("SLACK_WATCH_EXEC_TIMEOUT", "300"))
 
+IDLE_SECONDS = 60     # longest wait between reads when slk writes nothing
+MIN_GAP_SECONDS = 0.5  # shortest wait, so a burst of writes is read together
 SCAN_LIMIT = 500      # rows read past the cursor per poll
 MAX_DEFERRED = 500    # deferred rows tracked at once (oldest dropped first)
 MAX_EVENTS = 30
@@ -449,6 +459,50 @@ def ack_pending(st):
     st["pending"] = None
 
 
+class CacheWatcher:
+    """Blocks until slk writes to its cache. The kqueue registration is kept
+    between waits, so a write that lands while the daemon is busy reading
+    is still reported by the next wait instead of being lost."""
+
+    def __init__(self):
+        self.queue = select.kqueue() if hasattr(select, "kqueue") else None
+        self.watched = {}  # path -> open file descriptor
+
+    def _register(self):
+        # The write-ahead log takes every commit; the main file changes at
+        # checkpoints. Either may be missing or replaced, so look each time.
+        for path in (DB + "-wal", DB):
+            if path in self.watched:
+                continue
+            try:
+                descriptor = os.open(path, os.O_RDONLY)
+            except OSError:
+                continue
+            self.queue.control([select.kevent(
+                descriptor, filter=select.KQ_FILTER_VNODE,
+                flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+                fflags=(select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND
+                        | select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME))], 0)
+            self.watched[path] = descriptor
+
+    def wait(self, poll, rows_deferred):
+        if self.queue is None:
+            time.sleep(poll)
+            return
+        self._register()
+        if not self.watched:
+            time.sleep(poll)  # slk has not created its cache yet
+            return
+        time.sleep(MIN_GAP_SECONDS)
+        limit = poll if rows_deferred else max(poll, IDLE_SECONDS)
+        for event in self.queue.control(None, 8, limit):
+            if event.fflags & (select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME):
+                for path, descriptor in list(self.watched.items()):
+                    if descriptor == event.ident:
+                        os.close(descriptor)  # closing also drops the registration
+                        del self.watched[path]
+
+
 def main():
     backfill = 0.0
     if "--backfill" in sys.argv:
@@ -499,7 +553,9 @@ def main():
         def deliver(payload, request_id):
             return post_batch(payload, request_id, url, secret)
         target = url
-    print(f"slack-watch daemon: every {poll:.0f}s -> {target}", file=sys.stderr, flush=True)
+    watcher = CacheWatcher()
+    pace = "on each slk write" if watcher.queue is not None else f"every {poll:.0f}s"
+    print(f"slack-watch daemon: {pace} -> {target}", file=sys.stderr, flush=True)
 
     while True:
         try:
@@ -536,7 +592,7 @@ def main():
         except Exception as e:  # transient DB/HTTP error: never die
             print(f"slack-watch: error: {e}", file=sys.stderr, flush=True)
             time.sleep(min(poll * 4, 60))
-        time.sleep(poll)
+        watcher.wait(poll, bool(st["deferred"]))
 
 
 if __name__ == "__main__":

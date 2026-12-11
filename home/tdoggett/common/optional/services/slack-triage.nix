@@ -779,7 +779,11 @@ in
     pollSeconds = lib.mkOption {
       type = lib.types.ints.positive;
       default = 5;
-      description = "How often slack-watch reads slk's cache.";
+      description = ''
+        slack-watch reads slk's cache as soon as slk writes to it. This is
+        how often it reads while a message is waiting for its channel's
+        details, and the interval on systems without kqueue.
+      '';
     };
   };
 
