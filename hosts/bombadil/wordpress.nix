@@ -60,6 +60,7 @@ let
         config.services.mysql.package
         pkgs.coreutils
         pkgs.gnugrep
+        pkgs.gnused
         pkgs.diffutils
         config.systemd.package
       ]
