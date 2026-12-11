@@ -1,5 +1,6 @@
 {
   pkgs,
+  lib,
   inputs,
   config,
   configVars,
@@ -16,6 +17,9 @@ let
       "/home/${configVars.username}"
     else
       "/Users/${configVars.username}";
+
+  impermanent =
+    config.environment ? persistence && config.environment.persistence ? ${configVars.persistFolder};
 in
 {
   # I'm pretty sure we can't load this on darwin!
@@ -32,8 +36,15 @@ in
     validateSopsFiles = true;
 
     age = {
-      # automatically import host SSH keys as age keys
-      sshKeyPaths = [ "/etc/ssh/ssh_host_ed25519_key" ];
+      # automatically import host SSH keys as age keys.
+      # On impermanent hosts, read the key from the persist volume first: secrets
+      # are installed during initrd activation, before impermanence bind-mounts
+      # /etc/ssh, so on a truly blank root /etc/ssh is still empty and every
+      # secret fails (barliman, 2026-12-10: no Wi-Fi, no services). An unreadable
+      # path is only a warning, so the /etc/ssh fallback is harmless.
+      sshKeyPaths =
+        lib.optional impermanent "${configVars.persistFolder}/etc/ssh/ssh_host_ed25519_key"
+        ++ [ "/etc/ssh/ssh_host_ed25519_key" ];
     };
 
     secrets = {
