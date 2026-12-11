@@ -14,6 +14,11 @@ let
       "builtin.${models.planning}";
   lemonadeUrl = "http://127.0.0.1:${toString config.hardware.amd-npu.lemonade.port}";
   rerankerModel = models.reranker;
+  # The context the my-sd-models catalog already declares for the planning
+  # model, if it is a custom entry that sets one.
+  catalogCtx =
+    (pkgs.my-sd-models.machineLemonadeModels.${hostName}.customModels or { })
+    .${lib.removePrefix "user." models.planning}.recipe_options.ctx_size or null;
 in
 {
   config = lib.mkMerge [
@@ -40,8 +45,13 @@ in
       };
 
       hardware.amd-npu.lemonade.models = [ rerankerModel ];
-      # Consolidation prompts exceed Lemonade's 4096-token default.
-      hardware.amd-npu.lemonade.recipeOptions.${planningRecipe}.ctx_size = lib.mkDefault 32768;
+      # Consolidation prompts exceed Lemonade's 4096-token default, so raise a
+      # planning model left at it. Not one whose catalog entry sets its own
+      # context: recipeOptions outrank the catalog, and on barliman (planning =
+      # the pinned Inkling every Hermes profile uses) this cut it to 32K.
+      hardware.amd-npu.lemonade.recipeOptions = lib.mkIf (catalogCtx == null) {
+        ${planningRecipe}.ctx_size = lib.mkDefault 32768;
+      };
 
       sops.secrets."homelab/lemonade/api-key" = { };
       sops.templates."hindsight.env" = {
