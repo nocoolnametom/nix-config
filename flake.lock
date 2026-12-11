@@ -990,10 +990,10 @@
         ]
       },
       "locked": {
-        "lastModified": 1796998848,
-        "narHash": "sha256-v/ju7gur0OmNs4wtmhfzvIxm9vK72rEqGcNHOU5HkO0=",
+        "lastModified": 1797019795,
+        "narHash": "sha256-nC23wI2Ob9STHSnZtVoQiF+36FP09i/jfqm2dK7ZEaI=",
         "ref": "main",
-        "rev": "0c3961f5f3e4350659fb3f24ad3fde28fb8747e9",
+        "rev": "eb1a246d6d33ab35948d99f375fb816f1361ae0b",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@github.com/nocoolnametom/my-sd-models.git"
@@ -1129,10 +1129,10 @@
     },
     "nix-secrets": {
       "locked": {
-        "lastModified": 1796864602,
-        "narHash": "sha256-u6gNENqzOSzL0OU9QpPxekWnIBlEcV5DHC/zRmjJdoA=",
+        "lastModified": 1797021842,
+        "narHash": "sha256-hrWt5AL71r+EXg7EwevgW5bfTlFmHsMM6nraRdpCuKo=",
         "ref": "main",
-        "rev": "b10c4fbc851b3efe73e3ed724b1dc61c423d4573",
+        "rev": "a92e9fef685949b84126df4cdc18b5cc6fc256c0",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@github.com/nocoolnametom/nix-secrets.git"
