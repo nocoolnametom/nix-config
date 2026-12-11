@@ -41,6 +41,8 @@ in
       "/var/lib/nixos"
       "/var/lib/pleroma"
       "/var/lib/postfix"
+      # Previous recipient list, so edits to it are noticed across reboots
+      "/var/lib/wordpress-mail-guard"
       "/var/lib/postgresql"
       "/var/lib/redis-mastodon"
       "/var/lib/systemd/coredump"

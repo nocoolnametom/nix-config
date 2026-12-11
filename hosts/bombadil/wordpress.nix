@@ -38,6 +38,67 @@ let
   ];
   sqlList = ids: lib.concatMapStringsSep "," toString ids;
 
+  # Outbound mail guard. Anyone running code as the pool user can skip sendmail_path and speak SMTP
+  # themselves, so the limits live outside PHP: the firewall lets the pool user reach only a
+  # dedicated Postfix listener, and that listener accepts one sender address, only the site's own
+  # users as recipients, and a few messages a minute. Everything else is refused and alerted on.
+  # Matters doubly here: Postfix relays through the owner's Gmail account, which spam would get
+  # suspended.
+  wpPoolUser = config.services.phpfpm.pools."wordpress-${domain}".user;
+  mailGuardPort = 10025;
+  mailGuardDir = "/var/lib/wordpress-mail-guard";
+  mailGuardSender = "wordpress@${domain}";
+  mailGuardSenderMap = pkgs.writeText "wordpress-mail-senders" "${mailGuardSender} OK\n";
+  # Written by wordpress-mail-guard from the database; root-owned so the pool user can't widen it.
+  mailGuardRecipientMap = "${mailGuardDir}/recipients";
+  mailGuardSmtpPorts = "25,465,587,2525";
+
+  mailGuardScript = pkgs.writeShellScript "wordpress-mail-guard" ''
+    set -euo pipefail
+    export PATH=${
+      lib.makeBinPath [
+        config.services.mysql.package
+        pkgs.coreutils
+        pkgs.gnugrep
+        pkgs.diffutils
+        config.systemd.package
+      ]
+    }
+    problems=""
+
+    # Allowed recipients: the known accounts and the site's admin address. An edit to any of them
+    # is reported, since repointing one is how an intruder would get mail out through the guard.
+    new=$(mariadb -N -B ${wpDb.name} -e "
+      SELECT LOWER(user_email) FROM ${wpDb.tablePrefix}users
+        WHERE ID IN (${sqlList knownUserIds}) AND user_email <> '''
+      UNION
+      SELECT LOWER(option_value) FROM ${wpDb.tablePrefix}options
+        WHERE option_name = 'admin_email' AND option_value <> '''" | sort -u | sed 's/$/ OK/')
+    if [ -z "$new" ]; then
+      echo "No recipient addresses found in the database; keeping the previous list"
+      exit 1
+    fi
+    if [ -f ${mailGuardRecipientMap} ] && [ "$new" != "$(cat ${mailGuardRecipientMap})" ]; then
+      problems+="Allowed recipient list changed (a user's or the admin email address was edited):"$'\n'
+      problems+="$(diff ${mailGuardRecipientMap} - <<<"$new" || true)"$'\n'
+    fi
+    install -m 0640 -g ${config.services.postfix.group} /dev/null ${mailGuardRecipientMap}.tmp
+    printf '%s\n' "$new" > ${mailGuardRecipientMap}.tmp
+    mv ${mailGuardRecipientMap}.tmp ${mailGuardRecipientMap}
+
+    blocked=$(journalctl -q -k --since "-1h" | grep -c "wordpress-smtp-blocked" || true)
+    [ "$blocked" != "0" ] && problems+="$blocked direct SMTP connection(s) from the WordPress user were blocked by the firewall"$'\n'
+    rejected=$(journalctl -q --since "-1h" SYSLOG_IDENTIFIER=postfix/wordpress/smtpd | grep -E "reject:|rate limit" || true)
+    [ -n "$rejected" ] && problems+="Postfix refused WordPress mail:"$'\n'"$rejected"$'\n'
+
+    if [ -n "$problems" ]; then
+      echo "Possible mail abuse from ${domain}:"
+      echo "$problems"
+      exit 1
+    fi
+    echo "${domain}: no refused or blocked outbound mail in the last hour"
+  '';
+
   # Fails (and so fires systemd-failure-alert) on any sign of a takeover like the 2026-07 wp2shell
   # one, where rogue administrators sat unnoticed for months after core was already patched.
   auditScript = pkgs.writeShellScript "wordpress-audit" ''
@@ -101,17 +162,100 @@ in
   services.systemd-failure-alert.additional-services = [
     "wordpress-audit"
     "mysql-backup"
+    "wordpress-mail-guard"
   ];
+
+  # The only SMTP service the pool user may reach (see mailGuardScript). Bound to localhost, so any
+  # other local user reaching it is held to the same sender and recipient limits.
+  services.postfix.settings.master.wordpress_inet = {
+    name = "127.0.0.1:${toString mailGuardPort}";
+    type = "inet";
+    private = false;
+    command = "smtpd";
+    args = [
+      "-o"
+      "syslog_name=postfix/wordpress"
+      "-o"
+      "smtpd_sasl_auth_enable=no"
+      "-o"
+      "smtpd_tls_security_level=none"
+      "-o"
+      "smtpd_client_restrictions=permit_mynetworks,reject"
+      "-o"
+      "smtpd_sender_restrictions=check_sender_access,texthash:${mailGuardSenderMap},reject"
+      "-o"
+      "smtpd_relay_restrictions=check_recipient_access,texthash:${mailGuardRecipientMap},reject"
+      "-o"
+      "smtpd_recipient_restrictions=check_recipient_access,texthash:${mailGuardRecipientMap},reject"
+      "-o"
+      "smtpd_recipient_limit=5"
+      # Per minute (anvil_rate_time_unit). Localhost is exempt from rate limits by default.
+      "-o"
+      "smtpd_client_message_rate_limit=10"
+      "-o"
+      "smtpd_client_event_limit_exceptions="
+    ];
+  };
+
+  systemd.services.wordpress-mail-guard = {
+    description = "Refresh ${domain}'s mail recipient list and check for refused outbound mail";
+    after = [ "mysql.service" ];
+    requires = [ "mysql.service" ];
+    # Also at boot, so the recipient list exists before WordPress first sends mail.
+    wantedBy = [ "multi-user.target" ];
+    serviceConfig = {
+      Type = "oneshot";
+      StateDirectory = "wordpress-mail-guard";
+      ExecStart = mailGuardScript;
+    };
+  };
+  systemd.timers.wordpress-mail-guard = {
+    wantedBy = [ "timers.target" ];
+    timerConfig.OnCalendar = "hourly";
+  };
+
+  # Own chain, so a firewall reload replaces the rules instead of stacking copies; ip46tables is
+  # defined by the NixOS firewall script. LOG lines are what wordpress-mail-guard alerts on.
+  assertions = [
+    {
+      assertion = config.networking.firewall.enable && !config.networking.nftables.enable;
+      message = "The WordPress mail guard uses iptables rules; it needs networking.firewall with the iptables backend.";
+    }
+  ];
+  networking.firewall.extraCommands = ''
+    ip46tables -N wordpress-smtp-out 2>/dev/null || ip46tables -F wordpress-smtp-out
+    iptables -A wordpress-smtp-out -d 127.0.0.1 -p tcp --dport ${toString mailGuardPort} -j RETURN
+    ip46tables -A wordpress-smtp-out -p tcp -m multiport --dports ${mailGuardSmtpPorts},${toString mailGuardPort} \
+      -m limit --limit 10/min -j LOG --log-prefix "wordpress-smtp-blocked: " --log-uid
+    ip46tables -A wordpress-smtp-out -p tcp -m multiport --dports ${mailGuardSmtpPorts},${toString mailGuardPort} -j REJECT
+    ip46tables -D OUTPUT -p tcp -m owner --uid-owner ${wpPoolUser} -j wordpress-smtp-out 2>/dev/null || true
+    ip46tables -I OUTPUT -p tcp -m owner --uid-owner ${wpPoolUser} -j wordpress-smtp-out
+  '';
+  networking.firewall.extraStopCommands = ''
+    ip46tables -D OUTPUT -p tcp -m owner --uid-owner ${wpPoolUser} -j wordpress-smtp-out 2>/dev/null || true
+    ip46tables -F wordpress-smtp-out 2>/dev/null || true
+    ip46tables -X wordpress-smtp-out 2>/dev/null || true
+  '';
   services.nginx.virtualHosts."www.${inputs.nix-secrets.networking.blog.friends.domain}" = {
     forceSSL = true;
     enableACME = true;
     globalRedirect = inputs.nix-secrets.networking.blog.friends.domain;
   };
-  services.phpfpm.pools."wordpress-${inputs.nix-secrets.networking.blog.friends.domain}".phpOptions =
-    {
-      # Attribute-set form; the plain-string form is deprecated in nixpkgs.
+  services.phpfpm.pools."wordpress-${domain}" = {
+    # Attribute-set form; the plain-string form is deprecated in nixpkgs.
+    phpOptions = {
       extension = "${pkgs.phpExtensions.imagick}/lib/php/extensions/imagick.so";
+      # nixpkgs runs PHP-FPM pools with NoNewPrivileges/RestrictSUIDSGID, so the setgid postdrop
+      # behind Postfix's sendmail can't write to the queue: it retries forever and holds the worker.
+      # Each spam comment's moderation email cost one worker until the pool ran out and the site hung.
+      # Hand mail to the local Postfix over SMTP instead (localhost is in its mynetworks), which needs
+      # no privileges, so the hardening stays on for a site that has been taken over before.
+      # Goes to the guarded listener below (mailGuardPort), the only SMTP port the pool user can reach.
+      sendmail_path = ''"${pkgs.msmtp}/bin/msmtp --host=127.0.0.1 --port=${toString mailGuardPort} --tls=off --auth=off --timeout=30 --from=${mailGuardSender} -t"'';
     };
+    # Safety net: a request that hangs for any other reason is killed, not left holding a worker.
+    settings."request_terminate_timeout" = "120s";
+  };
   services.mysqlBackup = {
     enable = true;
     databases = [
@@ -146,6 +290,8 @@ in
     plugins = {
       inherit (wpPluginPkgs.plugins)
         akismet
+        # Local honeypot/heuristic comment filter; catches what Akismet lets through to moderation.
+        antispam-bee
         # disable-xml-rpc
         # jetpack
         # merge-minify-refresh

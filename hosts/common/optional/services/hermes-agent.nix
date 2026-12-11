@@ -148,4 +148,21 @@ in
     apiPort
     dashboardPort
   ];
+
+  systemd.services.hermes-mcp-server = lib.mkIf config.services.hermes-agent.enable {
+    description = "Hermes MCP Server (expose skills to external clients like Index01)";
+
+    after = [ "hermes-agent.service" ];
+    requires = [ "hermes-agent.service" ];
+    wantedBy = [ "multi-user.target" ];
+
+    serviceConfig = {
+      Type = "simple";
+      ExecStart = "${config.services.hermes-agent.package}/bin/hermes mcp-serve --tools";
+      Environment = "HERMES_HOME=${config.services.hermes-agent.hermesHome}";
+      Restart = "on-failure";
+      RestartSec = 5;
+      User = config.services.hermes-agent.user;
+    };
+  };
 }
