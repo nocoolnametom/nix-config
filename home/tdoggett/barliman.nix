@@ -150,6 +150,9 @@ let
   # as a prefix, and no `user.` (Lemonade's /models drops it for custom
   # models, and that list is what the provider forwards to).
   viaBill = model: "bill.${lib.removePrefix "user." model}";
+  # bill's Lemonade itself, for what the `bill` provider doesn't forward
+  # (it forwards chat only; speech goes here).
+  billLemonadeUrl = "http://${configVars.networking.subnets.bill.ip}:${toString configVars.networking.ports.tcp.lemonade}/api/v1";
   # The image-restyle skill's careful critic: bill's `critic` role, a
   # thinking vision model (a review takes minutes, not seconds).
   imageDeepCritic = if billPrimaryLLMs != null then viaBill billPrimaryLLMs.critic else null;
@@ -258,6 +261,20 @@ let
     checkpoints.enabled = true;
     security.allow_private_urls = true;
     browser.allow_private_urls = true;
+    # Spoken replies (the dashboard's voice chat) from bill's "speech" model,
+    # about 0.35 s a sentence. Unset, Hermes uses Edge TTS, which sends the
+    # text to Microsoft. The key is VOICE_TOOLS_OPENAI_KEY in hermes-agent.env.
+    # Speech-to-text stays on local faster-whisper (bill's Moonshine takes
+    # only 16-bit PCM WAV), pinned so the key above can't move it off-box.
+    stt.provider = "local";
+    tts = lib.optionalAttrs (billPrimaryLLMs != null && billPrimaryLLMs ? speech) {
+      provider = "openai";
+      openai = {
+        base_url = billLemonadeUrl;
+        model = billPrimaryLLMs.speech;
+        voice = "af_heart";
+      };
+    };
     desktop.repo_scan_roots =
       if systemMode then [ "${hermesSystem.projects.root}/" ] else [ "~/Projects/nocoolnametom/" ];
     # The main profile's toolsets, as chosen in the dashboard by 2026-12-08
@@ -493,6 +510,9 @@ in
   sops.templates."hermes-agent.env".content = ''
     API_SERVER_KEY=${config.sops.placeholder."homelab/hermes/api-server-key"}
     LEMONADE_API_KEY=${config.sops.placeholder."homelab/lemonade/api-key"}
+    # The key Hermes's OpenAI-style speech (settings tts.openai, bill's
+    # Lemonade) reads; it has no key_env setting of its own.
+    VOICE_TOOLS_OPENAI_KEY=${config.sops.placeholder."homelab/lemonade/api-key"}
     # Bearer for the hub's built-in MCP server (settings.mcp_servers.hubitat
     # below references it as ${"$"}{MCP_HUBITAT_API_KEY}; the MCP header
     # renderer expands ${"$"}{...} from this .env, same mechanism the
