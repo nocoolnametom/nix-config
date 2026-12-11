@@ -24,7 +24,27 @@
     common/optional/work-email.nix
     common/optional/smolcoder.nix
     common/optional/services/slack-triage.nix
+    common/optional/services/daily-timeline.nix
   ];
+
+  sops.secrets."wakatime-token" = { };
+
+  # Local record of the working day (Claude Code session events and WakaTime
+  # spans) for the morning brief to read. The Claude Code hook arrives as a
+  # plugin, so the hand-edited ~/.claude/settings.json is left alone.
+  services.daily-timeline = {
+    enable = true;
+    # Under ~/Projects so it can be a folder connected to Claude on this machine.
+    dir = "${config.home.homeDirectory}/Projects/daily-timeline";
+    wakatime.enable = true;
+    wakatime.tokenFile = config.sops.secrets."wakatime-token".path;
+    # launchd agents don't get the shell's CA bundle, and curl needs it behind
+    # the work network's TLS inspection.
+    environment = {
+      SSL_CERT_FILE = "/etc/ssl/certs/ca-certificates.crt";
+      CURL_CA_BUNDLE = "/etc/ssl/certs/ca-certificates.crt";
+    };
+  };
 
   # Claude triages what slk sees: LEDs for anything worth seeing, and alerts
   # (phone via ntfy, read aloud in the office) through feanor's n8n. slk itself
