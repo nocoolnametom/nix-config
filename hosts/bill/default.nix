@@ -175,13 +175,6 @@
     # (~5.4 GB cache) leaves plenty of room. Can expand on-demand for
     # tasks that need longer context (docs/agent-tasks/qwen4-on-bill.md).
     "user.Qwen4-35B-A3B-Q8_0-GGUF".ctx_size = 262144;
-    # The Hermes-tuned 27B (the worker profile's model): 128K, not the 262K
-    # its my-sd-models entry asks for. Its KV cache is shared by its two slots
-    # (--kv-unified), so this halves it (it used ~50 GB loaded at 262K).
-    # Hermes compresses at half the window, so two cards at ~64K each still
-    # fit. barliman's Hermes is told this window (billHermesContextLength in
-    # home/tdoggett/barliman.nix); keep the two equal.
-    "user.Qwen3.8-27B-Q8_0-GGUF-hermes".ctx_size = 131072;
   };
 
   # Remote builder: builds run whenever another machine asks, so keep them

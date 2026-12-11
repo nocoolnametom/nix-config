@@ -98,32 +98,26 @@ in
   # Open WebUI keys its access grants by model ID, so a model that moves
   # between the hosts (and gains or loses `bill.`) needs its grant set again.
   services.open-webui.lemonadeChatModels = [
-    "Qwen3.8-27B-GGUF"
     "Llama-3.2-3B-Instruct-GGUF"
     "Inkling-2-Mini-GGUF"
-    # The default (below): the one Inkling copy Hermes's main chat, tester and
-    # screenshot reader already keep loaded, so chats here add no memory. The
-    # plain entry above is a second ~25 GB copy that would crowd out the
-    # builders' 27B.
+    # The default (below): the pinned Inkling copy every Hermes profile and
+    # the screenshot reader already use, so chats here add no memory. The
+    # plain and uncensored entries are each a second ~19 GB copy, loaded into
+    # this host's one other chat slot.
     "Inkling-2-Mini-GGUF-hermes"
     "Inkling-2-Mini-GGUF-uncensored"
     # Bill's chat models, via local Lemonade's cloud provider. Duplicates,
-    # other Hermes adapters and audio models stay out. The coders, Qwen3.6, Bonsai,
-    # Huihui and Defiant Fable moved there from barliman on 2026-12-05.
+    # other Hermes adapters and audio models stay out. The coder, Huihui and
+    # Defiant Fable moved there from barliman on 2026-12-05.
     "bill.Qwen3.5-122B-A10B-MTP-GGUF"
     "bill.gpt-oss-120b-mxfp-GGUF"
     "bill.Qwen4-35B-A3B-Q8_0-GGUF"
     # The only coder: Qwen3-Coder-30B-A3B was dropped on 2026-12-10, after
     # scoring last of the four candidates in the worker model trials.
     "bill.Qwen3-Coder-Next-GGUF"
-    "bill.Ternary-Bonsai-2-27B-GGUF-Q2_0"
     "bill.Huihui-Qwen3.8-27B-abliterated-GGUF-Q6_K"
     "bill.Qwen3.5-9B-Defiant-Fable-GGUF-Q8_0"
-    # Bill only: barliman can't hold it beside the stock Qwen4.
     "bill.Qwen4-35B-A3B-Unbound-Q6_K-GGUF"
-    # Served by both hosts (services.olla.lemonadePool, below): runs on
-    # whichever is less busy. bill.<id> above still means bill only.
-    "pool.Qwen4-35B-A3B-Q8_0-GGUF"
   ];
   # Hermes's "hermesFast" role, as Lemonade lists it (no `user.`).
   services.open-webui.defaultChatModel = lib.removePrefix "user." primaryLLMs.hermesFast;
@@ -131,11 +125,10 @@ in
   # Models defined identically in both hosts' my-sd-models catalogs are
   # offered as pool.<id> (hosts/common/optional/services/olla.nix).
   services.olla.lemonadePool.peers = [ "bill" ];
-  # A third of bill's weight (100), matching Qwen4's slots there (three at
-  # once): bill fills its three before this host gets one. Not for speed
-  # (Qwen4 runs as fast here as on bill) but for room: here a pooled model
-  # and Hermes's local 27B can't both stay loaded, and each swap costs a
-  # reload.
+  # No model is served by both hosts since 2026-12-11 (Qwen4 left this one:
+  # it can't load beside the pinned Inkling). If one is pooled again, this
+  # third of bill's weight (100) has bill take its requests first: this
+  # host's GPU keeps only one chat slot free.
   services.olla.backends.barliman.priority = 33;
   # Olla also routes Qwen3-Coder-Next (bill only) for smolcoder, which can't
   # send Lemonade's key (home/tdoggett/barliman.nix). smolcoder speaks the
@@ -231,9 +224,9 @@ in
     # hosts/common/optional/services/lemonade.nix.
     lemonade = {
       settings = {
-        # Two: the build team's builder and tester pair (47.7 GB together) is
-        # what this machine's 62 GB holds. A third 27B alongside them ran it
-        # out of memory on 2026-12-04; Hermes chat now uses bill.
+        # Two: the pinned Inkling (every Hermes profile, Open WebUI's default)
+        # and one slot for whatever else is asked for here. A third model
+        # beside two 27Bs ran this machine out of memory on 2026-12-04.
         max_loaded_models = 2;
         auto_evict = true;
         auto_evict_threshold_pct = 0.90; # start evicting at 90% VRAM pressure

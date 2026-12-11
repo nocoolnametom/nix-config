@@ -158,32 +158,19 @@ let
   imageDeepCritic = if billPrimaryLLMs != null then viaBill billPrimaryLLMs.critic else null;
   # Window bill serves its planning model with (hosts/bill/default.nix, recipeOptions)
   billContextLength = 131072;
-  # Windows the Hermes-tuned models are served with (recipe_options.ctx_size
-  # of their entries in my-sd-models). barliman's two are 96K, not their
-  # maximum, so the build team's pair fits in GPU memory together. bill
-  # serves its own at 128K (hosts/bill/default.nix, recipeOptions overrides
-  # the 262K in my-sd-models): 262K left bill short of RAM. Keep the two equal.
-  hermesRoleContextLength = 98304;
-  billHermesContextLength = 131072;
-  # The "hermesFast" role model (Inkling-2-Mini-GGUF-hermes)
-  inklingContextLength = 98304;
+  # The window each Hermes profile is told for barliman's Inkling-2-Mini-GGUF-hermes
+  # (the "hermes"/"hermesFast" role). Its my-sd-models entry serves four
+  # requests at once from one shared cache (--kv-unified) of four times this,
+  # so four sessions at this window fit together. Keep the two in step.
+  inklingContextLength = 131072;
 
-  # The worker profile's model: the Hermes-tuned model (the "hermes" role) -
-  # bill's once bill is in service, else barliman's own, at its full window.
-  # The -hermes models have no output cap.
-  workerModel =
-    if billPrimaryLLMs != null && billPrimaryLLMs ? hermes then
-      {
-        provider = "lemonade-local";
-        default = viaBill billPrimaryLLMs.hermes;
-        context_length = billHermesContextLength;
-      }
-    else
-      {
-        provider = "lemonade-local";
-        default = hostPrimaryLLMs.hermes or hermesModel;
-        context_length = hermesRoleContextLength;
-      };
+  # The worker profile's model: the "hermes" role, the same pinned Inkling as
+  # every other profile. The -hermes models have no output cap.
+  workerModel = {
+    provider = "lemonade-local";
+    default = hostPrimaryLLMs.hermes or hermesModel;
+    context_length = inklingContextLength;
+  };
 
   # Hermes's config.yaml has two layers:
   #
@@ -355,21 +342,14 @@ in
     }
   ];
 
-  # The team runs on two models, so both stay loaded next to each other in
-  # barliman's GPU memory instead of swapping at every hand-off. Both are
-  # served at 96K with an 8-bit KV cache: together 47.7 GB of 55.8 (85%),
-  # under Lemonade's 90% pressure line (measured 2026-12-03; at 131K the pair
-  # crossed it and evicted each other after every response).
-  #  * builders: the "hermes" role (Qwen3.8-27B plus harness-hub's Hermes
-  #    LoRA);
-  #  * everyone else, and screenshot reading: the "hermesFast" role
-  #    (Inkling-2-Mini plus its Hermes LoRA). A
-  #    different model from the builders', so tests and reviews don't share
-  #    their blind spots.
-  # Once bill is in service, the lead, QA and retro (the judgement calls)
-  # move to bill's large model, and builder cards no longer queue behind them.
-  # The builders stay here: on bill they would take one of its few chat-model
-  # slots from the lead and from interactive use.
+  # The builders, the tester, screenshot reading and session titles all run on
+  # barliman's pinned Inkling-2-Mini (the "hermes" and "hermesFast" roles,
+  # one model since 2026-12-11, when it replaced Qwen3.8-27B for the
+  # builders), so a hand-off never waits for a load. Once bill is in service,
+  # the lead and retro (the judgement calls) run on bill's large model and QA
+  # on another family (GPT-OSS), so reviews don't share the builders' blind
+  # spots. On the trial tasks Inkling matched the 27B in a fraction of the
+  # time; for a job that needs careful reasoning, give the card to the lead.
   services.hermes-build-team =
     let
       fastModel = {
@@ -391,10 +371,8 @@ in
       # model (the lead, QA and retro run large models on bill).
       titleModel = hostPrimaryLLMs.hermesFast;
       roleModels = {
-        builder = {
-          provider = "lemonade-local";
+        builder = fastModel // {
           model = hostPrimaryLLMs.hermes or hermesModel;
-          contextLength = hermesRoleContextLength;
         };
         tester = fastModel;
       }

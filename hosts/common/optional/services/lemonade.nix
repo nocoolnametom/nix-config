@@ -62,8 +62,13 @@ let
   # commit Lemonade last pulled that repo at, because Lemonade always pulls
   # the repo's latest commit and deletes the folder of the previous one.
   allSnapshots = if builtins.isAttrs catalog then catalog.snapshots or [ ] else [ ];
-  # Models to load as soon as lemond is up (lemonade-preload, below).
-  preload = if builtins.isAttrs catalog then catalog.preload or [ ] else [ ];
+  # Models to load as soon as lemond is up (lemonade-preload, below). `pinned`
+  # ones are also pinned, which exempts them from auto-eviction (idle timeout
+  # and memory pressure alike), so they stay resident; `preload` ones can still
+  # be evicted when idle.
+  pinned = if builtins.isAttrs catalog then catalog.pinned or [ ] else [ ];
+  preloadOnly = if builtins.isAttrs catalog then catalog.preload or [ ] else [ ];
+  preload = pinned ++ lib.subtractLists pinned preloadOnly;
   followsLemonade = s: s.revision == "lemonade";
   snapshots = lib.filter (s: !followsLemonade s) allSnapshots;
   followSnapshots = lib.filter followsLemonade allSnapshots;
@@ -488,11 +493,12 @@ in
     };
   };
 
-  # The catalog's `preload` models, loaded once lemond is up and they are
-  # downloaded (the first download can take a while), so the first request
-  # doesn't wait for a load. PartOf lemond: a lemond restart runs it again.
-  # Auto-eviction under memory pressure can still unload one; the nightly
-  # lemonade-refresh loads it again.
+  # The catalog's `pinned` and `preload` models, loaded once lemond is up and
+  # they are downloaded (the first download can take a while), so the first
+  # request doesn't wait for a load. PartOf lemond: a lemond restart runs it
+  # again. Pinned models stay loaded; auto-eviction can still unload a preload
+  # one, and the nightly lemonade-refresh loads it again. A manual unload drops
+  # a pinned model too, until that refresh.
   systemd.services.lemonade-preload = lib.mkIf (preload != [ ]) {
     description = "Load Lemonade's preload models";
     wantedBy = [ "lemond.service" ];
@@ -519,6 +525,8 @@ in
       }
       status=0
       for model in ${lib.escapeShellArgs preload}; do
+        pin=false
+        case " ${lib.concatStringsSep " " pinned} " in *" $model "*) pin=true ;; esac
         for _ in $(seq 180); do downloaded "$model" && break; sleep 60; done
         if ! downloaded "$model"; then
           echo "$model: not downloaded after 3 hours; not loading it" >&2
@@ -526,8 +534,9 @@ in
           continue
         fi
         if curl -fsS --max-time 600 -H "$auth" -H 'Content-Type: application/json' \
-          -d "$(jq -n --arg m "$model" '{model_name: $m}')" "$api/load" >/dev/null; then
-          echo "$model: loaded"
+          -d "$(jq -n --arg m "$model" --argjson p "$pin" '{model_name: $m, pinned: $p}')" \
+          "$api/load" >/dev/null; then
+          echo "$model: loaded (pinned: $pin)"
         else
           echo "$model: load failed" >&2
           status=1
