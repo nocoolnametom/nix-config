@@ -103,14 +103,20 @@ fetch() {
 		fi
 	fi
 
-	# An existing copy elsewhere (e.g. an old Nix store path): copy it, since
-	# it may be on another filesystem, and verify it like a download.
-	local seed
+	# An existing copy elsewhere (e.g. an old Nix store path): verify it where
+	# it is, then copy it (it may be on another filesystem). Hashing the source
+	# rather than the copy avoids reading every file back from a slow target.
+	local seed actual
 	while IFS= read -r seed; do
 		[[ -f $seed ]] || continue
+		actual=$(sha256sum "$seed" | cut -d' ' -f1)
+		if [[ $actual != "$sha" ]]; then
+			warn "$name: $seed does not match sha256 $sha; not using it"
+			continue
+		fi
 		log "$name: copying from $seed"
 		rm -f "$part"
-		if cp --reflink=auto -- "$seed" "$part" && install_part "$name" "$sha" "$target" "$part"; then
+		if cp --reflink=auto -- "$seed" "$part" && install_part "$name" "" "$target" "$part"; then
 			return 0
 		fi
 		rm -f "$part"

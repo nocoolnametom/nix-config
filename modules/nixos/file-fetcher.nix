@@ -293,6 +293,12 @@ in
         RestartSec = "10min";
         Nice = 10;
         IOSchedulingClass = "idle";
+        # Bounds the dirty page cache this service can build up (the kernel
+        # limits dirty data per cgroup to a share of its memory). Unbounded,
+        # hours of multi-GB writes keep a slow disk's writeback queue full, and
+        # anything that syncs that filesystem stalls behind it: on a USB disk,
+        # unmounting a container's overlay held up Docker for over ten minutes.
+        MemoryHigh = lib.mkDefault "1G";
         # Root, to place links wherever they are declared, but kept off the OS.
         ProtectSystem = "full";
         ProtectHome = "read-only";
