@@ -982,6 +982,9 @@
     },
     "my-sd-models": {
       "inputs": {
+        "git-hooks": [
+          "pre-commit-hooks"
+        ],
         "nixified-ai": [
           "nixified-ai"
         ],
@@ -990,10 +993,10 @@
         ]
       },
       "locked": {
-        "lastModified": 1797100666,
-        "narHash": "sha256-aIBAl3rXVbohHo/aN0P+TbNBpMsILovI8g1MBlg4v3s=",
+        "lastModified": 1797109044,
+        "narHash": "sha256-CrQ1nAb5guOluZ4uHcPZU6L/j3mpWyh0s/nVXYzPUcI=",
         "ref": "main",
-        "rev": "8077e4108b93174b90f26bf023adee6d52e5c492",
+        "rev": "d393a4f2acc7faee4f0589f0619c1ddf556bf238",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@github.com/nocoolnametom/my-sd-models.git"

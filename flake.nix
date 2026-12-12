@@ -139,6 +139,7 @@
     my-sd-models.url = "git+ssh://git@github.com/nocoolnametom/my-sd-models.git?ref=main&shallow=1";
     my-sd-models.inputs.nixpkgs.follows = "nixpkgs";
     my-sd-models.inputs.nixified-ai.follows = "nixified-ai";
+    my-sd-models.inputs.git-hooks.follows = "pre-commit-hooks";
 
     # comin: GitOps deployer. A host polls this repo's main branch and switches to it.
     # See hosts/common/optional/services/comin.nix and docs/agent-tasks/comin-rollout.md.

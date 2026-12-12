@@ -9,6 +9,7 @@
   homelab-beszel-agent = import ./homelab-beszel-agent.nix;
   dns-failover = import ./dns-failover.nix;
   failover-redirects = import ./failover-redirects.nix;
+  file-fetcher = import ./file-fetcher.nix;
   fmd = import ./fmd.nix;
   hindsight = import ./hindsight.nix;
   kavitan = import ./kavitan.nix;
