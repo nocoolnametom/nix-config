@@ -116,6 +116,21 @@ in
     ))
     ffmpeg
   ];
+  # These services keep their working data on Insignia array subvolumes
+  # (hardware-configuration.nix), which can finish mounting a few seconds
+  # after the services start. nzbget's MainDir is set only in its UI-edited
+  # nzbget.conf, so nothing told systemd it needs the array: on 2026-12-12 it
+  # started 2s before /var/lib/stash/data mounted, read the empty directory
+  # underneath, and came up with an empty queue (the real one was intact).
+  # The mounts are nofail, so without the array these now fail to start
+  # instead of running against the root filesystem.
+  systemd.services.nzbget.unitConfig.RequiresMountsFor = [ "${stashDir}/data" ];
+  systemd.services.nzbget-to-management.unitConfig.RequiresMountsFor = [ "${stashDir}/data" ];
+  systemd.services.stash.unitConfig.RequiresMountsFor = [ "${stashDir}/data" ];
+  systemd.services.stash-video-conversion.unitConfig.RequiresMountsFor = [
+    "/var/lib/stash-video-conversion"
+  ];
+
   users.groups.media = { };
   users.users."${configVars.username}".extraGroups = [
     config.services.stash.group

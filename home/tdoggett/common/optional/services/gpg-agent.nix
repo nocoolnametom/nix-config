@@ -16,11 +16,11 @@
     pinentry.package = lib.mkDefault pkgs.pinentry-qt; # Override to pinentry-tty on headless machines
   };
 
-  # Disable GCR SSH agent socket (conflicts with gpg-agent)
-  # This socket comes from gnome-keyring's gcr package and sets SSH_AUTH_SOCK
-  systemd.user.sockets.gcr-ssh-agent = {
-    Install.WantedBy = lib.mkForce [ ];
-  };
+  # gcr's ssh-agent (which would claim SSH_AUTH_SOCK) is turned off at the NixOS
+  # level in hosts/common/users/tdoggett/default.nix. Don't override its unit here:
+  # an override with only an empty WantedBy is written as an empty unit file, which
+  # systemd treats as masked. On boot the activation then fails to start the masked
+  # socket and gives up before starting sops-nix.service, so no home secrets.
 
   # Only point SSH_AUTH_SOCK at gpg-agent when it's actually handling SSH.
   # On headless machines (enableSshSupport = false), ssh-agent.nix sets its own socket.

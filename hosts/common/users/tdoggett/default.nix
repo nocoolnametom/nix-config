@@ -22,6 +22,13 @@ in
     configLib.relativeToRoot "home/${configVars.username}/${machineName}.nix"
   );
 
+  # When gpg-agent serves SSH (home/.../services/gpg-agent.nix), keep gcr's ssh-agent
+  # from competing for SSH_AUTH_SOCK. Done here rather than by masking the user unit
+  # from Home Manager, which broke HM activation on boot (see that file).
+  services.gnome.gcr-ssh-agent.enable =
+    lib.mkIf config.home-manager.users.${configVars.username}.services.gpg-agent.enableSshSupport
+      false;
+
   # Allow user to login via SSH
   services.openssh.settings.AllowUsers = [
     config.users.users.${configVars.username}.name
