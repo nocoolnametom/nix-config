@@ -101,7 +101,7 @@ in
       });
 
       # Bottles ships gamescope and mangohud in its FHS runtime chroot. On jovian
-      # machines (barliman, smeagol) both resolve to jovian's overridden versions,
+      # machines (barliman) both resolve to jovian's overridden versions,
       # which cache.nixos.org has never seen -> forces bottles + its whole gaming
       # closure to build from source. Bottles doesn't need jovian's patches; any
       # gamescope/mangohud binary in the FHS is enough for its optional gaming

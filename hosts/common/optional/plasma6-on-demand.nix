@@ -1,0 +1,43 @@
+###############################################################################
+#
+#  Plasma 6 without a display manager
+#
+#  For machines that mostly run headless (GPU compute, containers) but keep a
+#  desktop for the odd occasion. Nothing graphical starts at boot: the console
+#  shows a plain text login, and Plasma (Wayland) only starts when someone
+#  logs in on a virtual terminal and runs `start-kde`. Logging out of Plasma
+#  drops back to that shell.
+#
+#  Don't combine with a display manager module (sddm.nix, gnome.nix, ...).
+#
+###############################################################################
+{ pkgs, lib, ... }:
+let
+  startKde = pkgs.writeShellScriptBin "start-kde" ''
+    case "$(tty)" in
+      /dev/tty*) ;;
+      *)
+        echo "start-kde: run this from a text console (Ctrl+Alt+F1..F6), not over SSH or inside a terminal." >&2
+        exit 1
+        ;;
+    esac
+    # Plasma's own launcher wrapper: starts a D-Bus session only if the login
+    # didn't already provide one, then the Wayland session.
+    exec ${pkgs.kdePackages.plasma-workspace}/libexec/plasma-dbus-run-session-if-needed \
+      ${pkgs.kdePackages.plasma-workspace}/bin/startplasma-wayland "$@"
+  '';
+in
+{
+  services.desktopManager.plasma6.enable = true;
+  services.xserver.enable = lib.mkDefault false;
+  services.displayManager.enable = lib.mkForce false;
+
+  environment.sessionVariables.NIXOS_OZONE_WL = lib.mkDefault "1";
+  environment.systemPackages = [ startKde ];
+
+  # Shown above the console login prompt (not over SSH).
+  services.getty.helpLine = lib.mkAfter ''
+
+    No desktop runs at boot. To use KDE Plasma: log in here and run `start-kde`.
+  '';
+}

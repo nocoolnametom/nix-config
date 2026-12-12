@@ -351,7 +351,8 @@
           hostPath = ./hosts/bombadil;
         };
         # AMD Desktop Dual Boot
-        # Must stay on unstable: it imports jovian, which only supports nixos-unstable.
+        # Unstable on purpose: newer NVIDIA drivers/CUDA for ComfyUI and InvokeAI
+        # (image and video generation). Jovian also requires unstable, if VR returns.
         smeagol = mkNixosHost {
           base = hostBases.unstable;
           hostPath = ./hosts/smeagol;

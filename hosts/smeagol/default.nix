@@ -54,11 +54,12 @@ in
     "hosts/common/optional/services/stash.nix"
     "hosts/common/optional/services/systemd-failure-pushover.nix"
     "hosts/common/optional/services/whisparr-eros.nix"
-    "hosts/common/optional/services/wivrn.nix"
     "hosts/common/optional/services/work-block.nix"
     "hosts/common/optional/cross-compiling.nix"
     "hosts/common/optional/direnv.nix"
-    "hosts/common/optional/jovian.nix"
+    # VR (Jovian + WiVRn) removed 2026-12-12 until a Steam Frame arrives; the old
+    # setup is at commit 488ea05 (jovian.nix, services/wivrn.nix, logindhelper.nix).
+    "hosts/common/optional/plasma6-on-demand.nix" # no display manager; `start-kde` from a console
     "hosts/common/optional/nvidia.nix"
     "hosts/common/optional/nvtop.nix"
     "hosts/common/optional/scanning.nix"
@@ -70,9 +71,6 @@ in
     #################### Users to Create ####################
     # "home/${configVars.username}/persistence/smeagol.nix"
     "hosts/common/users/${configVars.username}"
-
-    #
-    "hosts/smeagol/logindhelper.nix"
   ]);
 
   # Send alerts on systemd service failures
@@ -422,9 +420,7 @@ in
   };
   services.invokeai.additionalEnvironmentFile = config.sops.templates."invokeai-secrets.env".path;
 
-  # Some Jovian stuff just for smeagol
-  jovian.devices.steamdeck.enable = lib.mkForce false;
-  jovian.hardware.has.amd.gpu = lib.mkForce false;
+  # Runs unattended services; never sleep.
   systemd.targets.suspend.enable = lib.mkForce false;
 
   # The networking hostname is used in a lot of places, such as secret retrieval!
@@ -453,7 +449,8 @@ in
     google-chrome
   ];
 
-  # AppArmor is disabled on smeagol — it conflicts with the Jovian/gaming setup
+  # AppArmor was disabled because it conflicted with Jovian (no longer imported);
+  # left off until turning it back on has been tested.
   security.apparmor.enable = false;
 
   # Homelab Beszel monitoring - GPU and Docker monitoring
