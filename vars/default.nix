@@ -1,6 +1,7 @@
 { inputs, ... }:
 let
   username = "tdoggett";
+  uid = 1000;
   handle = "nocoolnametom";
 in
 {
@@ -28,7 +29,7 @@ in
   # the sops secret homelab/hermes/github-app-key.
   github = inputs.nix-secrets.github or { };
 
-  inherit username handle;
+  inherit username handle uid;
 
   # Conventional location of this nix-config working-tree checkout. Both
   # variants are provided because the home-directory prefix differs by OS;

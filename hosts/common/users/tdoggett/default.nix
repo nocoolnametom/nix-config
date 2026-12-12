@@ -49,8 +49,18 @@ in
     home = "/var/lib/datadat";
   };
 
+  # Lingering starts the user manager at boot, racing Home Manager's activation. On
+  # hosts with an ephemeral home the user unit links don't exist yet when the user
+  # manager queues default.target, so units like sops-nix.service were only started
+  # by HM's own (fragile) unit switch. Activate HM first; it then finds no user
+  # manager, skips its unit switch, and the user manager starts with every link in place.
+  systemd.services."home-manager-${configVars.username}".before = [
+    "user@${toString configVars.uid}.service"
+  ];
+
   users.users.${configVars.username} = {
     isNormalUser = true;
+    uid = configVars.uid; # Already 1000 on every host; pinned so the ordering above can name user@<uid>
     # I never could get the sops secret version of this to work with a hashedPasswordFile
     hashedPassword = lib.mkDefault "$y$j9T$5SGpsUDjjH9wZ61QMwXf0.$C.cQnNS.mmXLEQ34/cqfpU.LXJ0BydbEFr4oukpn8u/";
     openssh.authorizedKeys.keys = lib.lists.forEach pubKeys (key: builtins.readFile key);
