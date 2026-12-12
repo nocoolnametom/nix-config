@@ -149,6 +149,13 @@
       max_loaded_models = 2;
       auto_evict = true;
       auto_evict_threshold_pct = 0.90;
+      # nix-amd-ai seeds 0 ("no cutoff" for llama.cpp requests), but the Gufo
+      # backend (gufo:rocm) reads the same value as its startup wait and gave
+      # up at once: "Waiting for gufo to be ready (timeout: 0s)". An hour
+      # starts it and caps llama.cpp requests at an hour; the longest seen
+      # (a 122B judging run) took ~23 min. Gufo prefilled Qwen4 35B-A3B 3-5x
+      # faster than llama.cpp on the same file here (2026-12-12).
+      global_timeout = 3600;
     };
   };
 

@@ -102,13 +102,12 @@ in
     "Inkling-2-Mini-GGUF"
     # The default (below): the pinned Inkling copy every Hermes profile and
     # the screenshot reader already use, so chats here add no memory. The
-    # plain and uncensored entries are each a second ~19 GB copy, loaded into
-    # this host's one other chat slot.
+    # plain entry is a second ~19 GB copy, loaded into this host's one other
+    # chat slot.
     "Inkling-2-Mini-GGUF-hermes"
-    "Inkling-2-Mini-GGUF-uncensored"
     # Bill's chat models, via local Lemonade's cloud provider. Duplicates,
-    # other Hermes adapters and audio models stay out. The coder, Huihui and
-    # Defiant Fable moved there from barliman on 2026-12-05.
+    # other Hermes adapters and audio models stay out. The coder and Huihui
+    # moved there from barliman on 2026-12-05.
     "bill.Qwen3.5-122B-A10B-MTP-GGUF"
     "bill.gpt-oss-120b-mxfp-GGUF"
     "bill.Qwen4-35B-A3B-Q8_0-GGUF"
@@ -116,8 +115,9 @@ in
     # scoring last of the four candidates in the worker model trials.
     "bill.Qwen3-Coder-Next-GGUF"
     "bill.Huihui-Qwen3.8-27B-abliterated-GGUF-Q6_K"
-    "bill.Qwen3.5-9B-Defiant-Fable-GGUF-Q8_0"
-    "bill.Qwen4-35B-A3B-Unbound-Q6_K-GGUF"
+    # The explicit-fiction model (thinking off by default; see its entry in
+    # my-sd-models' machineLemonadeModels/bill.nix).
+    "bill.Qwen4-35B-A3B-dealignai-Q6_K-GGUF"
   ];
   # Hermes's "hermesFast" role, as Lemonade lists it (no `user.`).
   services.open-webui.defaultChatModel = lib.removePrefix "user." primaryLLMs.hermesFast;
