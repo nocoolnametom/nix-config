@@ -34,6 +34,12 @@ in
           HINDSIGHT_API_LLM_PROVIDER = "openai";
           HINDSIGHT_API_LLM_BASE_URL = "${lemonadeUrl}/api/v1";
           HINDSIGHT_API_LLM_MODEL = models.planning;
+          # The planning model is shared with interactive agents, so a fact
+          # extraction can queue behind them; at the 120 s default about half
+          # of the retains on barliman timed out and were dropped. Keep the
+          # reasoning budget minimal too: extraction is a structured task.
+          HINDSIGHT_API_LLM_TIMEOUT = "900";
+          HINDSIGHT_API_LLM_REASONING_EFFORT = "none";
           HINDSIGHT_API_EMBEDDINGS_PROVIDER = "openai";
           HINDSIGHT_API_EMBEDDINGS_OPENAI_BASE_URL = "${lemonadeUrl}/api/v1";
           HINDSIGHT_API_EMBEDDINGS_OPENAI_MODEL = models.embedding;
