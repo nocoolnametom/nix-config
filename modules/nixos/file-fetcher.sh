@@ -47,8 +47,30 @@ auth_header() {
 	done
 }
 
-# Downloads one entry into its blob directory. Returns non-zero on failure,
-# leaving any partial download in place to resume next time.
+# Checks a fetched file in $part against the expected sha256 and moves it
+# into place. On a mismatch, deletes it and returns non-zero.
+install_part() {
+	local name="$1" sha="$2" target="$3" part="$4" dir
+	dir=$(dirname "$target")
+	if [[ -n $sha ]]; then
+		local actual
+		actual=$(sha256sum "$part" | cut -d' ' -f1)
+		if [[ $actual != "$sha" ]]; then
+			warn "$name: sha256 mismatch (expected $sha, got $actual); discarding it"
+			rm -f "$part"
+			return 1
+		fi
+	fi
+	mkdir -p "$dir"
+	chmod 0444 "$part"
+	mv "$part" "$target"
+	chmod 0555 "$dir"
+	log "$name: done ($(du -h "$target" | cut -f1))"
+}
+
+# Fetches one entry into its blob directory: from the trash, an earlier name,
+# a seed copy, or a download. Returns non-zero on failure, leaving any partial
+# download in place to resume next time.
 fetch() {
 	local name="$1" url="$2" sha="$3" target="$4"
 	local dir key part hdr
@@ -81,6 +103,19 @@ fetch() {
 		fi
 	fi
 
+	# An existing copy elsewhere (e.g. an old Nix store path): copy it, since
+	# it may be on another filesystem, and verify it like a download.
+	local seed
+	while IFS= read -r seed; do
+		[[ -f $seed ]] || continue
+		log "$name: copying from $seed"
+		rm -f "$part"
+		if cp --reflink=auto -- "$seed" "$part" && install_part "$name" "$sha" "$target" "$part"; then
+			return 0
+		fi
+		rm -f "$part"
+	done < <(jq -r --arg n "$name" '.files[] | select(.name == $n) | .seedFrom[]?' "$manifest")
+
 	log "$name: downloading $url"
 	hdr=$(auth_header "$url")
 	local -a curl_args=(--location --fail --silent --show-error --retry 5 --retry-delay 15
@@ -102,21 +137,7 @@ fetch() {
 		return 1
 	fi
 
-	if [[ -n $sha ]]; then
-		local actual
-		actual=$(sha256sum "$part" | cut -d' ' -f1)
-		if [[ $actual != "$sha" ]]; then
-			warn "$name: sha256 mismatch (expected $sha, got $actual); discarding the download"
-			rm -f "$part"
-			return 1
-		fi
-	fi
-
-	mkdir -p "$dir"
-	chmod 0444 "$part"
-	mv "$part" "$target"
-	chmod 0555 "$dir"
-	log "$name: done ($(du -h "$target" | cut -f1))"
+	install_part "$name" "$sha" "$target" "$part"
 }
 
 # --- 1. fetch downloads, check local files --------------------------------

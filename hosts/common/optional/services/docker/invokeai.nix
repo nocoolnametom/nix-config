@@ -161,6 +161,29 @@ in
       description = "Path to directory for workflow thumbnails.";
     };
 
+    readOnlyPaths = mkOption {
+      type = listOf str;
+      default =
+        let
+          fetcher = config.services.file-fetcher;
+        in
+        lib.optionals fetcher.enable (
+          [ fetcher.stateDir ]
+          ++ lib.unique (
+            map (f: dirOf f.path) (lib.filter (f: f.path != null) (lib.attrValues fetcher.files))
+          )
+        );
+      defaultText = literalExpression "file-fetcher's stateDir and the folders of its hand-placed files, when it is enabled";
+      description = ''
+        Host directories mounted read-only into the container at the same
+        path, so model symlinks pointing into them resolve. Any that lie inside
+        modelsDir are also mounted read-only over their place in
+        /invokeai/models, so InvokeAI cannot change or delete them through its
+        own (writable) models folder either. The container will not start
+        until they are mounted.
+      '';
+    };
+
     settings = mkOption {
       type = submodule {
         freeformType = attrsOf anything;
@@ -486,6 +509,12 @@ in
       # which made `arion up` fail with a name conflict on quick restarts.
       services.arion-container-cleanup.projects.invokeai.containers = [ "arion-invokeai" ];
 
+      # Docker creates a missing bind-mount source as an empty directory, so
+      # without the disk the models would silently vanish from the container.
+      systemd.services.arion-invokeai.unitConfig.RequiresMountsFor = mkIf (
+        cfg.readOnlyPaths != [ ]
+      ) cfg.readOnlyPaths;
+
       virtualisation.arion.projects."invokeai".settings = {
         # Run docker's init (tini) as PID 1 so it reaps InvokeAI's orphaned
         # children. Without it a defunct worker can sit as a zombie that
@@ -531,7 +560,14 @@ in
               lib.mapAttrsToList (
                 name: hostPath: "${hostPath}:/invokeai/models/shared/${name}:ro"
               ) config.services.comfyui.symlinkPaths
-            ));
+            ))
+            # Docker mounts shallower destinations first, so these land on top
+            # of the writable /invokeai/models.
+            ++ concatMap (
+              p:
+              [ "${p}:${p}:ro" ]
+              ++ optional (hasPrefix "${toString cfg.modelsDir}/" p) "${p}:/invokeai/models/${removePrefix "${toString cfg.modelsDir}/" p}:ro"
+            ) cfg.readOnlyPaths;
             restart = "unless-stopped";
             devices =
               if cfg.gpuType == "nvidia" then

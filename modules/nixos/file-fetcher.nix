@@ -12,7 +12,8 @@
 #    - downloaded (url + sha256): fetched after boot by file-fetcher.service,
 #      which does not block a switch, verified, and stored by content as
 #      <stateDir>/blobs/<sha256>/<fileName>. A rename or a second link name
-#      never downloads again. Entries no longer declared are moved to
+#      never downloads again; seedFrom offers existing copies to verify and
+#      copy instead. Entries no longer declared are moved to
 #      <stateDir>/trash/ on the next run, restored from there (without a
 #      download) if declared again, and deleted after trashRetentionDays.
 #    - local (path): a file placed by hand. Only linked, never downloaded,
@@ -95,6 +96,17 @@ let
           defaultText = literalExpression "baseNameOf (url or path)";
           description = "Name of the stored file. Links are named independently.";
         };
+        seedFrom = mkOption {
+          type = types.listOf types.str;
+          default = [ ];
+          example = [ "/nix/store/<hash>-model.safetensors" ];
+          description = ''
+            Existing copies to use before downloading, tried in order: the
+            first that exists and matches sha256 is copied into place (with a
+            reflink where the filesystem allows). Paths that do not exist are
+            skipped. Requires sha256.
+          '';
+        };
         links = mkOption {
           type = types.listOf types.str;
           default = [ ];
@@ -129,6 +141,7 @@ let
       fileName
       links
       target
+      seedFrom
       ;
     sha256 = if f.sha256 != null then normalizeSha256 f.sha256 else null;
   }) cfg.files;
@@ -223,6 +236,10 @@ in
         {
           assertion = f.url == null || f.sha256 != null || f.allowUnverified;
           message = "services.file-fetcher.files.${name}: a download needs sha256 (or allowUnverified = true).";
+        }
+        {
+          assertion = f.seedFrom == [ ] || (f.url != null && f.sha256 != null);
+          message = "services.file-fetcher.files.${name}: seedFrom needs a download with a sha256 to check the copy against.";
         }
         {
           assertion = f.path == null || lib.hasPrefix "/" f.path;

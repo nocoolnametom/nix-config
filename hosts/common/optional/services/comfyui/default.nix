@@ -76,6 +76,29 @@ in
       description = "Port for native ComfyUI when running alongside Docker";
     };
 
+    fetchModels = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Keep this host's model files (my-sd-models' machineFiles) outside the
+        Nix store: file-fetcher downloads them after boot into its stateDir
+        (by default "fetched" beside docker.sharedModelsPath), links hand-placed
+        files where they are, and publishes both under symlinkPaths. Replaces
+        the store-based symlinker. Links appear as each file is verified;
+        until then any earlier link stays in place.
+      '';
+    };
+
+    seedFetchedFromStore = mkOption {
+      type = types.bool;
+      default = false;
+      description = ''
+        Transitional, with fetchModels: copy each model from the Nix store path
+        the store-based setup fetched it to, where that still exists, instead
+        of downloading it again. Every copy is checked against its sha256.
+      '';
+    };
+
     docker = mkOption {
       type = types.submodule {
         options = {
@@ -148,44 +171,6 @@ in
               Key is the filename to save as, value is the URL to download from.
               Workflows are saved to the persistent user/default/workflows directory.
               You can still manually create/import workflows via ComfyUI UI.
-            '';
-          };
-
-          models = mkOption {
-            type = types.listOf (
-              types.submodule {
-                options = {
-                  url = mkOption {
-                    type = types.str;
-                    description = "URL to download the model from (supports http/https/huggingface)";
-                    example = "https://huggingface.co/tencent/HunyuanVideo/resolve/main/hunyuan-video-t2v-720p/transformers/mp_rank_00_model_states.pt";
-                  };
-                  destination = mkOption {
-                    type = types.str;
-                    description = "Destination path relative to the ComfyUI base directory inside the container";
-                    example = "models/diffusion_models/hunyuan_video_720_cfgdistill_fp8_e4m3fn.safetensors";
-                  };
-                  sha256 = mkOption {
-                    type = types.nullOr types.str;
-                    default = null;
-                    description = "Optional SHA256 hash to verify download";
-                    example = "abc123...";
-                  };
-                };
-              }
-            );
-            default = [ ];
-            example = [
-              {
-                url = "https://huggingface.co/...";
-                destination = "models/diffusion_models/model.safetensors";
-              }
-            ];
-            description = ''
-              List of model files to automatically download after boot.
-              Downloads happen in a separate systemd service that doesn't block boot.
-              The service will restart ComfyUI after all models are downloaded.
-              Models are only downloaded if they don't already exist.
             '';
           };
 
@@ -368,13 +353,96 @@ in
       # The symlinker uses symlinkPaths != {} as its condition, so it still runs.
       services.comfyui.enable = if cfg.useDocker then mkForce false else mkDefault true;
       services.comfyui.host = mkDefault "0.0.0.0";
+      # With fetchModels the files come from file-fetcher instead (below).
       services.comfyui.models = mkDefault (
-        pkgs.lib.attrByPath [ config.networking.hostName ] [ ] pkgs.my-sd-models.machineModels
+        if cfg.fetchModels then
+          [ ]
+        else
+          pkgs.lib.attrByPath [ config.networking.hostName ] [ ] pkgs.my-sd-models.machineModels
       );
       services.comfyui.customNodes = mkDefault (
         pkgs.lib.attrByPath [ config.networking.hostName ] [ ] pkgs.my-sd-models.machineNodes
       );
     }
+
+    # Model files outside the Nix store, via file-fetcher
+    (mkIf cfg.fetchModels (
+      let
+        entries = pkgs.lib.attrByPath [ config.networking.hostName ] [ ] pkgs.my-sd-models.machineFiles;
+        # <symlinkPaths dir>/<name>, and each alias, for every install path
+        # this host publishes.
+        linksFor =
+          e:
+          concatMap (dir: map (n: "${cfg.symlinkPaths.${dir}}/${n}") ([ e.name ] ++ e.extraLinkNames)) (
+            filter (dir: cfg.symlinkPaths ? ${dir}) e.installPaths
+          );
+        # The store path the store-based setup downloaded this file to. Only
+        # the path string is used (its context is discarded), so nothing gets
+        # built or kept alive by referring to it.
+        storeCopy =
+          e:
+          builtins.unsafeDiscardStringContext
+            (pkgs.fetchurl (
+              {
+                inherit (e) name url;
+              }
+              // (if hasPrefix "sha256-" e.sha256 then { hash = e.sha256; } else { inherit (e) sha256; })
+            )).outPath;
+        names = map (e: e.name) entries;
+      in
+      {
+        assertions = [
+          {
+            assertion = length (unique names) == length names;
+            message = "services.comfyui.fetchModels: my-sd-models lists two different files named the same for ${config.networking.hostName}.";
+          }
+        ];
+
+        services.file-fetcher = {
+          enable = true;
+          # Beside the published links, never containing them or hand-placed
+          # files (file-fetcher refuses hand-placed files inside stateDir).
+          stateDir = mkDefault "${dirOf cfg.docker.sharedModelsPath}/fetched";
+          environmentFile = config.sops.templates."ai_site_env_keys".path;
+          auth = [
+            {
+              urlPattern = "^https://([^/]*\\.)?huggingface\\.co/";
+              tokenVariable = "HF_TOKEN";
+            }
+            {
+              urlPattern = "^https://([^/]*\\.)?civitai\\.(com|red)/";
+              tokenVariable = "CIVITAI_API_TOKEN";
+            }
+          ];
+          files = listToAttrs (
+            map (e: {
+              inherit (e) name;
+              value = {
+                links = linksFor e;
+              }
+              // (
+                if e ? path then
+                  { inherit (e) path; }
+                else
+                  {
+                    inherit (e) url sha256;
+                    # Download URLs (civitai's especially) don't end in the
+                    # file's name.
+                    fileName = e.name;
+                    seedFrom = optional cfg.seedFetchedFromStore (storeCopy e);
+                  }
+              );
+            }) entries
+          );
+        };
+
+        # ComfyUI sees the fetched files through its read-only mount of the
+        # models root (see the volumes below), so it must wait for that disk.
+        systemd.services.arion-comfyui-docker.unitConfig.RequiresMountsFor = [
+          config.services.file-fetcher.stateDir
+        ];
+      }
+    ))
 
     # Native ComfyUI configuration
     (mkIf (!cfg.useDocker || cfg.enableNativeAlongside) {
@@ -894,146 +962,6 @@ in
                 echo "========================================"
               '';
           };
-
-      # Systemd service to download declared model files (runs after boot, doesn't block)
-      systemd.services.comfyui-download-models = mkIf (cfg.docker.models != [ ]) {
-        description = "Download ComfyUI model files";
-        after = [
-          "arion-comfyui-docker.service"
-          "network-online.target"
-        ];
-        wants = [ "network-online.target" ];
-        requires = [ "arion-comfyui-docker.service" ];
-        wantedBy = [ "multi-user.target" ];
-
-        serviceConfig = {
-          Type = "oneshot";
-          RemainAfterExit = true;
-          Restart = "on-failure";
-          RestartSec = "30s";
-          # Don't timeout on large downloads
-          TimeoutStartSec = "infinity";
-          # Load API keys for authenticated downloads
-          EnvironmentFile = [ config.sops.templates."ai_site_env_keys".path ];
-        };
-
-        script =
-          let
-            modelDownloadScript = concatStringsSep "\n" (
-              map (
-                model:
-                let
-                  filename = builtins.baseNameOf model.destination;
-                  dirname = builtins.dirOf model.destination;
-                  sha256Check =
-                    if model.sha256 != null then
-                      ''
-                        echo "Verifying SHA256 hash..."
-                        echo "${model.sha256}  /tmp/${filename}" | sha256sum -c - || {
-                          echo "ERROR: SHA256 hash mismatch for ${filename}!"
-                          rm /tmp/${filename}
-                          exit 1
-                        }
-                      ''
-                    else
-                      "";
-                in
-                ''
-                  echo "================================"
-                  echo "Checking model: ${filename}"
-                  echo "Destination: ${model.destination}"
-
-                  if ${pkgs.docker}/bin/docker exec -u comfy ${containerName} [ -f /basedir/${model.destination} ]; then
-                    echo "${filename} already exists, skipping..."
-                  else
-                    MODELS_DOWNLOADED=true
-                    echo "Creating destination directory if needed..."
-                    ${pkgs.docker}/bin/docker exec -u comfy ${containerName} mkdir -p /basedir/${dirname}
-
-                    echo "Downloading ${filename} from ${model.url}"
-                    echo "This may take a while for large models..."
-
-                    # Build curl command with authentication if needed
-                    CURL_CMD="${pkgs.curl}/bin/curl -fL --progress-bar"
-
-                    # Add HuggingFace authentication if URL is from HuggingFace
-                    if [[ "${model.url}" == *"huggingface.co"* ]]; then
-                      if [ -n "$HF_TOKEN" ]; then
-                        echo "Using HuggingFace authentication..."
-                        CURL_CMD="$CURL_CMD -H \"Authorization: Bearer $HF_TOKEN\""
-                      fi
-                    fi
-
-                    # Add CivitAI authentication if URL is from CivitAI
-                    if [[ "${model.url}" == *"civitai.com"* ]]; then
-                      if [ -n "$CIVITAI_API_TOKEN" ]; then
-                        echo "Using CivitAI authentication..."
-                        CURL_CMD="$CURL_CMD -H \"Authorization: Bearer $CIVITAI_API_TOKEN\""
-                      fi
-                    fi
-
-                    # Download to temp location first
-                    eval "$CURL_CMD \"${model.url}\" -o /tmp/${filename}" || {
-                      echo "ERROR: Failed to download ${filename}"
-                      rm -f /tmp/${filename}
-                      exit 1
-                    }
-
-                    ${sha256Check}
-
-                    echo "Copying ${filename} to container..."
-                    ${pkgs.docker}/bin/docker cp /tmp/${filename} ${containerName}:/basedir/${model.destination} && \
-                    rm /tmp/${filename} && \
-                    echo "Successfully installed ${filename}" || {
-                      echo "ERROR: Failed to copy ${filename} to container"
-                      rm -f /tmp/${filename}
-                      exit 1
-                    }
-                  fi
-                ''
-              ) cfg.docker.models
-            );
-          in
-          ''
-            # Track whether any models were downloaded
-            MODELS_DOWNLOADED=false
-
-            echo "========================================"
-            echo "ComfyUI Model Download Service Starting"
-            echo "========================================"
-
-            # Wait for container to be fully ready
-            echo "Waiting for ComfyUI container to be ready..."
-            for i in {1..30}; do
-              if ${pkgs.docker}/bin/docker exec -u comfy ${containerName} test -d /basedir/models; then
-                echo "Container is ready!"
-                break
-              fi
-              echo "Waiting... ($i/30)"
-              sleep 2
-            done
-
-            # Download each declared model
-            ${modelDownloadScript}
-
-            # Restart ComfyUI to load new models (only if something new was downloaded)
-            if [ "$MODELS_DOWNLOADED" = "true" ]; then
-              echo "========================================"
-              echo "New models were downloaded!"
-              echo "Restarting ComfyUI to load new models..."
-              echo "========================================"
-              systemctl restart arion-comfyui-docker.service || true
-              sleep 5
-              echo "ComfyUI restart complete!"
-            else
-              echo "All models already present, no restart needed."
-            fi
-
-            echo "========================================"
-            echo "Model download service complete!"
-            echo "========================================"
-          '';
-      };
     })
   ];
 }

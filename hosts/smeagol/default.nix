@@ -333,53 +333,6 @@ in
     # "wanx-2.1-i2v-720P.json" = "URL_HERE";
   };
 
-  # Declaratively download model files (happens after boot, doesn't block)
-  # Models are downloaded by a separate systemd service and ComfyUI restarts when done
-  # Only downloads if model doesn't already exist - safe to rebuild!
-  # Your HuggingFace and CivitAI API keys are automatically used for authentication!
-  services.comfyui.docker.models = [
-    # Hunyuan Video models (WARNING: Very large files, 20GB+ total!)
-    # Uncomment to enable automatic download:
-
-    # Main transformer model (~13GB) - FP8 quantized version for better performance
-    # {
-    #   url = "https://huggingface.co/Kijai/HunyuanVideo_comfy/resolve/main/hunyuan_video_720_cfgdistill_fp8_e4m3fn.safetensors";
-    #   destination = "diffusion_models/hunyuan_video_720_cfgdistill_fp8_e4m3fn.safetensors";
-    # }
-
-    # Text encoder - LLAMA model (~5GB)
-    # {
-    #   url = "https://huggingface.co/Kijai/HunyuanVideo_comfy/resolve/main/llava_llama3_fp8_scaled.safetensors";
-    #   destination = "text_encoders/llava_llama3_fp8_scaled.safetensors";
-    # }
-
-    # CLIP text encoder (~1.4GB)
-    # {
-    #   url = "https://huggingface.co/Kijai/HunyuanVideo_comfy/resolve/main/clip_l.safetensors";
-    #   destination = "text_encoders/clip_l.safetensors";
-    # }
-
-    # VAE decoder (~1GB)
-    # {
-    #   url = "https://huggingface.co/Kijai/HunyuanVideo_comfy/resolve/main/hunyuan_video_vae_bf16.safetensors";
-    #   destination = "vae/hunyuan_video_vae_bf16.safetensors";
-    # }
-
-    # Your API keys from sops-nix are automatically used:
-    # - HuggingFace: For gated/private models from huggingface.co
-    # - CivitAI: For premium/early-access models from civitai.com
-
-    # You can also add models from CivitAI:
-    # {
-    #   url = "https://civitai.com/api/download/models/MODEL_ID";
-    #   destination = "checkpoints/model_name.safetensors";
-    # }
-
-    # Note: First boot after uncommenting these will take a LONG time
-    # Watch progress with: journalctl -fu comfyui-download-models.service
-    # Models persist across reboots, so this only happens once!
-  ];
-
   # Symlink paths for declarative model management (works with both native and Docker)
   services.comfyui.symlinkPaths = {
     checkpoints = "/var/lib/stable-diffusion/models/linked/checkpoints";
@@ -393,7 +346,13 @@ in
     upscale_models = "/var/lib/stable-diffusion/models/linked/upscale_models";
     vae = "/var/lib/stable-diffusion/models/linked/vae";
   };
-  # services.comfyui.models = lib.mkForce []; # Use before sops-nix secrets are loaded
+  # Model files live outside the Nix store, under
+  # /var/lib/stable-diffusion/models/fetched (see fetchModels). Watch progress
+  # with: journalctl -fu file-fetcher
+  services.comfyui.fetchModels = true;
+  # Transitional: copy models out of the Nix store instead of downloading them
+  # again. Remove once file-fetcher has finished its first run.
+  services.comfyui.seedFetchedFromStore = true;
 
   # InvokeAI stuff
   services.invokeai.workingDir = "/var/lib/stable-diffusion";
