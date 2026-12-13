@@ -49,6 +49,20 @@ let
     options edns0
   '';
 
+  # With systemd-resolved, /etc/resolv.conf is a symlink to
+  # /run/systemd/resolve/stub-resolv.conf, so a bind mount on it lands on that
+  # file. resolved replaces the file (write + rename) whenever a link's DNS
+  # changes, e.g. on a DHCP renewal, and the kernel then drops the mount from
+  # the confined service's namespace: it falls back to 127.0.0.53, which
+  # doesn't exist in the namespace, and every lookup fails until it restarts.
+  # Covering the whole directory survives that (resolved keeps the directory
+  # across restarts), and also hides resolved's varlink sockets.
+  resolvedDir = pkgs.runCommand "proton-vpn-netns-resolve" { } ''
+    mkdir $out
+    ln -s ${resolvConf} $out/stub-resolv.conf
+    ln -s ${resolvConf} $out/resolv.conf
+  '';
+
   confgenArgs = lib.escapeShellArgs (
     [
       "--state-dir"
@@ -87,12 +101,14 @@ let
     partOf = [ "proton-vpn-netns.service" ];
     serviceConfig = {
       NetworkNamespacePath = nsPath;
-      BindReadOnlyPaths = [ "${resolvConf}:/etc/resolv.conf" ];
-      # Both of these resolve names in the host namespace, i.e. outside the tunnel.
-      InaccessiblePaths = [
-        "-/run/nscd"
-        "-/run/systemd/resolve/io.systemd.Resolve"
-      ];
+      BindReadOnlyPaths =
+        if config.services.resolved.enable then
+          [ "${resolvedDir}:/run/systemd/resolve" ]
+        else
+          [ "${resolvConf}:/etc/resolv.conf" ];
+      # nscd resolves names in the host namespace, i.e. outside the tunnel
+      # (resolved's socket is hidden by the directory mount above).
+      InaccessiblePaths = [ "-/run/nscd" ];
     };
   };
 in

@@ -56,7 +56,7 @@ let
       maxSeconds = lib.mkOption {
         type = lib.types.ints.positive;
         default = 5;
-        description = "Longer requests are cut to this.";
+        description = "Longest video; longer requests are refused, with a message naming this limit.";
       };
       defaultSize = lib.mkOption {
         type = lib.types.str;

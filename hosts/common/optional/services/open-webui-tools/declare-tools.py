@@ -1,9 +1,11 @@
-"""Install Nix-declared tools into a running Open WebUI and attach them to models.
+"""Install Nix-declared tools into a running Open WebUI, attach them to models,
+and set the models' capabilities.
 
 Run with Open WebUI's own Python and environment (same DATA_DIR and database),
 after the server is up. Nix's changes land unless the web UI changed the same
-thing: a tool edited in the UI keeps its code, and a tool removed from a model
-in the UI stays removed. What Nix last wrote is recorded in
+thing: a tool edited in the UI keeps its code, a tool removed from a model in
+the UI stays removed, and a capability switched in the UI after Nix set it
+keeps the UI's value. What Nix last wrote is recorded in
 $DATA_DIR/nix-declared-tools.json.
 
 Argument: a JSON file with
@@ -11,6 +13,10 @@ Argument: a JSON file with
   chatModels: model ids Open WebUI lists from Lemonade
   lemonade:   [{prefix, base}]  Lemonade servers, by model-id prefix
   healthUrl:  Open WebUI's /health
+  capabilities: {allModels, visionModels, textModels, models}: capability
+              name -> bool for every chat model, those Lemonade labels
+              `vision`, those it doesn't, and per model id (applied in that
+              order, later winning)
 """
 
 import asyncio
@@ -172,6 +178,76 @@ async def attach(tool_id, model_ids, state):
         attached.setdefault(model_id, []).append(tool_id)
 
 
+# What Open WebUI stores for a model saved in the UI without changes; filled in
+# before Nix sets some, since a stored capabilities object is taken as a whole.
+DEFAULT_CAPABILITIES = {
+    name: True
+    for name in [
+        "vision",
+        "file_upload",
+        "web_search",
+        "image_generation",
+        "video_generation",
+        "code_interpreter",
+        "terminal",
+        "citations",
+        "status_updates",
+        "memory",
+        "builtin_tools",
+    ]
+}
+
+
+def wanted_capabilities(cfg, vision, unknown):
+    """Capability name -> bool, by model id, as Nix declares them."""
+    caps = cfg.get("capabilities") or {}
+    wanted = {}
+    for model_id in cfg["chatModels"]:
+        values = dict(caps.get("allModels") or {})
+        if model_id not in unknown:
+            values.update(caps.get("visionModels" if model_id in vision else "textModels") or {})
+        wanted[model_id] = values
+    for model_id, values in (caps.get("models") or {}).items():
+        wanted.setdefault(model_id, {}).update(values)
+    return {m: v for m, v in wanted.items() if v}
+
+
+async def set_capabilities(wanted, state):
+    from open_webui.internal.db import get_async_db_context
+    from open_webui.models.models import Model
+
+    written = state["capabilities"]
+    for model_id, values in sorted(wanted.items()):
+        async with get_async_db_context() as session:
+            model = await session.get(Model, model_id)
+            if model is None:
+                # Creating the row would change the model's access; leave that to the UI.
+                log(f"capabilities: {model_id} has no settings in Open WebUI yet; skipped")
+                continue
+            meta = dict(model.meta or {})
+            current = dict(meta.get("capabilities") or DEFAULT_CAPABILITIES)
+            record = written.setdefault(model_id, {})
+            changed = []
+            for name, value in sorted(values.items()):
+                if name in record and current.get(name, True) != record[name]:
+                    continue  # switched in the web UI since Nix set it
+                if current.get(name) != value:
+                    current[name] = value
+                    changed.append(f"{name}={'on' if value else 'off'}")
+                record[name] = value
+            for name in list(record):
+                if name not in values:
+                    del record[name]  # no longer declared: the stored value stays as it is
+            if changed:
+                meta["capabilities"] = current
+                model.meta = meta
+                model.updated_at = int(time.time())
+                await session.commit()
+                log(f"capabilities: {model_id}: {', '.join(changed)}")
+    for model_id in [m for m in written if m not in wanted or not written[m]]:
+        del written[model_id]
+
+
 async def main(cfg):
     from open_webui.models.users import Users
 
@@ -183,13 +259,16 @@ async def main(cfg):
         state = {}
     state.setdefault("tools", {})
     state.setdefault("attached", {})
+    state.setdefault("capabilities", {})
 
     owner = await Users.get_super_admin_user()
     if owner is None:
         log("no admin account yet; nothing to do until one exists")
         return
 
-    vision, unknown = vision_models(cfg) if any(t["forVisionModels"] for t in cfg["tools"]) else (set(), set())
+    caps = cfg.get("capabilities") or {}
+    needs_labels = any(t["forVisionModels"] for t in cfg["tools"]) or caps.get("visionModels") or caps.get("textModels")
+    vision, unknown = vision_models(cfg) if needs_labels else (set(), set())
     if unknown:
         log(f"could not tell whether these see images: {', '.join(sorted(unknown))}")
 
@@ -203,6 +282,8 @@ async def main(cfg):
             continue
         targets = set(tool["models"]) | (vision if tool["forVisionModels"] else set())
         await attach(tool["id"], targets, state)
+
+    await set_capabilities(wanted_capabilities(cfg, vision, unknown), state)
 
     tmp = state_file + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:

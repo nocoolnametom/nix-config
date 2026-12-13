@@ -139,7 +139,11 @@ def parse_size(value, model):
 
 def frames_for(seconds, model):
     fps = int(model.get("fps", 24))
-    seconds = min(float(seconds), float(model.get("maxSeconds", 5)))
+    seconds, longest = float(seconds), float(model.get("maxSeconds", 5))
+    if seconds > longest:
+        # Refused, not shortened: clients such as Open WebUI don't pass the
+        # job's real length on, so a chat model would report what it asked for.
+        raise ApiError(400, f"this model makes videos of at most {longest:g} seconds; ask for {longest:g} or fewer")
     step = int(model.get("frameMultiple", 4))
     # Video models want step*k + 1 frames (the first frame plus whole chunks).
     return max(1, round(seconds * fps / step)) * step + 1

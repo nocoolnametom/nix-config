@@ -133,8 +133,15 @@ let
         base = p.base_url;
       }) lemonadeCloudProviders;
       healthUrl = "http://127.0.0.1:${toString config.services.open-webui.port}/health";
+      capabilities = config.services.open-webui.modelCapabilities;
     }
   );
+  capabilitiesDeclared = lib.any (v: v != { }) (
+    lib.attrValues config.services.open-webui.modelCapabilities
+  );
+  runDeclaredTools =
+    config.services.open-webui.enable
+    && (config.services.open-webui.declaredTools != { } || capabilitiesDeclared);
 in
 {
   imports = [
@@ -201,6 +208,37 @@ in
           }
         );
       };
+      # Model capabilities (Workspace > Models > Capabilities) set by the
+      # open-webui-declared-tools unit. Nix's value lands unless the web UI
+      # switched that capability after Nix last set it. Models Open WebUI
+      # holds no settings for yet are skipped (making them would change
+      # who may use them); save one once in the UI to include it.
+      options.services.open-webui.modelCapabilities =
+        let
+          capabilities =
+            description:
+            lib.mkOption {
+              type = lib.types.attrsOf lib.types.bool;
+              default = { };
+              example = {
+                vision = false;
+              };
+              inherit description;
+            };
+        in
+        {
+          allModels = capabilities "Capabilities set on every Lemonade chat model.";
+          visionModels = capabilities "Capabilities set on the chat models Lemonade labels `vision`.";
+          textModels = capabilities "Capabilities set on the chat models Lemonade doesn't label `vision`.";
+          models = lib.mkOption {
+            type = lib.types.attrsOf (lib.types.attrsOf lib.types.bool);
+            default = { };
+            example = {
+              "Llama-3.2-3B-Instruct-GGUF".video_generation = false;
+            };
+            description = "Capabilities by Open WebUI model id, applied after the others.";
+          };
+        };
     }
   ];
 
@@ -360,52 +398,59 @@ in
     forVisionModels = true;
   };
 
+  # Open WebUI takes every model to see images unless told otherwise, so a
+  # text-only model accepts a pasted image and then fails in Lemonade ("image
+  # input is not supported"). Follow Lemonade's `vision` label instead, and
+  # offer video generation (Admin > Settings > Videos) to every chat model:
+  # the text-only ones can still make text-to-video.
+  services.open-webui.modelCapabilities = {
+    allModels.video_generation = lib.mkDefault true;
+    visionModels.vision = lib.mkDefault true;
+    textModels.vision = lib.mkDefault false;
+  };
+
   # Installs services.open-webui.declaredTools into the running Open WebUI.
   # Its own unit rather than an ExecStartPost: it waits for the server to come
   # up, which can outlast the main unit's start timeout. Same dynamic user
   # (DynamicUser units with one User= share the uid while both run), state
   # directory and environment as open-webui, so it opens the same database.
-  systemd.services.open-webui-declared-tools =
-    lib.mkIf (config.services.open-webui.enable && config.services.open-webui.declaredTools != { })
-      {
-        description = "Install the Nix-declared Open WebUI tools";
-        # open-webui.service: runs at each start of it. multi-user.target: a
-        # switch starts new units only when a target wants them, so without it
-        # a deploy would not run this until Open WebUI next restarts.
-        wantedBy = [
-          "open-webui.service"
-          "multi-user.target"
-        ];
-        after = [ "open-webui.service" ];
-        bindsTo = [ "open-webui.service" ];
-        inherit (config.systemd.services.open-webui) environment;
-        serviceConfig = {
-          Type = "oneshot";
-          # Active after a good run, so a switch that changes the tools (or
-          # this unit) runs it again.
-          RemainAfterExit = true;
-          DynamicUser = true;
-          User = "open-webui";
-          StateDirectory = "open-webui";
-          WorkingDirectory = config.services.open-webui.stateDir;
-          inherit (config.systemd.services.open-webui.serviceConfig) EnvironmentFile;
-          # What bin/open-webui's wrappers set up, which importing its modules
-          # needs: the module path (read from the inner wrapper), and the outer
-          # wrapper's variables.
-          Environment = [
-            "OPEN_WEBUI_WRAPPED=${owuPackage}/bin/.open-webui-wrapped"
-            "FRONTEND_BUILD_DIR=${owuPackage.frontend}/share/open-webui"
-            "PYTHONNOUSERSITE=true"
-          ];
-          ExecStart = "${owuPython.interpreter} ${./open-webui-tools/declare-tools.py} ${declaredToolsConfig}";
-          TimeoutStartSec = "15min";
-        };
-      };
+  systemd.services.open-webui-declared-tools = lib.mkIf runDeclaredTools {
+    description = "Install the Nix-declared Open WebUI tools and model capabilities";
+    # open-webui.service: runs at each start of it. multi-user.target: a
+    # switch starts new units only when a target wants them, so without it
+    # a deploy would not run this until Open WebUI next restarts.
+    wantedBy = [
+      "open-webui.service"
+      "multi-user.target"
+    ];
+    after = [ "open-webui.service" ];
+    bindsTo = [ "open-webui.service" ];
+    inherit (config.systemd.services.open-webui) environment;
+    serviceConfig = {
+      Type = "oneshot";
+      # Active after a good run, so a switch that changes the tools (or
+      # this unit) runs it again.
+      RemainAfterExit = true;
+      DynamicUser = true;
+      User = "open-webui";
+      StateDirectory = "open-webui";
+      WorkingDirectory = config.services.open-webui.stateDir;
+      inherit (config.systemd.services.open-webui.serviceConfig) EnvironmentFile;
+      # What bin/open-webui's wrappers set up, which importing its modules
+      # needs: the module path (read from the inner wrapper), and the outer
+      # wrapper's variables.
+      Environment = [
+        "OPEN_WEBUI_WRAPPED=${owuPackage}/bin/.open-webui-wrapped"
+        "FRONTEND_BUILD_DIR=${owuPackage.frontend}/share/open-webui"
+        "PYTHONNOUSERSITE=true"
+      ];
+      ExecStart = "${owuPython.interpreter} ${./open-webui-tools/declare-tools.py} ${declaredToolsConfig}";
+      TimeoutStartSec = "15min";
+    };
+  };
 
   services.systemd-failure-alert.additional-services = lib.mkIf (
-    config.services.systemd-failure-alert.enable
-    && config.services.open-webui.enable
-    && config.services.open-webui.declaredTools != { }
+    config.services.systemd-failure-alert.enable && runDeclaredTools
   ) [ "open-webui-declared-tools" ];
 
   # The upstream preStart migration exits early once data/ exists. Run this as
