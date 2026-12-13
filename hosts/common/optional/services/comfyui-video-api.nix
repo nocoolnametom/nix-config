@@ -1,0 +1,192 @@
+# OpenAI-style video API (pkgs/comfyui-video-api) in front of this host's
+# ComfyUI, so Open WebUI's video generation (Admin > Settings > Videos, and the
+# models' built-in generate_video tool) can render videos here the way its
+# image generation already uses ComfyUI. Each model is a ComfyUI workflow; the
+# default is Wan 2.2 TI2V-5B (GGUF), text-to-video or image-to-video, whose
+# files come from my-sd-models' machineFiles for this host.
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.services.comfyui-video-api;
+  workflows = pkgs.comfyui-video-api.workflows;
+
+  modelType = lib.types.submodule {
+    options = {
+      workflow = lib.mkOption {
+        type = lib.types.nullOr lib.types.path;
+        default = null;
+        description = ''
+          ComfyUI workflow (API format) for text-to-video, with %PROMPT%,
+          %SEED%, %WIDTH%, %HEIGHT%, %FRAMES%, %FPS% and %PREFIX% as whole
+          string values where those go. Null: the model needs a start image.
+        '';
+      };
+      imageWorkflow = lib.mkOption {
+        type = lib.types.nullOr lib.types.path;
+        default = null;
+        description = "Workflow used when a start image is given (adds %IMAGE%, a ComfyUI input file name). Null: no image-to-video.";
+      };
+      substitutions = lib.mkOption {
+        type = lib.types.attrsOf (
+          lib.types.oneOf [
+            lib.types.str
+            lib.types.int
+            lib.types.float
+          ]
+        );
+        default = { };
+        example = {
+          "%HIGH_MODEL%" = "high-noise.gguf";
+          "%STEPS%" = 4;
+        };
+        description = "Further placeholders the workflows use (model files, sampler settings), by placeholder.";
+      };
+      fps = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 24;
+      };
+      defaultSeconds = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 5;
+      };
+      maxSeconds = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 5;
+        description = "Longer requests are cut to this.";
+      };
+      defaultSize = lib.mkOption {
+        type = lib.types.str;
+        default = "832x480";
+        description = "WIDTHxHEIGHT used when a request names no size.";
+      };
+      maxSide = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 1280;
+        description = "Largest width or height; larger requests are scaled down to it.";
+      };
+      sizeMultiple = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 32;
+        description = "Width and height are rounded to a multiple of this.";
+      };
+      frameMultiple = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 4;
+        description = "Frame counts are frameMultiple * k + 1.";
+      };
+    };
+  };
+
+  configFile = pkgs.writeText "comfyui-video-api.json" (
+    builtins.toJSON {
+      inherit (cfg)
+        listen
+        port
+        comfyuiUrl
+        outputPrefix
+        ;
+      models = lib.mapAttrs (
+        _: m:
+        {
+          inherit (m)
+            fps
+            defaultSeconds
+            maxSeconds
+            defaultSize
+            maxSide
+            sizeMultiple
+            frameMultiple
+            substitutions
+            ;
+        }
+        // lib.optionalAttrs (m.workflow != null) { workflow = "${m.workflow}"; }
+        // lib.optionalAttrs (m.imageWorkflow != null) { imageWorkflow = "${m.imageWorkflow}"; }
+      ) cfg.models;
+    }
+  );
+in
+{
+  options.services.comfyui-video-api = {
+    enable = lib.mkEnableOption "an OpenAI-style video generation API backed by ComfyUI";
+
+    listen = lib.mkOption {
+      type = lib.types.str;
+      default = "0.0.0.0";
+      description = "Address to listen on (the LAN by default, for Open WebUI on another host).";
+    };
+
+    port = lib.mkOption {
+      type = lib.types.port;
+      default = 8190;
+    };
+
+    comfyuiUrl = lib.mkOption {
+      type = lib.types.str;
+      default = "http://127.0.0.1:${toString (config.services.comfyui.docker.port or 8188)}";
+      description = "ComfyUI server that renders the videos.";
+    };
+
+    outputPrefix = lib.mkOption {
+      type = lib.types.str;
+      default = "video/api";
+      description = "ComfyUI output file prefix (subfolder/name) for rendered videos.";
+    };
+
+    apiKeyFile = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = ''
+        Environment file setting API_KEY; when set, requests must send it as a
+        Bearer token. Null leaves the API open to whoever can reach the port.
+      '';
+    };
+
+    models = lib.mkOption {
+      type = lib.types.attrsOf modelType;
+      description = ''
+        Video models by the id clients ask for. Wan 2.2 TI2V-5B is always
+        there as "wan2.2-ti2v-5b"; models set here are added beside it.
+      '';
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    services.comfyui-video-api.models."wan2.2-ti2v-5b" = {
+      workflow = lib.mkDefault "${workflows}/wan22-ti2v-5b.json";
+      imageWorkflow = lib.mkDefault "${workflows}/wan22-ti2v-5b-i2v.json";
+    };
+
+    assertions = [
+      {
+        assertion = cfg.models != { };
+        message = "services.comfyui-video-api.models is empty.";
+      }
+    ]
+    ++ lib.mapAttrsToList (id: m: {
+      assertion = m.workflow != null || m.imageWorkflow != null;
+      message = "services.comfyui-video-api.models.${id} needs a workflow or an imageWorkflow.";
+    }) cfg.models;
+
+    systemd.services.comfyui-video-api = {
+      description = "OpenAI-style video API backed by ComfyUI";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "network-online.target" ];
+      wants = [ "network-online.target" ];
+      serviceConfig = {
+        ExecStart = "${lib.getExe pkgs.comfyui-video-api} ${configFile}";
+        EnvironmentFile = lib.mkIf (cfg.apiKeyFile != null) cfg.apiKeyFile;
+        DynamicUser = true;
+        Restart = "on-failure";
+        RestartSec = 5;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        PrivateTmp = true;
+        NoNewPrivileges = true;
+      };
+    };
+  };
+}

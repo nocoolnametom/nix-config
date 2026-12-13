@@ -42,6 +42,7 @@ in
     "hosts/common/optional/services/homelab-beszel-agent.nix" # Homelab Beszel monitoring agent
     "hosts/common/optional/services/agent-target.nix" # SSH account for the homelab's agents
     "hosts/common/optional/services/comfyui/default.nix"
+    "hosts/common/optional/services/comfyui-video-api.nix" # Open WebUI's video generation, rendered by ComfyUI
     "hosts/common/optional/services/docker.nix"
     "hosts/common/optional/services/komodo-periphery.nix" # containers visible in Komodo (feanor)
     "hosts/common/optional/services/docker/invokeai.nix"
@@ -77,6 +78,7 @@ in
   services.systemd-failure-alert.additional-services = [
     "comfyui"
     "arion-comfyui-docker"
+    "comfyui-video-api"
     "arion-invokeai"
     "nzbget"
     "nzbget-to-management"
@@ -362,6 +364,7 @@ in
   # /var/lib/stable-diffusion/models/fetched (see fetchModels). Watch progress
   # with: journalctl -fu file-fetcher
   services.comfyui.fetchModels = true;
+  services.comfyui-video-api.enable = true;
 
   # InvokeAI stuff
   services.invokeai.workingDir = "/var/lib/stable-diffusion";

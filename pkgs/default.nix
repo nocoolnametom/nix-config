@@ -12,6 +12,7 @@ rec {
   # These need to all be direct derivations for `nix flake check` to work!
 
   beszel-agent-bin = pkgs.callPackage ./beszel-agent-bin { };
+  comfyui-video-api = pkgs.callPackage ./comfyui-video-api { };
   display-info = pkgs.callPackage ./display-info { };
   split-my-cbz = pkgs.callPackage ./split-my-cbz { };
   stash-vr = pkgs.callPackage ./stash-vr { };

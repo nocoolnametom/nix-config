@@ -276,6 +276,15 @@ in
     ) config.services.open-webui.defaultChatModel;
     TASK_MODEL = taskDefaults.model;
     TASK_MODEL_EXTERNAL = taskDefaults.externalModel;
+    # Video generation, rendered by smeagol's ComfyUI through its
+    # comfyui-video-api (hosts/common/optional/services/comfyui-video-api.nix).
+    # Not in managedConfigKeys: a default the admin settings can override. The
+    # connection itself has no environment variable; add it once under
+    # Admin > Settings > Videos (OpenAI type, http://<smeagol>:8190/v1).
+    ENABLE_VIDEO_GENERATION = "true";
+    # A 5 s 1280x704 Wan 2.2 render can pass the 15-minute default when the
+    # models first load or the GPU is shared.
+    VIDEO_GENERATION_TIMEOUT = "1800";
     ENABLE_SUBAGENTS = "true";
     SUBAGENTS_BACKGROUND_ENABLED = "true";
     AUDIO_STT_ENGINE = "";
