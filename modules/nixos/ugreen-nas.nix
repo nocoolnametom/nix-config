@@ -246,7 +246,23 @@ in
         # The mainline kernel ships an it87 driver but it does not recognise
         # the IT8613E chip ID.  The out-of-tree version in nixpkgs does, but
         # needs the chip ID forced via modprobe options.
-        boot.extraModulePackages = [ config.boot.kernelPackages.it87 ];
+        #
+        # nixpkgs installs it as kernel/drivers/hwmon/it87.ko*, the in-tree
+        # module's own path. That worked while it came out uncompressed
+        # (it87.ko beside the kernel's it87.ko.xz), but once it was built as
+        # it87.ko.xz too, aggregating the kernel's modules failed with
+        # "two given paths contain a conflicting subpath" (2026-12-12, 6.18.67).
+        # Install it under updates/ instead: depmod searches that ahead of the
+        # kernel's own modules, so this driver wins. (A later make variable on
+        # the command line overrides an earlier one.)
+        boot.extraModulePackages = [
+          (config.boot.kernelPackages.it87.overrideAttrs (old: {
+            makeFlags = old.makeFlags ++ [
+              "MODDESTDIR=$(out)/lib/modules/${config.boot.kernelPackages.kernel.modDirVersion}/updates"
+              "INSTALL_MOD_DIR=updates"
+            ];
+          }))
+        ];
         boot.kernelModules = [ "it87" ];
         boot.extraModprobeConfig = ''
           options it87 ignore_resource_conflict=1 force_id=${cfg.it87.forceId}
