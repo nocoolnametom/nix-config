@@ -84,18 +84,8 @@ in
         Nix store: file-fetcher downloads them after boot into its stateDir
         (by default "fetched" beside docker.sharedModelsPath), links hand-placed
         files where they are, and publishes both under symlinkPaths. Replaces
-        the store-based symlinker. Links appear as each file is verified;
-        until then any earlier link stays in place.
-      '';
-    };
-
-    seedFetchedFromStore = mkOption {
-      type = types.bool;
-      default = false;
-      description = ''
-        Transitional, with fetchModels: copy each model from the Nix store path
-        the store-based setup fetched it to, where that still exists, instead
-        of downloading it again. Every copy is checked against its sha256.
+        the store-based symlinker. Links are updated once a whole pass has
+        finished; until then any earlier link stays in place.
       '';
     };
 
@@ -376,18 +366,6 @@ in
           concatMap (dir: map (n: "${cfg.symlinkPaths.${dir}}/${n}") ([ e.name ] ++ e.extraLinkNames)) (
             filter (dir: cfg.symlinkPaths ? ${dir}) e.installPaths
           );
-        # The store path the store-based setup downloaded this file to. Only
-        # the path string is used (its context is discarded), so nothing gets
-        # built or kept alive by referring to it.
-        storeCopy =
-          e:
-          builtins.unsafeDiscardStringContext
-            (pkgs.fetchurl (
-              {
-                inherit (e) name url;
-              }
-              // (if hasPrefix "sha256-" e.sha256 then { hash = e.sha256; } else { inherit (e) sha256; })
-            )).outPath;
         names = map (e: e.name) entries;
       in
       {
@@ -429,7 +407,6 @@ in
                     # Download URLs (civitai's especially) don't end in the
                     # file's name.
                     fileName = e.name;
-                    seedFrom = optional cfg.seedFetchedFromStore (storeCopy e);
                   }
               );
             }) entries

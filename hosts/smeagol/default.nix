@@ -350,9 +350,6 @@ in
   # /var/lib/stable-diffusion/models/fetched (see fetchModels). Watch progress
   # with: journalctl -fu file-fetcher
   services.comfyui.fetchModels = true;
-  # Transitional: copy models out of the Nix store instead of downloading them
-  # again. Remove once file-fetcher has finished its first run.
-  services.comfyui.seedFetchedFromStore = true;
 
   # InvokeAI stuff
   services.invokeai.workingDir = "/var/lib/stable-diffusion";
