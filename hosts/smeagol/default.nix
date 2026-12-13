@@ -364,7 +364,29 @@ in
   # /var/lib/stable-diffusion/models/fetched (see fetchModels). Watch progress
   # with: journalctl -fu file-fetcher
   services.comfyui.fetchModels = true;
-  services.comfyui-video-api.enable = true;
+  services.comfyui-video-api = {
+    enable = true;
+    # Wan 2.2 14B image-to-video: the "fast move" lightning merges (4 steps,
+    # cfg 1) with the DR34ML4Y motion LoRAs. Image-only, 16 fps. Needs ~31 GB
+    # of RAM beside ComfyUI, so empty InvokeAI's model cache if both are busy.
+    models."wan2.2-i2v-a14b-fast-move" = {
+      imageWorkflow = "${pkgs.comfyui-video-api.workflows}/wan22-i2v-a14b.json";
+      fps = 16;
+      sizeMultiple = 16;
+      substitutions = {
+        "%HIGH_MODEL%" = "Wan2_2-I2V-A14B-NSFW_fast_move-HIGH_Q8_lightning_V2.gguf";
+        "%LOW_MODEL%" = "Wan2_2-I2V-A14B-NSFW_fast_move-LOW_Q8_lightning_V2.gguf";
+        "%HIGH_LORA%" = "DR34ML4Y_I2V_14B_HIGH_V2.safetensors";
+        "%LOW_LORA%" = "DR34ML4Y_I2V_14B_LOW_V2.safetensors";
+        "%HIGH_LORA_STRENGTH%" = 1.0;
+        "%LOW_LORA_STRENGTH%" = 1.0;
+        "%SHIFT%" = 5.0;
+        "%STEPS%" = 4;
+        "%SPLIT_STEP%" = 2;
+        "%CFG%" = 1.0;
+      };
+    };
+  };
 
   # InvokeAI stuff
   services.invokeai.workingDir = "/var/lib/stable-diffusion";
