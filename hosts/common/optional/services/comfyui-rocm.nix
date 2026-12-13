@@ -136,8 +136,6 @@ in
 
         systemd.tmpfiles.rules = [
           "d ${cfg.stateDir} 0750 comfyui-rocm comfyui-rocm - -"
-          "d ${cfg.stateDir}/custom_nodes 0750 comfyui-rocm comfyui-rocm - -"
-          "L+ ${cfg.stateDir}/custom_nodes/ComfyUI-GGUF - - - - ${cfg.package.ggufNodes}"
         ]
         ++ map (t: "d ${linked}/${t} 0755 root root - -") modelTypes;
 
@@ -156,6 +154,14 @@ in
           environment = cfg.environment // {
             HOME = cfg.stateDir;
           };
+          # The custom nodes are linked at each start rather than by tmpfiles:
+          # where stateDir is a mount that appears at a switch (a newly
+          # persisted directory), tmpfiles may run before it and its link be
+          # hidden.
+          preStart = ''
+            mkdir -p ${cfg.stateDir}/custom_nodes
+            ln -sfn ${cfg.package.ggufNodes} ${cfg.stateDir}/custom_nodes/ComfyUI-GGUF
+          '';
           serviceConfig = {
             ExecStart = "${lib.getExe cfg.package} ${cfg.stateDir}/venv ${cfg.torchIndexUrl} ${lib.escapeShellArgs args}";
             User = "comfyui-rocm";
