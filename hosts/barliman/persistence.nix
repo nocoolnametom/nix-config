@@ -45,6 +45,13 @@
       "/var/lib/nixpkgs-downgrade-guard" # newest nixpkgs ever activated here
       "/var/lib/ollama"
       "/var/lib/postgresql"
+      # Proton Mail Bridge: vault, mail cache, its GPG key and pass store
+      {
+        directory = "/var/lib/proton-bridge";
+        user = "proton-bridge";
+        group = "proton-bridge";
+        mode = "0711";
+      }
       {
         directory = "/var/lib/private/open-webui";
         mode = "0700";

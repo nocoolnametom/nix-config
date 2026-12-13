@@ -47,6 +47,7 @@ in
     "hosts/common/optional/services/agent-worker.nix" # Low-privilege user for the coding agent's shell (PLAN.md)
     "hosts/common/optional/services/hermes-system.nix" # Hermes as a system service; off until services.hermes-system.enable
     "hosts/common/optional/services/pebble-index-hermes-relay.nix" # Index 01 ring -> Hermes index01 webhook
+    "hosts/common/optional/services/proton-bridge.nix" # Proton Mail Bridge on 127.0.0.1 for the Hermes mail profile
     "hosts/common/optional/services/hindsight.nix" # Local Hindsight memory server
     "hosts/common/optional/services/comin.nix" # follows this repo's main branch from GitHub and switches to it
     "hosts/common/optional/services/openssh.nix"
@@ -275,6 +276,9 @@ in
     autoDispatch.enable = true;
     # The Index 01 ring profile's own .env (home/tdoggett/barliman.nix)
     profileEnvTemplates.ring = "hermes-ring.env";
+    # The Proton inbox profile's .env (home/tdoggett/barliman.nix; only once
+    # nix-secrets names its ntfy topic)
+    profileEnvTemplates.mail = "hermes-mail.env";
     # github.appId / installationId default to configVars.github.app (nix-secrets).
     projects.repos = {
       nix-config = {

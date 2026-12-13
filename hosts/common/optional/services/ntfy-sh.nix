@@ -33,7 +33,16 @@ let
       role = "user";
       secret = "homelab/ntfy/service-users/${ringUser}";
     }
-  ];
+  ]
+  # Hermes's "mail" profile (Proton inbox questions and watchers): its own
+  # account and topic, like the ring's. Present once nix-secrets names the
+  # topic (ntfy.topics.hermes-mail).
+  ++ lib.optional (mailTopic != null) {
+    name = mailUser;
+    role = "user";
+    # The account is hermes-mail; its password sits under this key in nix-secrets.
+    secret = "homelab/ntfy/service-users/hermes-email";
+  };
   allUsers = ntfyUsers ++ serviceUsers;
 
   authFile = "/var/lib/ntfy-sh/user.db";
@@ -62,6 +71,11 @@ let
   # replies to them from the phone), private to its own service account.
   ringUser = "hermes-ring";
   ringTopic = configVars.ntfy.topics.hermes-ring;
+
+  # Topic of Hermes's "mail" profile (inbox answers, watcher alerts, and
+  # replies to them), private to its own service account.
+  mailUser = "hermes-mail";
+  mailTopic = configVars.ntfy.topics.hermes-mail or null;
 
   # sops key holding a user's password
   passwordSecret = u: u.secret or "ntfy/${u.name}";
@@ -99,13 +113,15 @@ in
   # a grant, ${hermesUser}:topic read-write (the gateway subscribes as well
   # as publishes), and ${slkUser} reads it as an admin. So does the vehicle
   # topic: ${slkPublisherUser} (n8n) publishes, ${slkUser} reads as an admin.
-  # And the ring topic: ${ringUser} read-write, ${slkUser} as an admin.
+  # And the ring and mail topics: ${ringUser} / ${mailUser} read-write on
+  # their own, ${slkUser} as an admin.
   services.ntfy-sh.settings.auth-access = [
     "*:${slkTopic}:deny-all"
     "*:${hermesTopic}:deny-all"
     "*:${vehicleTopic}:deny-all"
     "*:${ringTopic}:deny-all"
-  ];
+  ]
+  ++ lib.optional (mailTopic != null) "*:${mailTopic}:deny-all";
 
   # One sops secret per SSO user — each file contains only the plaintext password.
   # In nix-secrets, add these under the ntfy key in the relevant SOPS YAML, e.g.:
@@ -195,7 +211,9 @@ in
         # (Fails with "user does not exist" if setup_user skipped it above.)
         ${ntfyBin} access "${hermesUser}" "${hermesTopic}" read-write || failed=1
         ${ntfyBin} access "${ringUser}" "${ringTopic}" read-write || failed=1
-
+        ${lib.optionalString (mailTopic != null) ''
+          ${ntfyBin} access "${mailUser}" "${mailTopic}" read-write || failed=1
+        ''}
         exit "$failed"
       '';
       User = "root";
