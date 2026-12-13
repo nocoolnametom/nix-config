@@ -59,7 +59,7 @@ let
         exit 0
       fi
 
-      payload=$(jq -n --arg t "$text" '{Header: "Jellyfin", Text: $t, TimeoutMs: 30000}')
+      payload=$(jq -n --arg t "$text" '{Header: "Jellyfin", Text: $t, TimeoutMs: 60000}')
       sent=0
       for id in $ids; do
         # Sessions whose client cannot show messages just fail; skip them.

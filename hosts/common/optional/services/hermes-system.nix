@@ -500,7 +500,6 @@ in
             extraPlugins
             extraPythonPackages
             extraDependencyGroups
-            extraArgs
             restart
             restartSec
             backend
@@ -518,6 +517,18 @@ in
             }
           ];
           extraPackages = hm.extraPackages ++ lib.optional userHasNotifyEmail notifyEmail;
+          # Upstream runs bare `hermes gateway`, which exits 75 ("nothing to
+          # start") while any gateway serves the host. Clients start one on
+          # demand when they find none (the dashboard's session relay did,
+          # mid-deploy); that one runs outside the unit without the wrapper's
+          # HERMES_WEBAPP_DIST, so the web app said "not built" while this
+          # unit restart-looped. `run --replace` takes over from it, as
+          # upstream's own container unit does.
+          extraArgs = [
+            "run"
+            "--replace"
+          ]
+          ++ hm.extraArgs;
           environmentFiles = lib.optional (templates ? agent) (systemTemplatePath "agent");
           # Not upstream's CLI on PATH: Hermes chmods its home 0700 on every
           # start, so the hermes group can't read it. `cli` below runs the
@@ -540,6 +551,12 @@ in
         };
         systemd.services.hermes-backend = lib.mkIf (svc.backend.mode != "none") {
           environment.HERMES_MANAGED = lib.mkForce "false";
+          # Start after the gateway, stop before it and restart with it: the
+          # dashboard starts a stray gateway of its own whenever it runs while
+          # the unit's is down (see extraArgs above).
+          after = [ "hermes-agent.service" ];
+          wants = [ "hermes-agent.service" ];
+          partOf = [ "hermes-agent.service" ];
           restartTriggers = builtins.attrValues hindsightFiles;
         };
 
