@@ -481,9 +481,9 @@ in
   # Bearer for n8n's trip watch endpoint (feanor, bouncie-hubitat.nix), used
   # by the trip-watch skill below.
   sops.secrets."homelab/n8n/trip-watch/webhook-token" = { };
-  # HMAC secret of the index01 webhook route below, shared with the n8n
-  # workflow that signs the Index 01 ring's requests
-  # (hosts/common/optional/services/n8n/workflows/hermes-index-interaction.nix).
+  # HMAC secret of the index01 webhook route below, shared with the relay
+  # that verifies and re-signs the Index 01 ring's requests
+  # (hosts/common/optional/services/pebble-index-hermes-relay.nix).
   sops.secrets."homelab/hermes/webhook/index01-secret" = { };
 
   # The value has to reach the systemd *user* unit, which home.sessionVariables
@@ -665,23 +665,24 @@ in
         };
       };
 
-      # Index 01 ring: feanor's n8n (workflows/hermes-index-interaction.nix)
-      # turns the ring app's webhook into a signed JSON POST to
-      # /webhooks/index01 on this LAN-only listener. Every request is a new
-      # session; the answer goes to the ntfy topic above, and
-      # mirror_to_session copies it into that chat so a reply from the phone
-      # continues with the ring request in context.
+      # Index 01 ring: pebble-index-hermes-relay on this host
+      # (hosts/common/optional/services/pebble-index-hermes-relay.nix)
+      # verifies the ring app's signed webhook and re-sends it as a signed
+      # JSON POST to /webhooks/index01 on this loopback-only listener. Every
+      # request is a new session; the answer goes to the ntfy topic above,
+      # and mirror_to_session copies it into that chat so a reply from the
+      # phone continues with the ring request in context.
       webhook = {
         enabled = true;
         extra = {
-          host = "0.0.0.0";
+          host = "127.0.0.1";
           port = configVars.networking.ports.tcp.hermesgateway;
           routes.index01 = {
             secret = "${"$"}{INDEX01_WEBHOOK_SECRET}";
-            # Only Hermes's generic V2 scheme (timestamped), which n8n signs
+            # Only Hermes's generic V2 scheme (timestamped), which the relay signs
             signature = "generic";
             prompt = ''
-              Voice request from my Index 01 ring, recorded {recorded_at}. It is an on-phone transcription, so allow for misheard words. Do what it asks, then answer briefly; the answer is sent to my phone as a notification.
+              Voice request from my Index 01 ring. It is an on-phone transcription, so allow for misheard words. Do what it asks, then answer briefly; the answer is sent to my phone as a notification.
 
               {transcription}
             '';

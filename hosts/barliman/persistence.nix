@@ -49,6 +49,11 @@
         directory = "/var/lib/private/open-webui";
         mode = "0700";
       }
+      # Index 01 relay's delivery log and retry buffer (DynamicUser)
+      {
+        directory = "/var/lib/private/pebble-index-hermes-relay";
+        mode = "0700";
+      }
       "/var/lib/systemd/coredump"
     ]
     # Hermes's project clones, once Hermes runs as a system service

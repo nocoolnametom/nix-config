@@ -46,6 +46,7 @@ in
     "hosts/common/optional/gpg-agent.nix" # GPG-Agent with SSH support
     "hosts/common/optional/services/agent-worker.nix" # Low-privilege user for the coding agent's shell (PLAN.md)
     "hosts/common/optional/services/hermes-system.nix" # Hermes as a system service; off until services.hermes-system.enable
+    "hosts/common/optional/services/pebble-index-hermes-relay.nix" # Index 01 ring -> Hermes index01 webhook
     "hosts/common/optional/services/hindsight.nix" # Local Hindsight memory server
     "hosts/common/optional/services/comin.nix" # follows this repo's main branch from GitHub and switches to it
     "hosts/common/optional/services/openssh.nix"
@@ -349,13 +350,12 @@ in
     # Hermes runs as a home-manager user service (home/tdoggett/barliman.nix),
     # and home-manager cannot touch the system firewall, so its ports have to
     # be opened here: the gateway's bearer-key API, and the dashboard and the
-    # gateway's Webapp that estel's Caddy proxies, and the webhook listener
-    # feanor's n8n forwards Index 01 ring requests to (LAN only, signed).
+    # gateway's Webapp that estel's Caddy proxies. (Its webhook listener is
+    # loopback-only, behind pebble-index-hermes-relay.)
     firewall.allowedTCPPorts = [
       configVars.networking.ports.tcp.hermes
       configVars.networking.ports.tcp.hermeswebui
       configVars.networking.ports.tcp.hermes-app
-      configVars.networking.ports.tcp.hermesgateway
     ];
   };
 

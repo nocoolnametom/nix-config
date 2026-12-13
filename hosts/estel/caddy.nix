@@ -242,13 +242,8 @@ let
       service = "openwebui";
       domain = "homeDomain";
     }
-    # Hermes Agent API server (Conduit). No SSO proxy: Conduit authenticates with
-    # Hermes's own bearer key, which a login redirect would break.
-    {
-      host = "barliman";
-      service = "hermes";
-      domain = "domain";
-    }
+    # Hermes Agent API server (Conduit): a manual virtual host below, since its
+    # /webhooks/* goes to the Index 01 relay.
     # Hermes Agent backend dashboard; Hermes does the Kanidm OIDC login itself
     {
       host = "barliman";
@@ -460,6 +455,23 @@ in
         }
         handle {
           respond "Not Found" 404
+        }
+      '';
+    };
+
+    # Special: Hermes Agent API server (Conduit) on barliman. No SSO proxy:
+    # Conduit authenticates with Hermes's own bearer key, which a login
+    # redirect would break. /webhooks/* goes to pebble-index-hermes-relay on
+    # the same host instead, which checks the Index 01 ring's signature and
+    # passes it on to Hermes's loopback-only webhook listener.
+    "${configVars.networking.subdomains.hermes}.${configVars.domain}" = {
+      useACMEHost = "wild-${configVars.domain}";
+      extraConfig = ''
+        handle /webhooks/* {
+          reverse_proxy ${configVars.networking.subnets.barliman.ip}:${toString configVars.networking.ports.tcp.pebble-index-relay}
+        }
+        handle {
+          reverse_proxy ${configVars.networking.subnets.barliman.ip}:${toString configVars.networking.ports.tcp.hermes}
         }
       '';
     };

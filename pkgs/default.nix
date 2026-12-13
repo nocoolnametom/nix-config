@@ -26,6 +26,7 @@ rec {
   github-app-token = pkgs.callPackage ./github-app-token { };
   my-immurok = pkgs.callPackage ./my-immurok { };
   n8n-oidc = pkgs.callPackage ./n8n-oidc { };
+  pebble-index-hermes-relay = pkgs.callPackage ./pebble-index-hermes-relay { };
   olla = pkgs.callPackage ./olla { };
   journalofdiscourses = pkgs.callPackage ./journalofdiscourses { };
   image-prompt-loop = pkgs.callPackage ./image-prompt-loop { };

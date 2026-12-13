@@ -1,7 +1,7 @@
 """
 title: Scene Image
 description: Draws a picture of the current scene with Open WebUI's image engine, but gives up after a short wait, or at once when the ComfyUI server is busy, so a story can go on without it.
-version: 0.1.0
+version: 0.2.0
 """
 
 import asyncio
@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 class Tools:
     class Valves(BaseModel):
         timeout_seconds: int = Field(
-            default=90, description="How long a scene image may take before the story goes on without it"
+            default=300, description="How long a scene image may take before the story goes on without it (covers a cold start of the image model)"
         )
         requested_timeout_seconds: int = Field(
             default=600, description="How long to wait when the player asked for the picture"

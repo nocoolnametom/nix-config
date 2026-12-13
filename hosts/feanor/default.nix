@@ -104,7 +104,6 @@ in
     "hosts/common/optional/services/n8n" # webhooks public via estel, editor LAN-only
     "hosts/common/optional/services/n8n/workflows/bouncie-hubitat.nix"
     "hosts/common/optional/services/n8n/workflows/slack-alerts.nix"
-    "hosts/common/optional/services/n8n/workflows/hermes-index-interaction.nix"
     "hosts/common/optional/services/comin.nix" # follows this repo's main branch from GitHub and switches to it
     "hosts/common/optional/services/openssh.nix"
     "hosts/common/optional/services/syncthing.nix"

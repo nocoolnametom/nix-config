@@ -399,7 +399,7 @@ in
   };
 
   # generate_image with a time limit, for role-play: it skips the turn's
-  # picture when ComfyUI is already busy and stops waiting after 90 s (10 min
+  # picture when ComfyUI is already busy and stops waiting after 5 min (10 min
   # when the player asked for the picture), so the story never hangs on it.
   # Installed for every user but attached to no model here: the models that
   # use it in place of the built-in image tool list it themselves (their
