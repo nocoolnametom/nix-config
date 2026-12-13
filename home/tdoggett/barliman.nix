@@ -10,6 +10,20 @@
 }:
 let
   hermesAlertsTopic = configVars.ntfy.topics.hermes-alerts;
+  # The "ring" profile's own ntfy topic and account (ntfy-sh.nix)
+  ringTopic = configVars.ntfy.topics.hermes-ring;
+  # What Index 01 ring requests may use, in the index01 webhook route and in
+  # the ring profile's ntfy chats (replies to its answers). An allowlist, MCP
+  # servers by name included: the webhook is public behind the ring's
+  # signature, so no shell, files, code, cron or n8n-official.
+  ringToolsets = [
+    "hubitat"
+    "ticktick"
+    "memory"
+    "session_search"
+    "todo"
+    "web"
+  ];
   # Card profiles (worker, lab, researcher): how long a model request may go
   # without a token before Hermes drops it and retries. Was 12 h, so that a
   # card waiting its turn on a busy GPU never gave up (T1, 2026-10-12, hit
@@ -84,6 +98,10 @@ let
   hindsightConfig = (pkgs.formats.json { }).generate "hermes-hindsight-config.json" hindsightSettings;
   # Kanban lead reads the team bank; only retro retains Kanban turns to it.
   hindsightProfiles = {
+    # The ring profile shares the main profile's bank ("hermes", the
+    # plugin's default): what the ring is told to remember is the main
+    # profile's memory too, and the other way round.
+    ring.bank_id = "hermes";
     researcher.bank_id = "hermes-researcher";
     worker.bank_id = "hermes-worker";
     lead.bank_id = "hermes-build-team";
@@ -485,6 +503,9 @@ in
   # that verifies and re-signs the Index 01 ring's requests
   # (hosts/common/optional/services/pebble-index-hermes-relay.nix).
   sops.secrets."homelab/hermes/webhook/index01-secret" = { };
+  # Password of the hermes-ring ntfy service account (bombadil's ntfy-sh.nix
+  # creates it), for the ring profile's own ntfy adapter.
+  sops.secrets."homelab/ntfy/service-users/hermes-ring" = { };
 
   # The value has to reach the systemd *user* unit, which home.sessionVariables
   # cannot do (it only exports into interactive shells). Hermes reads this file
@@ -514,6 +535,26 @@ in
     # Secret of the index01 webhook route (settings.platforms.webhook below,
     # which reads it as ${"$"}{INDEX01_WEBHOOK_SECRET}).
     INDEX01_WEBHOOK_SECRET=${config.sops.placeholder."homelab/hermes/webhook/index01-secret"}
+  '';
+
+  # The ring profile's own .env (Hermes gives each profile only its own):
+  # Lemonade and the two MCP servers it uses, and its ntfy adapter, which is
+  # configured entirely from here. It subscribes to and posts on ringTopic
+  # as the hermes-ring account, and NTFY_ALLOWED_USERS lets replies posted
+  # there from the phone reach the profile (the topic is private to that
+  # account and the ntfy admin).
+  sops.templates."hermes-ring.env".content = ''
+    LEMONADE_API_KEY=${config.sops.placeholder."homelab/lemonade/api-key"}
+    MCP_HUBITAT_API_KEY=${config.sops.placeholder."hubitat/mcp-bearer-token"}
+    MCP_TICKTICK_API_KEY=${config.sops.placeholder."homelab/ticktick/api-token"}
+    NTFY_SERVER_URL=https://${configVars.networking.subdomains.ntfy}.${configVars.homeDomain}
+    NTFY_TOKEN=hermes-ring:${config.sops.placeholder."homelab/ntfy/service-users/hermes-ring"}
+    NTFY_TOPIC=${ringTopic}
+    NTFY_PUBLISH_TOPIC=${ringTopic}
+    NTFY_ALLOWED_USERS=${ringTopic}
+    NTFY_HOME_CHANNEL=${ringTopic}
+    NTFY_HOME_CHANNEL_NAME=${ringTopic}
+    NTFY_MARKDOWN=true
   '';
 
   # The build team's profiles (lead, tester, builder, qa, retro): the same
@@ -668,16 +709,20 @@ in
       # Index 01 ring: pebble-index-hermes-relay on this host
       # (hosts/common/optional/services/pebble-index-hermes-relay.nix)
       # verifies the ring app's signed webhook and re-sends it as a signed
-      # JSON POST to /webhooks/index01 on this loopback-only listener. Every
-      # request is a new session; the answer goes to the ntfy topic above,
-      # and mirror_to_session copies it into that chat so a reply from the
-      # phone continues with the ring request in context.
+      # JSON POST to /p/ring/webhooks/index01 on this loopback-only listener.
+      # The route runs in the "ring" profile (profiles/ring/config.yaml
+      # below), so its sessions stay out of the main profile's history. Every
+      # request is a new session; the answer goes to the ring profile's own
+      # ntfy topic, and mirror_to_session copies it into that chat so a reply
+      # from the phone continues with the ring request in context.
       webhook = {
         enabled = true;
         extra = {
           host = "127.0.0.1";
           port = configVars.networking.ports.tcp.hermesgateway;
           routes.index01 = {
+            # Only served at /p/ring/webhooks/index01
+            profile = "ring";
             secret = "${"$"}{INDEX01_WEBHOOK_SECRET}";
             # Only Hermes's generic V2 scheme (timestamped), which the relay signs
             signature = "generic";
@@ -687,19 +732,9 @@ in
               {transcription}
             '';
             deliver = "ntfy";
-            deliver_extra.chat_id = hermesAlertsTopic;
+            deliver_extra.chat_id = ringTopic;
             mirror_to_session = true;
-            # Allowlist (MCP servers by name included): the endpoint is public
-            # behind one bearer token, so no shell, files, code, cron or
-            # n8n-official here.
-            toolsets = [
-              "hubitat"
-              "ticktick"
-              "memory"
-              "session_search"
-              "todo"
-              "web"
-            ];
+            toolsets = ringToolsets;
           };
         };
       };
@@ -1034,6 +1069,57 @@ in
       # code changes belong to a separate, sandboxed worker.
     };
     environmentFiles = [ config.sops.templates."hermes-agent.env".path ];
+
+    # The "ring" profile: Index 01 ring requests (the index01 webhook route
+    # above) and the phone replies to their answers, kept out of the main
+    # profile's chat history. Same chat model, the same Hubitat and TickTick
+    # MCP servers, and the main profile's Hindsight bank (hindsightProfiles),
+    # but only ringToolsets, on every platform it serves. Its ntfy adapter
+    # uses its own topic and account (hermes-ring.env, linked as its .env by
+    # hermes-system's profileEnvTemplates or the activation step below).
+    # Nix-owned, like the worker's.
+    hermesHomeFiles."profiles/ring/config.yaml" =
+      (pkgs.formats.yaml { }).generate "hermes-ring-config.yaml"
+        (
+          {
+            providers.lemonade-local = {
+              api = lemonadeUrl;
+              key_env = "LEMONADE_API_KEY";
+            };
+            model = {
+              provider = "lemonade-local";
+              default = hostPrimaryLLMs.hermesFast;
+            };
+            approvals = {
+              mode = "manual";
+              unattended_mode = "deny";
+              cron_mode = "deny";
+              single_query_mode = "deny";
+            };
+            agent.reasoning_effort = "medium";
+            mcp_servers = {
+              inherit (config.services.hermes-agent.settings.mcp_servers) hubitat ticktick;
+            };
+            platform_toolsets = {
+              cli = ringToolsets;
+              ntfy = ringToolsets;
+              webhook = ringToolsets;
+            };
+            # Token from NTFY_TOKEN in the profile's .env
+            platforms.ntfy = {
+              enabled = true;
+              extra = {
+                server = "https://${configVars.networking.subdomains.ntfy}.${configVars.homeDomain}";
+                topic = ringTopic;
+                publish_topic = ringTopic;
+                markdown = true;
+              };
+            };
+          }
+          // lib.optionalAttrs hindsightEnabled {
+            memory.provider = "hindsight";
+          }
+        );
 
     # The "worker" profile (PLAN.md, Phase 1): the coding agent. Unlike the
     # main config.yaml, this one is fully Nix-owned - reinstalled on every
@@ -1710,6 +1796,15 @@ in
   home.sessionVariables.TMUX_TMPDIR = "/run/user/1000";
 
   home.activation = lib.mkIf (!systemMode) {
+    # hermes-ring.env as the ring profile's .env (as a system service,
+    # hosts/barliman's services.hermes-system.profileEnvTemplates does it). A
+    # link, as for the build team's: the template is rendered after this step.
+    hermesRingEnv = lib.hm.dag.entryAfter [ "hermesAgentSetup" ] ''
+      run ln -sfn ${
+        lib.escapeShellArg config.sops.templates."hermes-ring.env".path
+      } ${lib.escapeShellArg "${hermesHome}/profiles/ring/.env"}
+    '';
+
     # Before upstream's hermesAgentSetup, so its pinned `settings` still land
     # on top of these defaults. Prints each key the dashboard overrides.
     hermesAgentManagedDefaults = lib.hm.dag.entryBetween [ "hermesAgentSetup" ] [ "writeBoundary" ] ''

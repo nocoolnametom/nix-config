@@ -25,6 +25,14 @@ let
       name = hermesUser;
       role = "user";
     }
+    # Hermes's "ring" profile (Index 01 ring requests): its own account, so
+    # its adapter is a separate credential from hermes-agent's, and it can
+    # reach only ringTopic.
+    {
+      name = ringUser;
+      role = "user";
+      secret = "homelab/ntfy/service-users/${ringUser}";
+    }
   ];
   allUsers = ntfyUsers ++ serviceUsers;
 
@@ -49,6 +57,14 @@ let
   # with the hermes-alerts *user* above, which publishes only to slkTopic.
   hermesUser = "hermes-agent";
   hermesTopic = configVars.ntfy.topics.hermes-alerts;
+
+  # Topic of Hermes's "ring" profile (answers to Index 01 ring requests, and
+  # replies to them from the phone), private to its own service account.
+  ringUser = "hermes-ring";
+  ringTopic = configVars.ntfy.topics.hermes-ring;
+
+  # sops key holding a user's password
+  passwordSecret = u: u.secret or "ntfy/${u.name}";
 in
 {
   services.ntfy-sh.enable = lib.mkDefault true;
@@ -83,10 +99,12 @@ in
   # a grant, ${hermesUser}:topic read-write (the gateway subscribes as well
   # as publishes), and ${slkUser} reads it as an admin. So does the vehicle
   # topic: ${slkPublisherUser} (n8n) publishes, ${slkUser} reads as an admin.
+  # And the ring topic: ${ringUser} read-write, ${slkUser} as an admin.
   services.ntfy-sh.settings.auth-access = [
     "*:${slkTopic}:deny-all"
     "*:${hermesTopic}:deny-all"
     "*:${vehicleTopic}:deny-all"
+    "*:${ringTopic}:deny-all"
   ];
 
   # One sops secret per SSO user — each file contains only the plaintext password.
@@ -94,10 +112,11 @@ in
   #   ntfy:
   #     username1: "somepassword"
   #     username2: "somepassword"
-  # plus one per entry in serviceUsers. Any other ntfy/* secret is ignored.
+  # plus one per entry in serviceUsers (at ntfy/<name>, or at the entry's own
+  # `secret` key when it has one). Any other ntfy/* secret is ignored.
   # Each password must be at most 72 bytes: ntfy hashes with bcrypt, which
   # refuses anything longer (ntfy-user-sync skips such a user and fails).
-  sops.secrets = lib.listToAttrs (map (u: lib.nameValuePair "ntfy/${u.name}" { }) allUsers);
+  sops.secrets = lib.listToAttrs (map (u: lib.nameValuePair (passwordSecret u) { }) allUsers);
 
   # Sync declared users into ntfy's SQLite DB on every boot/rebuild.
   # Idempotent: creates users that don't exist, updates passwords and roles for those that do.
@@ -130,7 +149,7 @@ in
           # ntfy stores bcrypt hashes, and bcrypt refuses passwords over 72
           # bytes ("bcrypt: password length exceeds 72 bytes").
           if [ "$(printf '%s' "$pass" | wc -c)" -gt 72 ]; then
-            echo "ntfy user $user: password in ntfy/$user is longer than 72 bytes, which ntfy (bcrypt) rejects; skipped" >&2
+            echo "ntfy user $user: password of $user is longer than 72 bytes, which ntfy (bcrypt) rejects; skipped" >&2
             return 1
           fi
           # Try to add; if the user already exists, update password and role
@@ -146,7 +165,7 @@ in
         }
 
         ${lib.concatMapStrings (u: ''
-          setup_user "${u.name}" "${u.role}" "${config.sops.secrets."ntfy/${u.name}".path}" || failed=1
+          setup_user "${u.name}" "${u.role}" "${config.sops.secrets.${passwordSecret u}.path}" || failed=1
         '') allUsers}
 
         # Explicit publisher/subscriber grant for the private Slack triage
@@ -175,6 +194,7 @@ in
         # Hermes's alert topic: the same reasoning, for its service account.
         # (Fails with "user does not exist" if setup_user skipped it above.)
         ${ntfyBin} access "${hermesUser}" "${hermesTopic}" read-write || failed=1
+        ${ntfyBin} access "${ringUser}" "${ringTopic}" read-write || failed=1
 
         exit "$failed"
       '';

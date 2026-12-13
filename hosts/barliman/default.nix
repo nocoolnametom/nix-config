@@ -273,6 +273,8 @@ in
     enable = true;
     # Released cards start on their own, one at a time, when the board is idle.
     autoDispatch.enable = true;
+    # The Index 01 ring profile's own .env (home/tdoggett/barliman.nix)
+    profileEnvTemplates.ring = "hermes-ring.env";
     # github.appId / installationId default to configVars.github.app (nix-secrets).
     projects.repos = {
       nix-config = {

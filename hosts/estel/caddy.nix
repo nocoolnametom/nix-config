@@ -461,13 +461,16 @@ in
 
     # Special: Hermes Agent API server (Conduit) on barliman. No SSO proxy:
     # Conduit authenticates with Hermes's own bearer key, which a login
-    # redirect would break. /webhooks/* goes to pebble-index-hermes-relay on
-    # the same host instead, which checks the Index 01 ring's signature and
-    # passes it on to Hermes's loopback-only webhook listener.
+    # redirect would break. Webhook paths (/webhooks/<route>, and
+    # /p/<profile>/webhooks/<route> for a route bound to a profile) go to
+    # pebble-index-hermes-relay on the same host instead, which checks the
+    # Index 01 ring's signature and passes them on to Hermes's loopback-only
+    # webhook listener. Other /p/<profile>/ paths are the API's own.
     "${configVars.networking.subdomains.hermes}.${configVars.domain}" = {
       useACMEHost = "wild-${configVars.domain}";
       extraConfig = ''
-        handle /webhooks/* {
+        @webhooks path_regexp ^/(p/[^/]+/)?webhooks/
+        handle @webhooks {
           reverse_proxy ${configVars.networking.subnets.barliman.ip}:${toString configVars.networking.ports.tcp.pebble-index-relay}
         }
         handle {

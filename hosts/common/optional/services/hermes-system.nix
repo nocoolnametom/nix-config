@@ -91,11 +91,16 @@ let
     lib.filter (name: lib.hasInfix hmUser.sops.placeholder.${name} content) (
       builtins.attrNames hmUser.sops.secrets
     );
-  templates = lib.filterAttrs (_: name: hmUser.sops.templates ? ${name}) {
-    agent = "hermes-agent.env";
-    team = "hermes-build-team.env";
-    boardWatch = "hermes-board-watch.env";
-  };
+  templates = lib.filterAttrs (_: name: hmUser.sops.templates ? ${name}) (
+    {
+      agent = "hermes-agent.env";
+      team = "hermes-build-team.env";
+      boardWatch = "hermes-board-watch.env";
+    }
+    // lib.mapAttrs' (
+      profile: name: lib.nameValuePair "profile-${profile}" name
+    ) cfg.profileEnvTemplates
+  );
 
   # The user's board watch (hermes-board-watch.nix), run here as system units.
   boardWatch =
@@ -336,6 +341,20 @@ in
       default = "/var/lib/hermes";
       readOnly = true;
       description = "Upstream's default services.hermes-agent.stateDir; HERMES_HOME is its .hermes.";
+    };
+
+    profileEnvTemplates = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      example = {
+        ring = "hermes-ring.env";
+      };
+      description = ''
+        Profile name -> name of one of `fromUser`'s sops templates, rendered
+        again for the service user and linked as that profile's .env (Hermes
+        gives each profile only its own .env). For profiles outside the build
+        team, which links its own.
+      '';
     };
 
     agentWorkerKey = lib.mkOption {
@@ -623,6 +642,15 @@ in
             # Upstream writes .managed = true for the CLI; managed mode off.
             install -o ${user} -g ${group} -m 0644 ${pkgs.writeText "hermes-unmanaged" "false"} ${hermesHome}/.managed
           ''
+          # profileEnvTemplates: each profile's own .env
+          + lib.concatMapStrings (
+            profile:
+            lib.optionalString (templates ? "profile-${profile}") ''
+              install -d -o ${user} -g ${group} ${hermesHome}/profiles/${profile}
+              ln -sfn ${systemTemplatePath "profile-${profile}"} ${hermesHome}/profiles/${profile}/.env
+              chown -h ${user}:${group} ${hermesHome}/profiles/${profile}/.env
+            ''
+          ) (builtins.attrNames cfg.profileEnvTemplates)
           + lib.optionalString (team != null) (
             lib.concatMapStrings (name: ''
               ${lib.optionalString (templates ? team) ''
