@@ -481,6 +481,10 @@ in
   # Bearer for n8n's trip watch endpoint (feanor, bouncie-hubitat.nix), used
   # by the trip-watch skill below.
   sops.secrets."homelab/n8n/trip-watch/webhook-token" = { };
+  # HMAC secret of the index01 webhook route below, shared with the n8n
+  # workflow that signs the Index 01 ring's requests
+  # (hosts/common/optional/services/n8n/workflows/hermes-index-interaction.nix).
+  sops.secrets."homelab/hermes/webhook/index01-secret" = { };
 
   # The value has to reach the systemd *user* unit, which home.sessionVariables
   # cannot do (it only exports into interactive shells). Hermes reads this file
@@ -507,6 +511,9 @@ in
     # required_environment_variables, which is what lets it through to the
     # terminal tool (secrets are stripped from it otherwise).
     TRIP_WATCH_TOKEN=${config.sops.placeholder."homelab/n8n/trip-watch/webhook-token"}
+    # Secret of the index01 webhook route (settings.platforms.webhook below,
+    # which reads it as ${"$"}{INDEX01_WEBHOOK_SECRET}).
+    INDEX01_WEBHOOK_SECRET=${config.sops.placeholder."homelab/hermes/webhook/index01-secret"}
   '';
 
   # The build team's profiles (lead, tester, builder, qa, retro): the same
@@ -655,6 +662,44 @@ in
           topic = hermesAlertsTopic;
           publish_topic = hermesAlertsTopic;
           markdown = true;
+        };
+      };
+
+      # Index 01 ring: feanor's n8n (workflows/hermes-index-interaction.nix)
+      # turns the ring app's webhook into a signed JSON POST to
+      # /webhooks/index01 on this LAN-only listener. Every request is a new
+      # session; the answer goes to the ntfy topic above, and
+      # mirror_to_session copies it into that chat so a reply from the phone
+      # continues with the ring request in context.
+      webhook = {
+        enabled = true;
+        extra = {
+          host = "0.0.0.0";
+          port = configVars.networking.ports.tcp.hermesgateway;
+          routes.index01 = {
+            secret = "${"$"}{INDEX01_WEBHOOK_SECRET}";
+            # Only Hermes's generic V2 scheme (timestamped), which n8n signs
+            signature = "generic";
+            prompt = ''
+              Voice request from my Index 01 ring, recorded {recorded_at}. It is an on-phone transcription, so allow for misheard words. Do what it asks, then answer briefly; the answer is sent to my phone as a notification.
+
+              {transcription}
+            '';
+            deliver = "ntfy";
+            deliver_extra.chat_id = hermesAlertsTopic;
+            mirror_to_session = true;
+            # Allowlist (MCP servers by name included): the endpoint is public
+            # behind one bearer token, so no shell, files, code, cron or
+            # n8n-official here.
+            toolsets = [
+              "hubitat"
+              "ticktick"
+              "memory"
+              "session_search"
+              "todo"
+              "web"
+            ];
+          };
         };
       };
     };

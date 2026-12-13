@@ -349,11 +349,13 @@ in
     # Hermes runs as a home-manager user service (home/tdoggett/barliman.nix),
     # and home-manager cannot touch the system firewall, so its ports have to
     # be opened here: the gateway's bearer-key API, and the dashboard and the
-    # gateway's Webapp that estel's Caddy proxies.
+    # gateway's Webapp that estel's Caddy proxies, and the webhook listener
+    # feanor's n8n forwards Index 01 ring requests to (LAN only, signed).
     firewall.allowedTCPPorts = [
       configVars.networking.ports.tcp.hermes
       configVars.networking.ports.tcp.hermeswebui
       configVars.networking.ports.tcp.hermes-app
+      configVars.networking.ports.tcp.hermesgateway
     ];
   };
 
