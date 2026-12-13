@@ -230,6 +230,23 @@ in
   # oauth2-proxy.nix from activating on estel/durin before their SOPS secrets are provisioned.
   options.services.kanidmSso.enable = lib.mkEnableOption "Kanidm SSO server";
 
+  options.services.kanidmSso.email = {
+    enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Run kanidm-mail-sender, which delivers Kanidm's queued messages (credential
+        reset links) through the homelab SMTP relay, and turn on the login page's
+        "Recover Account" link so people can mail themselves a reset link.
+      '';
+    };
+    displayName = lib.mkOption {
+      type = lib.types.str;
+      default = configVars.sso.branding.displayName or "Single Sign-On";
+      description = "Sender name and subject-line prefix of Kanidm's mail.";
+    };
+  };
+
   config = lib.mkIf config.services.kanidmSso.enable (
     lib.mkMerge [
       {
@@ -240,6 +257,14 @@ in
         # Run it on the Kanidm host (re-runs itself under sudo to read the
         # idm_admin password). It prints a one-time https://<sso>/ui/reset?token=
         # link; whoever opens it sets their own password / TOTP / passkey.
+        #
+        # With services.kanidmSso.email on (the default), people can instead use
+        # "Recover Account" on the login page to have a link mailed to them, and
+        # an admin can mail one with
+        #   kanidm person credential send-reset-token <username> -D idm_admin
+        # Mail delivery and the message queue:
+        #   systemctl status kanidm-mail-sender; journalctl -u kanidm-mail-sender
+        #   kanidm system message-queue list -D idm_admin
         #
         # Password-only vs MFA is an account policy stored in Kanidm's database,
         # not here. As set up 2026-10-05: idm_all_persons = "any" (password-only
@@ -798,27 +823,32 @@ in
         };
       })
 
-      # Domain display name and login-page logo. kanidm-provision cannot set
-      # these, and only the system `admin` account may (idm_admin cannot even
-      # read them). The values live in nix-secrets (sso.branding) because they
-      # name the family; nothing is applied until they exist there.
+      # Domain-wide settings that kanidm-provision cannot set and only the system
+      # `admin` account may (idm_admin cannot even read them):
+      #  - account recovery (the login page's "Recover Account" link), on exactly
+      #    when services.kanidmSso.email is, since its links go out by mail;
+      #  - display name and login-page logo, from nix-secrets (sso.branding,
+      #    because they name the family), skipped until those exist there.
       #
       # Each run gives `admin` a fresh random password through kanidmd's
       # recover-account (the same mechanism the NixOS module uses for idm_admin),
-      # logs in with it and applies both settings. Nothing else signs in as
+      # logs in with it and applies the settings. Nothing else signs in as
       # admin; to use it by hand, recover it the same way:
       #   sudo -u kanidm kanidmd recover-account -c <server.toml> admin
-      (lib.mkIf (configVars.sso ? branding) (
+      # (One unit for all of these: two units recovering `admin` at once would
+      # race each other's passwords.)
+      (
         let
-          branding = configVars.sso.branding;
+          branding = configVars.sso.branding or null;
+          recovery = lib.boolToString config.services.kanidmSso.email.enable;
           # The module's generated server.toml, as kanidm.service is started with.
           serverConfigFile = builtins.head (
             builtins.match ".* -c ([^ ]+).*" config.systemd.services.kanidm.serviceConfig.ExecStart
           );
         in
         {
-          systemd.services.kanidm-branding = {
-            description = "Apply Kanidm domain display name and logo";
+          systemd.services.kanidm-domain-settings = {
+            description = "Apply Kanidm domain settings (account recovery, display name, logo)";
             # `kanidm login` below dials the public origin (see the matching
             # note on kanidm-inactive-clients), so this needs name resolution
             # up, not just kanidm.service. Ordering only after kanidm.service
@@ -830,9 +860,12 @@ in
             ];
             requires = [ "kanidm.service" ];
             wants = [ "network-online.target" ];
-            # Re-apply whenever Kanidm (re)starts, and when the branding changes.
+            # Re-apply whenever Kanidm (re)starts, and when the settings change.
             wantedBy = [ "kanidm.service" ];
             restartTriggers = [
+              recovery
+            ]
+            ++ lib.optionals (branding != null) [
               branding.displayName
               branding.image
             ];
@@ -842,7 +875,7 @@ in
             ];
             # Retry for the same reason as kanidm-inactive-clients. Safe to
             # repeat: each attempt recovers `admin` to a fresh random password
-            # and re-applies the same two settings, so a partial run leaves
+            # and re-applies the same settings, so a partial run leaves
             # nothing behind that the next attempt cannot redo.
             unitConfig = {
               StartLimitIntervalSec = "10min";
@@ -855,7 +888,7 @@ in
               RestartSec = "30s";
               User = "kanidm";
               Group = "kanidm";
-              RuntimeDirectory = "kanidm-branding";
+              RuntimeDirectory = "kanidm-domain-settings";
               RuntimeDirectoryMode = "0700";
             };
             script = ''
@@ -867,13 +900,177 @@ in
               KANIDM_PASSWORD=$KANIDM_RECOVER_ACCOUNT_PASSWORD
               export KANIDM_PASSWORD
               kanidm login -D admin >/dev/null
+              kanidm system domain set-allow-account-recovery -D admin ${recovery}
+            ''
+            + lib.optionalString (branding != null) ''
               kanidm system domain set-displayname -D admin ${lib.escapeShellArg branding.displayName}
               kanidm system domain set-image -D admin ${branding.image}
+            ''
+            + ''
               kanidm logout -D admin >/dev/null || true
             '';
           };
         }
-      ))
+      )
+
+      # Outgoing mail. kanidmd only queues messages (credential reset links);
+      # kanidm-mail-sender polls the queue with a service account's API token
+      # and relays them over SMTP. Only one sender may run, or mail is doubled.
+      # See https://kanidm.github.io/kanidm/stable/email_setup.html
+      (
+        let
+          tokenFile = "/var/lib/kanidm/mail-sender-token"; # in the persisted state dir
+          smtpKeys = [
+            "host"
+            "port"
+            "username"
+            "password"
+            "sendingDomain"
+            "ssl"
+          ];
+          smtp = lib.genAttrs smtpKeys (key: config.sops.secrets."homelab/smtp/${key}".path);
+          # Every value is quoted with jq's tojson, whose escapes are all valid
+          # in a TOML basic string, so SMTP passwords need no special care.
+          # homelab/smtp/ssl picks implicit TLS (smtps://, e.g. port 465) or
+          # STARTTLS (smtp://, which the sender always makes TLS-required).
+          writeConfig = pkgs.writeShellScript "kanidm-mail-sender-config" ''
+            set -euo pipefail
+            out="$RUNTIME_DIRECTORY/mail-sender.toml"
+            ${lib.getExe pkgs.jq} -nr \
+              --rawfile token ${tokenFile} \
+              ${lib.concatMapStringsSep " " (key: "--rawfile ${key} ${smtp.${key}}") smtpKeys} \
+              --arg name ${lib.escapeShellArg config.services.kanidmSso.email.displayName} \
+              --arg url ${lib.escapeShellArg config.services.kanidm.server.settings.origin} \
+              --arg replyTo ${lib.escapeShellArg configVars.email.user} \
+              '
+                def clean: gsub("^\\s+|\\s+$"; "");
+                ($ssl | clean | ascii_downcase) as $s
+                | (if ($s == "true" or $s == "1" or $s == "yes" or $s == "on") then "smtps" else "smtp" end) as $scheme
+                | "token = \($token | clean | tojson)",
+                  "instance_display_name = \($name | tojson)",
+                  "instance_url = \($url | tojson)",
+                  "mail_from_address = \("no-reply+sso@\($sendingDomain | clean)" | tojson)",
+                  "mail_reply_to_address = \($replyTo | tojson)",
+                  "mail_relay = \("\($scheme)://\($host | clean):\($port | clean)" | tojson)",
+                  "mail_username = \($username | clean | tojson)",
+                  "mail_password = \($password | clean | tojson)"
+              ' > "$out.tmp"
+            # Root-owned and read-only, as kanidm-mail-sender's startup checks want.
+            chown root:kanidm-mail-sender "$out.tmp"
+            chmod 0440 "$out.tmp"
+            mv "$out.tmp" "$out"
+          '';
+        in
+        lib.mkIf config.services.kanidmSso.email.enable {
+          sops.secrets = lib.genAttrs (map (key: "homelab/smtp/${key}") smtpKeys) (_: { });
+
+          users.users.kanidm-mail-sender = {
+            isSystemUser = true;
+            group = "kanidm-mail-sender";
+          };
+          users.groups.kanidm-mail-sender = { };
+
+          # Creates the `mail-sender` service account, a member of only
+          # idm_message_senders (as Kanidm's docs require), and issues its
+          # read-write API token into tokenFile. Runs as idm_admin, like
+          # provisioning. To replace the token, delete tokenFile and restart
+          # kanidm-mail-sender; old tokens can be listed and revoked with
+          #   kanidm service-account api-token status mail-sender -D idm_admin
+          systemd.services.kanidm-mail-sender-setup = {
+            description = "Create Kanidm's mail-sender service account and API token";
+            # The CLI dials the public origin; see kanidm-inactive-clients.
+            after = [
+              "kanidm.service"
+              "network-online.target"
+              "nss-lookup.target"
+            ];
+            requires = [ "kanidm.service" ];
+            wants = [ "network-online.target" ];
+            path = [
+              config.services.kanidm.package
+              pkgs.jq
+              pkgs.gnugrep
+              pkgs.coreutils
+            ];
+            unitConfig = {
+              StartLimitIntervalSec = "10min";
+              StartLimitBurst = 10;
+            };
+            serviceConfig = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+              Restart = "on-failure";
+              RestartSec = "30s";
+              User = "kanidm";
+              Group = "kanidm";
+              UMask = "0077";
+              RuntimeDirectory = "kanidm-mail-sender-setup";
+              RuntimeDirectoryMode = "0700";
+            };
+            script = ''
+              export HOME="$RUNTIME_DIRECTORY"
+              KANIDM_PASSWORD=$(< ${config.services.kanidm.provision.idmAdminPasswordFile})
+              export KANIDM_PASSWORD
+              kanidm login -D idm_admin >/dev/null
+
+              # The CLI reports most errors but still exits 0, so check results.
+              if ! kanidm service-account get mail-sender -D idm_admin 2>/dev/null | grep -q '^name: mail-sender$'; then
+                echo "Creating service account mail-sender"
+                kanidm service-account create mail-sender "Mail Sender" idm_admins -D idm_admin
+              fi
+              if ! kanidm group list-members idm_message_senders -D idm_admin 2>/dev/null | grep -q '"mail-sender@'; then
+                echo "Adding mail-sender to idm_message_senders"
+                kanidm group add-members idm_message_senders mail-sender -D idm_admin
+                kanidm group list-members idm_message_senders -D idm_admin | grep -q '"mail-sender@'
+              fi
+              if [ ! -s ${tokenFile} ]; then
+                echo "Issuing mail-sender API token"
+                token=$(kanidm service-account api-token generate mail-sender "kanidm-mail-sender" --readwrite -D idm_admin -o json | jq -r '.result // empty')
+                if [ -z "$token" ]; then
+                  echo "Could not generate an API token for mail-sender" >&2
+                  exit 1
+                fi
+                printf '%s\n' "$token" > ${tokenFile}.tmp
+                mv ${tokenFile}.tmp ${tokenFile}
+              fi
+              kanidm logout -D idm_admin >/dev/null || true
+            '';
+          };
+
+          systemd.services.kanidm-mail-sender = {
+            description = "Kanidm mail sender";
+            after = [
+              "kanidm-mail-sender-setup.service"
+              "network-online.target"
+              "nss-lookup.target"
+            ];
+            requires = [ "kanidm-mail-sender-setup.service" ];
+            wants = [ "network-online.target" ];
+            wantedBy = [ "multi-user.target" ];
+            serviceConfig = {
+              # "+": root reads the sops secrets and the token to write the config.
+              ExecStartPre = "+${writeConfig}";
+              # -c: the client config from services.kanidm.client (server URL).
+              ExecStart = "${config.services.kanidm.package}/bin/kanidm-mail-sender -c /etc/kanidm/config -m %t/kanidm-mail-sender/mail-sender.toml";
+              User = "kanidm-mail-sender";
+              Group = "kanidm-mail-sender";
+              RuntimeDirectory = "kanidm-mail-sender";
+              RuntimeDirectoryMode = "0750";
+              Restart = "always";
+              RestartSec = "30s";
+              NoNewPrivileges = true;
+              PrivateTmp = true;
+              ProtectSystem = "strict";
+              ProtectHome = true;
+              ProtectKernelTunables = true;
+              ProtectKernelModules = true;
+              ProtectControlGroups = true;
+              RestrictSUIDSGID = true;
+              LockPersonality = true;
+            };
+          };
+        }
+      )
     ]
   );
 }
