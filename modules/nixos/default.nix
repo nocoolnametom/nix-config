@@ -32,6 +32,7 @@
   ugreen-nas = import ./ugreen-nas.nix;
   whisparr-eros = import ./whisparr-eros.nix;
   work-block = import ./work-block.nix;
+  xhci-recovery = import ./xhci-recovery.nix;
   yubikey = import ./yubikey.nix;
   zsa-udev-rules = import ./zsa-udev-rules.nix;
 }

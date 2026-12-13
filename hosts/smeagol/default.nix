@@ -125,6 +125,18 @@ in
   systemd.services.nzbget.unitConfig.RequiresMountsFor = [ "${stashDir}/data" ];
   systemd.services.nzbget-to-management.unitConfig.RequiresMountsFor = [ "${stashDir}/data" ];
   systemd.services.stash.unitConfig.RequiresMountsFor = [ "${stashDir}/data" ];
+  # The Insignia enclosure is bus-powered and browns out on the USB-A ports;
+  # on 2026-12-13 it crashed the chipset USB controller twice during boot
+  # ("HC died"), leaving every port on it dead and the array unmounted. It is
+  # now behind a powered hub on that controller's USB-C port, where it can
+  # still take minutes to set up (it first appeared 4 min into the 11:18 boot,
+  # after the mounts had given up). This resets the controller if it dies or
+  # the array is missing, and brings up the mounts and services once it shows.
+  services.xhci-recovery = {
+    enable = true;
+    controllers = [ "0000:05:00.0" ]; # AMD 500 Series chipset xHCI
+    devices = [ "/dev/disk/by-label/Insignia" ];
+  };
   systemd.services.stash-video-conversion.unitConfig.RequiresMountsFor = [
     "/var/lib/stash-video-conversion"
   ];
