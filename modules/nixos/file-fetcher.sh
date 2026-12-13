@@ -88,16 +88,26 @@ fetch() {
 		chmod u+w "$trash/$key"
 		mv "$trash/$key" "$dir"
 		chmod 0555 "$dir"
+		if [[ -f $target ]]; then
+			return 0
+		fi
 	fi
 
-	# Same content under an earlier name: rename instead of downloading again.
+	# Same content under another name: reuse it instead of downloading again.
+	# A name another entry still declares is hard-linked, not renamed, so two
+	# entries for one file (same sha256, different names) both keep theirs.
 	if [[ -d $dir ]]; then
 		local existing
 		existing=$(find "$dir" -mindepth 1 -maxdepth 1 -type f -print -quit)
 		if [[ -n $existing ]]; then
-			log "$name: renaming $(basename "$existing") -> $(basename "$target")"
 			chmod u+w "$dir"
-			mv "$existing" "$target"
+			if [[ -n ${declared[$existing]:-} ]]; then
+				log "$name: linking $(basename "$existing") as $(basename "$target")"
+				ln -- "$existing" "$target"
+			else
+				log "$name: renaming $(basename "$existing") -> $(basename "$target")"
+				mv -- "$existing" "$target"
+			fi
 			chmod 0555 "$dir"
 			return 0
 		fi
@@ -147,6 +157,13 @@ fetch() {
 }
 
 # --- 1. fetch downloads, check local files --------------------------------
+
+# Every download target in the manifest, to tell a blob name still in use from
+# a stale one.
+declare -A declared=()
+while IFS= read -r target; do
+	declared[$target]=1
+done < <(jq -r '.files[] | select(.url != null) | .target' "$manifest")
 
 # Fields are joined with the ASCII unit separator: read collapses runs of
 # whitespace delimiters such as tab, which would drop empty fields.
@@ -220,6 +237,18 @@ else
 			chmod 0555 "$trash/$key"
 			# The directory's mtime records when it was trashed, for retention.
 			touch "$trash/$key"
+		else
+			# A declared download can carry extra names (hard links) left from
+			# an entry since renamed or removed; drop those, never the last one.
+			for f in "$dir"/*; do
+				[[ -f $f && -z ${declared[$f]:-} ]] || continue
+				if [[ $(stat -c %h "$f") -gt 1 ]]; then
+					log "removing stale name $f"
+					chmod u+w "$dir"
+					rm -f -- "$f"
+					chmod 0555 "$dir"
+				fi
+			done
 		fi
 	done
 	# Incomplete downloads are not kept: re-declaring one starts it over.
