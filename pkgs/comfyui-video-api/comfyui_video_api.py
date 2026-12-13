@@ -1,4 +1,4 @@
-"""OpenAI-style video generation API in front of a ComfyUI server.
+"""OpenAI-style video generation API in front of one or more ComfyUI servers.
 
 Serves the job-based video API that OpenAI publishes (and LiteLLM and Open
 WebUI follow):
@@ -16,6 +16,11 @@ one used when a start image is given, or both. These placeholders, as whole
 string values, are filled in per request: %PROMPT%, %SEED%, %WIDTH%,
 %HEIGHT%, %FRAMES%, %FPS%, %PREFIX% and (image workflow) %IMAGE%. A model's
 "substitutions" fill in any others it uses (model files, sampler settings).
+
+With several ComfyUI servers ("comfyuiUrls"), each job goes to the one with
+the fewest jobs queued or running, earlier servers first on a tie; a server
+that can't be reached, or rejects the workflow (say, lacking a model file),
+passes the job on to the next. Every server needs the models' files.
 
 A job's id is its ComfyUI prompt id, so jobs survive a restart of this
 service for as long as ComfyUI keeps their history. Standard library only.
@@ -64,30 +69,54 @@ def load_config(path):
             sys.exit(f"model {model_id!r} has neither a workflow nor an imageWorkflow")
         models[model_id] = {**model, "workflow": workflow, "imageWorkflow": image_workflow}
     config["models"] = models
-    config["comfyuiUrl"] = config["comfyuiUrl"].rstrip("/")
+    config["comfyuiUrls"] = [u.rstrip("/") for u in config["comfyuiUrls"]]
+    if not config["comfyuiUrls"]:
+        sys.exit("comfyuiUrls is empty")
     return config
 
 
 # --- ComfyUI client ----------------------------------------------------------
 
 
-def comfy_request(config, path, data=None, headers=None, timeout=60):
-    req = urllib.request.Request(config["comfyuiUrl"] + path, data=data, headers=headers or {})
+class Unreachable(ApiError):
+    def __init__(self, server, error):
+        super().__init__(502, f"Cannot reach ComfyUI at {server}: {error}", "upstream_error")
+
+
+def comfy_request(server, path, data=None, headers=None, timeout=60):
+    req = urllib.request.Request(server + path, data=data, headers=headers or {})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return r.read(), r.headers.get("Content-Type", "")
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", "replace")[:2000]
-        raise ApiError(502, f"ComfyUI returned {e.code} for {path}: {detail}", "upstream_error")
+        raise ApiError(502, f"ComfyUI at {server} returned {e.code} for {path}: {detail}", "upstream_error")
     except (urllib.error.URLError, OSError) as e:
-        raise ApiError(502, f"Cannot reach ComfyUI at {config['comfyuiUrl']}: {e}", "upstream_error")
+        raise Unreachable(server, e)
 
 
-def comfy_json(config, path, payload=None):
+def comfy_json(server, path, payload=None, timeout=60):
     data = None if payload is None else json.dumps(payload).encode()
     headers = {} if payload is None else {"Content-Type": "application/json"}
-    body, _ = comfy_request(config, path, data, headers)
+    body, _ = comfy_request(server, path, data, headers, timeout)
     return json.loads(body)
+
+
+def servers_by_load(config):
+    """Reachable servers, fewest queued or running jobs first (ties keep the configured order)."""
+    loads = []
+    for order, server in enumerate(config["comfyuiUrls"]):
+        try:
+            queue = comfy_json(server, "/queue", timeout=5)
+        except ApiError as e:
+            log(f"skipping {server}: {e.message}")
+            continue
+        loads.append((len(queue.get("queue_running") or []) + len(queue.get("queue_pending") or []), order, server))
+    return [server for _, _, server in sorted(loads)]
+
+
+def log(message):
+    print(message, file=sys.stderr, flush=True)
 
 
 def multipart(fields, files):
@@ -108,13 +137,13 @@ def multipart(fields, files):
     return b"".join(parts), f"multipart/form-data; boundary={boundary}"
 
 
-def upload_image(config, content, content_type):
+def upload_image(server, content, content_type):
     ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp"}.get(content_type, ".png")
     body, ctype = multipart(
         {"type": "input", "overwrite": "true"},
         [("image", f"video-api-{uuid.uuid4().hex}{ext}", content, content_type or "image/png")],
     )
-    result, _ = comfy_request(config, "/upload/image", body, {"Content-Type": ctype})
+    result, _ = comfy_request(server, "/upload/image", body, {"Content-Type": ctype})
     result = json.loads(result)
     name = result["name"]
     return f"{result['subfolder']}/{name}" if result.get("subfolder") else name
@@ -202,6 +231,16 @@ class Jobs:
         with self.lock:
             return dict(self.jobs.get(job_id) or {})
 
+    def set_server(self, job_id, server):
+        with self.lock:
+            if job_id in self.jobs:
+                self.jobs[job_id]["server"] = server
+
+
+def public(job):
+    """A job as clients see it, without the server it runs on."""
+    return {k: v for k, v in job.items() if k != "server"}
+
 
 def create_video(config, jobs, fields, files):
     models = config["models"]
@@ -222,12 +261,10 @@ def create_video(config, jobs, fields, files):
 
     image = files.get("input_reference")
     workflow = model["workflow"]
-    image_name = None
     if image:
         if model["imageWorkflow"] is None:
             raise ApiError(400, f"model {model_id!r} does not take a start image")
         workflow = model["imageWorkflow"]
-        image_name = upload_image(config, image[0], image[1])
     elif workflow is None:
         raise ApiError(400, f"model {model_id!r} only makes videos from a start image; send one as input_reference")
 
@@ -242,14 +279,30 @@ def create_video(config, jobs, fields, files):
         "%FPS%": int(model.get("fps", 24)),
         "%PREFIX%": config.get("outputPrefix", "video/api") + "-" + model_id,
     }
-    if image_name:
-        values["%IMAGE%"] = image_name
 
-    result = comfy_json(config, "/prompt", {"prompt": fill(workflow, values), "client_id": "comfyui-video-api"})
-    if result.get("node_errors"):
-        raise ApiError(400, f"ComfyUI rejected the workflow: {json.dumps(result['node_errors'])[:2000]}")
+    servers = servers_by_load(config)
+    if not servers:
+        raise ApiError(502, f"no ComfyUI server can be reached ({', '.join(config['comfyuiUrls'])})", "upstream_error")
+    errors = []
+    for server in servers:
+        try:
+            if image:
+                values["%IMAGE%"] = upload_image(server, image[0], image[1])
+            result = comfy_json(server, "/prompt", {"prompt": fill(workflow, values), "client_id": "comfyui-video-api"})
+            if result.get("node_errors"):
+                raise ApiError(400, f"ComfyUI at {server} rejected the workflow: {json.dumps(result['node_errors'])[:2000]}")
+            break
+        except ApiError as e:
+            # Unreachable now, or without this model's files: try the next one.
+            log(f"{model_id}: {e.message}")
+            errors.append(e)
+    else:
+        last = errors[-1]
+        raise ApiError(last.status, "; ".join(e.message for e in errors)[:4000], last.code)
+    log(f"{model_id}: job {result['prompt_id']} on {server}")
     job = {
         "id": result["prompt_id"],
+        "server": server,
         "object": "video",
         "model": model_id,
         "status": "queued",
@@ -259,7 +312,7 @@ def create_video(config, jobs, fields, files):
         "size": f"{width}x{height}",
     }
     jobs.add(job)
-    return job
+    return public(job)
 
 
 def output_file(entry):
@@ -273,10 +326,31 @@ def output_file(entry):
     return None
 
 
+def find_job(config, jobs, job_id):
+    """The server running a job and its ComfyUI history entry (None while unfinished)."""
+    known = jobs.get(job_id).get("server")
+    # A job this process didn't start (or forgot after a restart): ask every server.
+    candidates = [known] if known else config["comfyuiUrls"]
+    for server in candidates:
+        try:
+            entry = comfy_json(server, f"/history/{urllib.parse.quote(job_id)}").get(job_id)
+            if entry:
+                return server, entry
+            queue = comfy_json(server, "/queue")
+        except Unreachable:
+            if known:
+                raise
+            continue
+        items = (queue.get("queue_running") or []) + (queue.get("queue_pending") or [])
+        if known or any(item[1] == job_id for item in items):
+            jobs.set_server(job_id, server)
+            return server, None
+    raise ApiError(404, f"no video job {job_id!r}", "not_found")
+
+
 def get_video(config, jobs, job_id):
-    job = jobs.get(job_id) or {"id": job_id, "object": "video", "created_at": int(time.time())}
-    history = comfy_json(config, f"/history/{urllib.parse.quote(job_id)}")
-    entry = history.get(job_id)
+    job = public(jobs.get(job_id)) or {"id": job_id, "object": "video", "created_at": int(time.time())}
+    server, entry = find_job(config, jobs, job_id)
     if entry:
         status = entry.get("status") or {}
         if status.get("status_str") == "error":
@@ -289,7 +363,7 @@ def get_video(config, jobs, job_id):
             if output_file(entry) is None:
                 return {**job, "status": "failed", "error": {"code": "no_output", "message": "the workflow saved no video"}}
             return {**job, "status": "completed", "progress": 100, "completed_at": int(time.time())}
-    queue = comfy_json(config, "/queue")
+    queue = comfy_json(server, "/queue")
     if any(item[1] == job_id for item in queue.get("queue_running") or []):
         return {**job, "status": "in_progress", "progress": 50}
     if any(item[1] == job_id for item in queue.get("queue_pending") or []):
@@ -299,16 +373,15 @@ def get_video(config, jobs, job_id):
     raise ApiError(404, f"no video job {job_id!r}", "not_found")
 
 
-def video_content(config, job_id):
-    history = comfy_json(config, f"/history/{urllib.parse.quote(job_id)}")
-    entry = history.get(job_id)
+def video_content(config, jobs, job_id):
+    server, entry = find_job(config, jobs, job_id)
     item = output_file(entry) if entry else None
     if item is None:
         raise ApiError(404, f"video job {job_id!r} has no finished video", "not_found")
     query = urllib.parse.urlencode(
         {"filename": item["filename"], "subfolder": item.get("subfolder", ""), "type": item.get("type", "output")}
     )
-    body, _ = comfy_request(config, f"/view?{query}", timeout=300)
+    body, _ = comfy_request(server, f"/view?{query}", timeout=300)
     ext = os.path.splitext(item["filename"])[1].lower()
     return body, VIDEO_EXTENSIONS.get(ext, "application/octet-stream")
 
@@ -350,7 +423,7 @@ def make_handler(config, jobs):
                 if method == "GET" and len(parts) == 2 and parts[0] == "videos":
                     return self.send(200, get_video(config, jobs, parts[1]))
                 if method == "GET" and len(parts) == 3 and parts[0] == "videos" and parts[2] == "content":
-                    body, ctype = video_content(config, parts[1])
+                    body, ctype = video_content(config, jobs, parts[1])
                     return self.send(200, body, ctype)
                 raise ApiError(404, f"no route for {method} {self.path}", "not_found")
             except ApiError as e:
@@ -372,7 +445,7 @@ def main():
         sys.exit("usage: comfyui-video-api <config.json>")
     config = load_config(sys.argv[1])
     server = ThreadingHTTPServer((config.get("listen", "127.0.0.1"), int(config.get("port", 8190))), make_handler(config, Jobs()))
-    print(f"serving {', '.join(config['models'])} on {server.server_address}, ComfyUI at {config['comfyuiUrl']}", flush=True)
+    print(f"serving {', '.join(config['models'])} on {server.server_address}, ComfyUI at {', '.join(config['comfyuiUrls'])}", flush=True)
     server.serve_forever()
 
 

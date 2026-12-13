@@ -59,6 +59,7 @@
     "hosts/common/optional/gpg-agent.nix"
     "hosts/common/optional/services/comin.nix" # follows this repo's main branch from GitHub and switches to it
     "hosts/common/optional/services/lemonade.nix" # Lemonade wiring: catalog, keys, snapshots
+    "hosts/common/optional/services/comfyui-rocm.nix" # ComfyUI render worker for smeagol's video API
     "hosts/common/optional/services/openssh.nix"
     "hosts/common/optional/services/agent-target.nix" # SSH account for the homelab's agents (training jobs)
     "hosts/common/optional/services/systemd-failure-pushover.nix"
@@ -239,6 +240,14 @@
   # and jobs that outlive a card (`systemd-run --user`), capped at 64G of
   # system memory so Lemonade keeps room. GPU allocations on this unified-memory
   # APU may not count against that cap: size runs with Lemonade's models in mind.
+  # A second ComfyUI for comfyui-video-api (on smeagol), which sends jobs to
+  # whichever of the two is less busy. Slower per clip than smeagol's 3080 but
+  # holds whole 14B video models in memory; its files come from my-sd-models'
+  # machineModels/bill.nix. A video job holds about 30 GB beside Lemonade's
+  # models while loaded.
+  services.comfyui-rocm.enable = true;
+  services.systemd-failure-alert.additional-services = [ "comfyui-rocm" ];
+
   services.agent-target = {
     groups = [
       "render"

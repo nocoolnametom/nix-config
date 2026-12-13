@@ -112,6 +112,12 @@
       "/var/lib/chrony"
       "/var/lib/comin"
       {
+        directory = "/var/lib/comfyui-rocm";
+        user = "comfyui-rocm";
+        group = "comfyui-rocm";
+        mode = "0750";
+      }
+      {
         directory = "/var/lib/fail2ban";
         mode = "0750";
       }
@@ -123,6 +129,7 @@
       "/var/lib/NetworkManager"
       "/var/lib/nixos"
       "/var/lib/nixpkgs-downgrade-guard"
+      "/var/lib/stable-diffusion"
       "/var/lib/systemd"
     ];
     files = [

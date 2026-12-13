@@ -366,6 +366,12 @@ in
   services.comfyui.fetchModels = true;
   services.comfyui-video-api = {
     enable = true;
+    # This host's ComfyUI first, then bill's (services.comfyui-rocm), which
+    # takes jobs while this one is busy.
+    comfyuiUrls = [
+      "http://127.0.0.1:${toString config.services.comfyui.docker.port}"
+      "http://bill.${configVars.homeLanDomain}:8188"
+    ];
     # Wan 2.2 14B image-to-video: the "fast move" lightning merges (4 steps,
     # cfg 1) with the DR34ML4Y motion LoRAs. Image-only, 16 fps. Needs ~31 GB
     # of RAM beside ComfyUI, so empty InvokeAI's model cache if both are busy.

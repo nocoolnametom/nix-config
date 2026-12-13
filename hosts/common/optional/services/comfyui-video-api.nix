@@ -86,7 +86,7 @@ let
       inherit (cfg)
         listen
         port
-        comfyuiUrl
+        comfyuiUrls
         outputPrefix
         ;
       models = lib.mapAttrs (
@@ -124,10 +124,15 @@ in
       default = 8190;
     };
 
-    comfyuiUrl = lib.mkOption {
-      type = lib.types.str;
-      default = "http://127.0.0.1:${toString (config.services.comfyui.docker.port or 8188)}";
-      description = "ComfyUI server that renders the videos.";
+    comfyuiUrls = lib.mkOption {
+      type = lib.types.nonEmptyListOf lib.types.str;
+      default = [ "http://127.0.0.1:${toString (config.services.comfyui.docker.port or 8188)}" ];
+      description = ''
+        ComfyUI servers that render the videos, each holding every model's
+        files. A job goes to the one with the fewest jobs queued or running,
+        earlier ones first on a tie; one that can't be reached or rejects the
+        workflow passes the job on.
+      '';
     };
 
     outputPrefix = lib.mkOption {
