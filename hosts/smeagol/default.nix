@@ -385,8 +385,11 @@ in
         imageWorkflow = "${pkgs.comfyui-video-api.workflows}/wan22-i2v-a14b.json";
         fps = 16;
         sizeMultiple = 16;
-        # A 5 s clip at this size peaks at 7.9 GB of the 3080's 10 GB.
+        # At this size a 5 s clip peaks at 7.9 GB of the 3080's 10 GB and a
+        # 7 s one at 7.2 GB (~15 min here, ~40 on bill); clips past ~7 s
+        # lose contrast and detail.
         maxPixels = 832 * 656;
+        maxSeconds = 7;
         # The nodes whose model input the prompt LoRAs go in front of.
         loraNodes = {
           high = "104";

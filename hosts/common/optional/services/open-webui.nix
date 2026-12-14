@@ -333,9 +333,9 @@ in
     # connection itself has no environment variable; add it once under
     # Admin > Settings > Videos (OpenAI type, http://<smeagol>:8190/v1).
     ENABLE_VIDEO_GENERATION = "true";
-    # A 5 s 1280x704 Wan 2.2 render can pass the 15-minute default when the
-    # models first load or the GPU is shared.
-    VIDEO_GENERATION_TIMEOUT = "1800";
+    # Wan 2.2 14B renders are slow: a 7 s clip takes ~15 min on smeagol and
+    # ~40 min on bill, which takes jobs while smeagol is busy.
+    VIDEO_GENERATION_TIMEOUT = "3600";
     ENABLE_SUBAGENTS = "true";
     SUBAGENTS_BACKGROUND_ENABLED = "true";
     AUDIO_STT_ENGINE = "";
