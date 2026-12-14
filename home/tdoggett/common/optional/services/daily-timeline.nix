@@ -28,8 +28,28 @@
 #       yesterday and writes
 #         <dir>/wakatime/YYYY-MM-DD.durations.json   (as WakaTime returns it)
 #         <dir>/wakatime/YYYY-MM-DD.spans.json       (heartbeats folded into
-#                                                     project+branch spans)
+#                                                     spans, one track per
+#                                                     activity)
+#         <dir>/wakatime/YYYY-MM-DD.heartbeats.json  (as WakaTime returns it,
+#                                                     kept `keepRawDays` days)
 #       Run `daily-timeline-wakatime 2026-12-10` by hand to (re)fetch a day.
+#
+#       Reading the spans:
+#         WakaTime records more than the editor: Slack, Zoom, terminals and
+#         Claude sessions arrive as heartbeats whose `entity` is a window
+#         title. It stamps those with whatever project and branch it saw
+#         last, so on them project and branch mean nothing. The spans
+#         therefore run in parallel tracks:
+#           file heartbeats    one track per activity + project + branch
+#           everything else    one track per activity (meeting,
+#                              communicating, ...), no project or branch
+#         Tracks overlap on purpose (a meeting and a commit at the same
+#         time are two spans). Within a track, `gapMinutes` of silence ends
+#         a span; switching windows does not. `what` lists the files or
+#         window titles seen, most frequent first.
+#
+#       Reading the durations: an "Unknown Project" item that starts at
+#       midnight and runs for hours is a session left open, not work.
 #
 #  What the hook leaves out
 #
@@ -144,26 +164,34 @@ let
     exit 0
   '';
 
-  # Heartbeats -> spans of continuous work on one project+branch. A new span
-  # starts when the project or branch changes, or after $gap seconds of
-  # silence.
+  # Heartbeats -> spans, in parallel tracks (see "Reading the spans" above).
+  # Only heartbeats on files keep their project and branch. Within a track a
+  # new span starts after $gap seconds of silence.
   spansFilter = pkgs.writeText "daily-timeline-spans.jq" ''
-    [.data[] | select(.time != null)] | sort_by(.time)
-    | reduce .[] as $h ([];
-        if length > 0
-           and .[-1].project == $h.project and .[-1].branch == $h.branch
-           and ($h.time - .[-1].end) <= $gap
-        then .[-1].end = $h.time | .[-1].heartbeats += 1
-             | .[-1].files = (.[-1].files + [$h.entity] | unique)
-        else . + [{project: $h.project, branch: $h.branch, start: $h.time, end: $h.time,
-                   heartbeats: 1, files: [$h.entity]}]
-        end)
+    def isfile: (.type == "file") or (.type == null and ((.entity // "") | startswith("/")));
+    [.data[] | select(.time != null)
+      | (isfile) as $f
+      | {time, entity, file: $f,
+         key: (if $f then [(.category // "coding"), .project, .branch]
+               else [(.category // "unknown"), null, null] end)}]
+    | group_by(.key)
+    | map(sort_by(.time)
+        | reduce .[] as $h ([];
+            if length > 0 and ($h.time - .[-1].end) <= $gap
+            then .[-1].end = $h.time | .[-1].seen += [$h]
+            else . + [{key: $h.key, start: $h.time, end: $h.time, seen: [$h]}]
+            end))
+    | (add // [])
+    | sort_by(.start)
     | map({
         start: (.start | floor | todate), end: (.end | floor | todate),
         minutes: (((.end - .start) / 60) | round),
-        project, branch, heartbeats,
-        files: (.files | map(select(. != null) | split("/") | .[-1]) | unique | .[0:8])
-      })
+        activity: .key[0], project: .key[1], branch: .key[2],
+        heartbeats: (.seen | length),
+        what: (.seen | map(select(.entity != null)
+                           | if .file then (.entity | split("/") | .[-1]) else .entity end)
+               | group_by(.) | sort_by(-length) | map(.[0]) | .[0:8])
+      } | with_entries(select(.value != null)))
   '';
 
   wakatimeFetch = pkgs.writeShellApplication {
@@ -172,12 +200,14 @@ let
       pkgs.curl
       pkgs.jq
       pkgs.coreutils
+      pkgs.findutils
     ];
     text = ''
       api=${lib.escapeShellArg cfg.wakatime.apiUrl}
       out=${lib.escapeShellArg cfg.dir}/wakatime
       token_file=${lib.escapeShellArg cfg.wakatime.tokenFile}
       gap=${toString (cfg.wakatime.gapMinutes * 60)}
+      keep_raw_days=${toString cfg.wakatime.keepRawDays}
 
       # At login and after a rebuild this agent starts together with the one
       # that decrypts the secrets, so give the token a moment to appear.
@@ -216,11 +246,17 @@ let
         if get "heartbeats?date=$day" >"$tmp/heartbeats" &&
           jq --argjson gap "$gap" -f ${spansFilter} "$tmp/heartbeats" >"$tmp/spans"; then
           mv "$tmp/spans" "$out/$day.spans.json"
+          if [ "$keep_raw_days" -gt 0 ]; then
+            mv "$tmp/heartbeats" "$out/$day.heartbeats.json"
+          fi
         else
           echo "$(date '+%F %T') wakatime: heartbeats for $day failed" >&2
           failed=1
         fi
       done
+
+      # Raw heartbeats are only for checking the spans; drop the old ones.
+      find "$out" -name '*.heartbeats.json' -mtime "+$keep_raw_days" -delete
       exit "$failed"
     '';
   };
@@ -326,6 +362,15 @@ in
         type = lib.types.ints.positive;
         default = 15;
         description = "Silence longer than this ends a span of work.";
+      };
+      keepRawDays = lib.mkOption {
+        type = lib.types.ints.unsigned;
+        default = 7;
+        description = ''
+          Days to keep each day's raw heartbeats next to the spans, to check
+          the spans against. They hold every window title WakaTime saw. 0
+          keeps none.
+        '';
       };
     };
 
