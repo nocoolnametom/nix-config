@@ -185,10 +185,19 @@ let
       ${lib.concatStrings (
         lib.mapAttrsToList (name: repo: ''
           if [ -d ${name}/.git ]; then
-            # Remote-tracking refs only: local branches and the cards'
-            # worktrees are left alone, so this is safe while cards run.
+            # The cards' worktrees and their branches are left alone, so this
+            # is safe while cards run.
             if git -C ${name} fetch --prune --quiet origin; then
               echo "hermes-projects-sync: ${name}: fetched ($(git -C ${name} rev-parse --short origin/${repo.branch}))"
+              # New card worktrees branch from the clone's own checkout, so it
+              # follows origin: fast-forward only, and only while it is on the
+              # tracked branch with no local changes. Otherwise cards start
+              # on whatever that branch was when the clone was made.
+              if [ "$(git -C ${name} branch --show-current)" = ${repo.branch} ] \
+                && [ -z "$(git -C ${name} status --porcelain --untracked-files=no)" ]; then
+                git -C ${name} merge --ff-only --quiet origin/${repo.branch} \
+                  || echo "hermes-projects-sync: ${name}: could not fast-forward ${repo.branch}" >&2
+              fi
             else
               echo "hermes-projects-sync: ${name}: fetch failed" >&2
               status=1
