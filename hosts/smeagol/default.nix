@@ -142,6 +142,12 @@ in
   systemd.services.stash-video-conversion.unitConfig.RequiresMountsFor = [
     "/var/lib/stash-video-conversion"
   ];
+  # When RAM runs out, kill a HandBrake encode (it retries next cycle) rather
+  # than ComfyUI, which holds ~30 GB for a video render. On 2026-12-14 a deploy
+  # restarted both transcoders mid-render; their two encodes took 28 GB and the
+  # kernel killed ComfyUI, losing its queue.
+  systemd.services.nzbget-to-management.serviceConfig.OOMScoreAdjust = 500;
+  systemd.services.stash-video-convert.serviceConfig.OOMScoreAdjust = 500;
 
   users.groups.media = { };
   users.users."${configVars.username}".extraGroups = [
