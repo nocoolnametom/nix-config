@@ -1,11 +1,11 @@
 """Install Nix-declared tools into a running Open WebUI, attach them to models,
-and set the models' capabilities.
+and set the models' capabilities and system prompts.
 
 Run with Open WebUI's own Python and environment (same DATA_DIR and database),
 after the server is up. Nix's changes land unless the web UI changed the same
 thing: a tool edited in the UI keeps its code, a tool removed from a model in
-the UI stays removed, and a capability switched in the UI after Nix set it
-keeps the UI's value. What Nix last wrote is recorded in
+the UI stays removed, and a capability or system prompt changed in the UI
+after Nix set it keeps the UI's value. What Nix last wrote is recorded in
 $DATA_DIR/nix-declared-tools.json.
 
 Argument: a JSON file with
@@ -17,6 +17,7 @@ Argument: a JSON file with
               name -> bool for every chat model, those Lemonade labels
               `vision`, those it doesn't, and per model id (applied in that
               order, later winning)
+  systemPrompts: model id -> system prompt
 """
 
 import asyncio
@@ -248,6 +249,32 @@ async def set_capabilities(wanted, state):
         del written[model_id]
 
 
+async def set_system_prompts(wanted, state):
+    from open_webui.internal.db import get_async_db_context
+    from open_webui.models.models import Model
+
+    written = state["systemPrompts"]  # model id -> sha of what Nix last wrote
+    for model_id, text in sorted(wanted.items()):
+        async with get_async_db_context() as session:
+            model = await session.get(Model, model_id)
+            if model is None:
+                log(f"system prompt: {model_id} has no settings in Open WebUI yet; skipped")
+                continue
+            params = dict(model.params or {})
+            current = params.get("system") or ""
+            if model_id in written and sha(current) != written[model_id]:
+                continue  # edited in the web UI since Nix set it
+            written[model_id] = sha(text)
+            if current != text:
+                params["system"] = text
+                model.params = params
+                model.updated_at = int(time.time())
+                await session.commit()
+                log(f"system prompt: {model_id}: set")
+    for model_id in [m for m in written if m not in wanted]:
+        del written[model_id]  # no longer declared: the stored prompt stays as it is
+
+
 async def main(cfg):
     from open_webui.models.users import Users
 
@@ -260,6 +287,7 @@ async def main(cfg):
     state.setdefault("tools", {})
     state.setdefault("attached", {})
     state.setdefault("capabilities", {})
+    state.setdefault("systemPrompts", {})
 
     owner = await Users.get_super_admin_user()
     if owner is None:
@@ -284,6 +312,7 @@ async def main(cfg):
         await attach(tool["id"], targets, state)
 
     await set_capabilities(wanted_capabilities(cfg, vision, unknown), state)
+    await set_system_prompts(cfg.get("systemPrompts") or {}, state)
 
     tmp = state_file + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:

@@ -372,6 +372,10 @@ in
       "http://127.0.0.1:${toString config.services.comfyui.docker.port}"
       "http://bill.${configVars.homeLanDomain}:8188"
     ];
+    # Open WebUI asks for its default model (the 5B), which has no training on
+    # adult content; image-to-video goes to the 14B below instead, text-only
+    # requests stay on the 5B.
+    models."wan2.2-ti2v-5b".imageModel = "wan2.2-i2v-a14b-fast-move";
     # Wan 2.2 14B image-to-video: the "fast move" lightning merges (4 steps,
     # cfg 1) with the DR34ML4Y motion LoRAs. Image-only, 16 fps. Needs ~31 GB
     # of RAM beside ComfyUI, so empty InvokeAI's model cache if both are busy.
@@ -391,6 +395,47 @@ in
         "%SPLIT_STEP%" = 2;
         "%CFG%" = 1.0;
       };
+      # Position LoRAs (my-sd-models loras.wan22-i2v) on top of DR34ML4Y,
+      # chosen by the prompt's wording; the first match wins.
+      loraNodes = {
+        high = "104";
+        low = "103";
+      };
+      promptLoras = [
+        {
+          match = [
+            "reverse[ -]?cowgirl"
+            "r3v3rs3_c0wg1rl"
+          ];
+          trigger = "r3v3rs3_c0wg1rl";
+          loras.high = "wan22.r3v3rs3_c0wg1rl-14b-High-i2v_e70.safetensors";
+          loras.low = "wan22.r3v3rs3_c0wg1rl-14b-Low-i2v_e70.safetensors";
+          strength = 0.8;
+        }
+        {
+          match = [
+            "cowgirl"
+            "c0wg1rl"
+            "straddl"
+            "rid(es|ing) (him|his)"
+          ];
+          loras.high = "Wan22-I2V-HIGH-Hip_Slammin_Assertive_Cowgirl.safetensors";
+          loras.low = "Wan22-I2V-LOW-Hip_Slammin_Assertive_Cowgirl.safetensors";
+          strength = 0.8;
+        }
+        {
+          match = [
+            "from behind"
+            "doggy"
+            "d0gg1e"
+            "sfbehind"
+          ];
+          trigger = "sfbehind";
+          loras.high = "sfbehind_v2.1_high_noise.safetensors";
+          loras.low = "sfbehind_v2.1_low_noise.safetensors";
+          strength = 0.8;
+        }
+      ];
     };
   };
 

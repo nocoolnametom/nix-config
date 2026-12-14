@@ -30,6 +30,58 @@ let
         default = null;
         description = "Workflow used when a start image is given (adds %IMAGE%, a ComfyUI input file name). Null: no image-to-video.";
       };
+      imageModel = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "wan2.2-i2v-a14b";
+        description = ''
+          Another model, by id, that takes this model's requests that come with
+          a start image (with its own workflow, fps and limits), so a client's
+          default model can send image-to-video to a stronger model.
+        '';
+      };
+      loraNodes = lib.mkOption {
+        type = lib.types.attrsOf lib.types.str;
+        default = { };
+        example = {
+          high = "104";
+          low = "103";
+        };
+        description = ''
+          Where promptLoras go, by slot name: the workflow node whose `model`
+          input each slot's LoRA is put in front of.
+        '';
+      };
+      promptLoras = lib.mkOption {
+        type = lib.types.listOf (
+          lib.types.submodule {
+            options = {
+              match = lib.mkOption {
+                type = lib.types.nonEmptyListOf lib.types.str;
+                description = "Regexes (Python, case-insensitive); the rule applies when any is in the prompt.";
+              };
+              trigger = lib.mkOption {
+                type = lib.types.nullOr lib.types.str;
+                default = null;
+                description = "The LoRA's trigger word, put at the start of the prompt when it isn't already in it.";
+              };
+              loras = lib.mkOption {
+                type = lib.types.attrsOf lib.types.str;
+                description = "LoRA file by slot name (see loraNodes).";
+              };
+              strength = lib.mkOption {
+                type = lib.types.float;
+                default = 1.0;
+              };
+            };
+          }
+        );
+        default = [ ];
+        description = ''
+          LoRAs added by what the prompt asks for. Only the first rule that
+          matches applies, so list the more specific ones first.
+        '';
+      };
       substitutions = lib.mkOption {
         type = lib.types.attrsOf (
           lib.types.oneOf [
@@ -101,10 +153,13 @@ let
             sizeMultiple
             frameMultiple
             substitutions
+            loraNodes
+            promptLoras
             ;
         }
         // lib.optionalAttrs (m.workflow != null) { workflow = "${m.workflow}"; }
         // lib.optionalAttrs (m.imageWorkflow != null) { imageWorkflow = "${m.imageWorkflow}"; }
+        // lib.optionalAttrs (m.imageModel != null) { inherit (m) imageModel; }
       ) cfg.models;
     }
   );
@@ -174,6 +229,18 @@ in
     ++ lib.mapAttrsToList (id: m: {
       assertion = m.workflow != null || m.imageWorkflow != null;
       message = "services.comfyui-video-api.models.${id} needs a workflow or an imageWorkflow.";
+    }) cfg.models
+    ++ lib.mapAttrsToList (id: m: {
+      assertion =
+        m.imageModel == null
+        || (cfg.models ? ${m.imageModel} && cfg.models.${m.imageModel}.imageWorkflow != null);
+      message = "services.comfyui-video-api.models.${id}.imageModel names no model with an imageWorkflow.";
+    }) cfg.models
+    ++ lib.mapAttrsToList (id: m: {
+      assertion = lib.all (
+        r: lib.all (slot: m.loraNodes ? ${slot}) (lib.attrNames r.loras)
+      ) m.promptLoras;
+      message = "services.comfyui-video-api.models.${id}.promptLoras uses a slot not in its loraNodes.";
     }) cfg.models;
 
     systemd.services.comfyui-video-api = {

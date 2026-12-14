@@ -134,6 +134,7 @@ let
       }) lemonadeCloudProviders;
       healthUrl = "http://127.0.0.1:${toString config.services.open-webui.port}/health";
       capabilities = config.services.open-webui.modelCapabilities;
+      systemPrompts = config.services.open-webui.modelSystemPrompts;
     }
   );
   capabilitiesDeclared = lib.any (v: v != { }) (
@@ -141,7 +142,11 @@ let
   );
   runDeclaredTools =
     config.services.open-webui.enable
-    && (config.services.open-webui.declaredTools != { } || capabilitiesDeclared);
+    && (
+      config.services.open-webui.declaredTools != { }
+      || capabilitiesDeclared
+      || config.services.open-webui.modelSystemPrompts != { }
+    );
 in
 {
   imports = [
@@ -239,6 +244,14 @@ in
             description = "Capabilities by Open WebUI model id, applied after the others.";
           };
         };
+      # System prompts (Workspace > Models > System Prompt), set the same way
+      # as the capabilities above: a prompt edited in the UI after Nix set it
+      # is kept, and models without settings yet are skipped.
+      options.services.open-webui.modelSystemPrompts = lib.mkOption {
+        type = lib.types.attrsOf lib.types.str;
+        default = { };
+        description = "System prompt by Open WebUI model id.";
+      };
     }
   ];
 

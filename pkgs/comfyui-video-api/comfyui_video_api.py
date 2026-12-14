@@ -16,6 +16,14 @@ one used when a start image is given, or both. These placeholders, as whole
 string values, are filled in per request: %PROMPT%, %SEED%, %WIDTH%,
 %HEIGHT%, %FRAMES%, %FPS%, %PREFIX% and (image workflow) %IMAGE%. A model's
 "substitutions" fill in any others it uses (model files, sampler settings).
+A model's "imageModel" names another model that takes its requests that come
+with a start image.
+
+A model's "promptLoras" add LoRAs by what the prompt asks for: the first rule
+with a "match" regex (case-insensitive) found in the prompt puts a
+LoraLoaderModelOnly for each of its "loras" (slot -> file) in front of the
+model input of the node "loraNodes" names for that slot, and starts the
+prompt with the rule's "trigger" word if the prompt lacks it.
 
 With several ComfyUI servers ("comfyuiUrls"), each job goes to the one with
 the fewest jobs queued or running, earlier servers first on a tie; a server
@@ -33,6 +41,7 @@ import email.policy
 import json
 import os
 import random
+import re
 import sys
 import threading
 import time
@@ -242,12 +251,38 @@ def public(job):
     return {k: v for k, v in job.items() if k != "server"}
 
 
+def prompt_lora_rule(model, prompt):
+    """The first of the model's promptLoras whose match is in the prompt, if any."""
+    for rule in model.get("promptLoras", []):
+        if any(re.search(pattern, prompt, re.IGNORECASE) for pattern in rule["match"]):
+            return rule
+    return None
+
+
+def add_loras(graph, model, rule):
+    """Put the rule's LoRAs in front of the model input of each slot's node."""
+    for slot, lora in sorted(rule["loras"].items()):
+        target = graph[model["loraNodes"][slot]]["inputs"]
+        node_id = f"prompt-lora-{slot}"
+        graph[node_id] = {
+            "class_type": "LoraLoaderModelOnly",
+            "inputs": {"model": target["model"], "lora_name": lora, "strength_model": rule.get("strength", 1.0)},
+        }
+        target["model"] = [node_id, 0]
+    return graph
+
+
 def create_video(config, jobs, fields, files):
     models = config["models"]
     model_id = fields.get("model") or config.get("defaultModel") or next(iter(models))
     model = models.get(model_id)
     if model is None:
         raise ApiError(404, f"unknown model {model_id!r}; available: {', '.join(models)}", "model_not_found")
+    image = files.get("input_reference")
+    if image and model.get("imageModel"):
+        # Requests with a start image go to the model named for them.
+        model_id = model["imageModel"]
+        model = models[model_id]
     prompt = (fields.get("prompt") or "").strip()
     if not prompt:
         raise ApiError(400, "prompt is required")
@@ -259,7 +294,6 @@ def create_video(config, jobs, fields, files):
         raise ApiError(400, f"seconds must be a number, got {seconds!r}")
     width, height = parse_size(fields.get("size") or model.get("defaultSize", "832x480"), model)
 
-    image = files.get("input_reference")
     workflow = model["workflow"]
     if image:
         if model["imageWorkflow"] is None:
@@ -267,6 +301,13 @@ def create_video(config, jobs, fields, files):
         workflow = model["imageWorkflow"]
     elif workflow is None:
         raise ApiError(400, f"model {model_id!r} only makes videos from a start image; send one as input_reference")
+
+    rule = prompt_lora_rule(model, prompt)
+    if rule:
+        trigger = rule.get("trigger")
+        if trigger and trigger.lower() not in prompt.lower():
+            prompt = f"{trigger}, {prompt}"
+        log(f"{model_id}: prompt LoRAs {', '.join(sorted(rule['loras'].values()))}")
 
     values = {
         # The model's own fixed placeholders (model files, sampler settings).
@@ -288,7 +329,10 @@ def create_video(config, jobs, fields, files):
         try:
             if image:
                 values["%IMAGE%"] = upload_image(server, image[0], image[1])
-            result = comfy_json(server, "/prompt", {"prompt": fill(workflow, values), "client_id": "comfyui-video-api"})
+            graph = fill(workflow, values)
+            if rule:
+                add_loras(graph, model, rule)
+            result = comfy_json(server, "/prompt", {"prompt": graph, "client_id": "comfyui-video-api"})
             if result.get("node_errors"):
                 raise ApiError(400, f"ComfyUI at {server} rejected the workflow: {json.dumps(result['node_errors'])[:2000]}")
             break

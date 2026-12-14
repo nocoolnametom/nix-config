@@ -121,6 +121,16 @@ in
     # my-sd-models' machineLemonadeModels/bill.nix).
     "bill.Qwen4-35B-A3B-dealignai-Q6_K-GGUF"
   ];
+  # How the uncensored chat models should write generate_video prompts (the
+  # text lives in my-sd-models). The dealignai model is skipped until its
+  # settings are saved once in the UI.
+  services.open-webui.modelSystemPrompts = lib.genAttrs [
+    "bill.Qwen4-35B-A3B-Unbound-Q6_K-GGUF"
+    "pool.Qwen4-35B-A3B-Unbound-Q6_K-GGUF"
+    "bill.Huihui-Qwen3.8-27B-abliterated-GGUF-Q6_K"
+    "bill.Qwen4-35B-A3B-dealignai-Q6_K-GGUF"
+    "Inkling-2-Mini-GGUF-uncensored"
+  ] (_: builtins.readFile "${inputs.my-sd-models}/prompts/owu-video-generation.txt");
   # Hermes's "hermesFast" role, as Lemonade lists it (no `user.`).
   services.open-webui.defaultChatModel = lib.removePrefix "user." primaryLLMs.hermesFast;
 

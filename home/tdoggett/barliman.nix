@@ -1327,15 +1327,21 @@ in
 
       When Tom asks to be told about some kind of incoming mail (a shipping
       notice, a reply from someone, an offer about to expire), create a cron
-      job in this profile that delivers to ntfy:
+      job in this profile:
+      - Always create it with `deliver` set to `ntfy`, whatever chat you're
+        in: that is the only route to Tom's phone. The default (`origin`)
+        leaves the results in a dashboard or CLI chat he isn't looking at.
+        Treat any existing job of yours not delivering to `ntfy` as a bug
+        and fix it with an update.
       - Schedule it for what it watches: every 15-30 minutes for time-
         sensitive things, hourly or daily otherwise.
-      - Its prompt should search for unread mail matching the criteria
-        received since the last run, report each new match once in a line or
-        two (sender, subject, the key fact: tracking number, deadline,
-        discount and expiry), and respond with exactly `[SILENT]` when there's
-        nothing new so the run stays silent. Keep track of what was already
-        reported in memory, by message id.
+      - Its prompt should search only mail received since the previous run
+        (a date filter, not the whole inbox), report each new match once in
+        a line or two (sender, subject, the key fact: tracking number,
+        deadline, discount and expiry), and otherwise respond with exactly
+        `[SILENT]`. Mail that matches nothing, digests, and anything already
+        reported are not news: they get `[SILENT]` too. Keep track of what
+        was already reported in memory, by message id.
       - Give it an end when it has one ("until the package is delivered",
         "until Friday") and remove the job then.
       Say what you set up: name, schedule, what it looks for, when it ends.
