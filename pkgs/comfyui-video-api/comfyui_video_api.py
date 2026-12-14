@@ -39,6 +39,7 @@ Usage: comfyui-video-api <config.json>
 import email.parser
 import email.policy
 import json
+import math
 import os
 import random
 import re
@@ -161,6 +162,22 @@ def upload_image(server, content, content_type):
 # --- request handling --------------------------------------------------------
 
 
+def image_size(data):
+    """(width, height) of a PNG or JPEG, or None."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n" and len(data) >= 24:
+        return int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big")
+    if data[:2] == b"\xff\xd8":
+        i = 2
+        while i + 9 < len(data):
+            if data[i] != 0xFF:
+                return None
+            marker, length = data[i + 1], int.from_bytes(data[i + 2 : i + 4], "big")
+            if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
+                return int.from_bytes(data[i + 7 : i + 9], "big"), int.from_bytes(data[i + 5 : i + 7], "big")
+            i += 2 + length
+    return None
+
+
 def parse_size(value, model):
     multiple = int(model.get("sizeMultiple", 32))
     max_side = int(model.get("maxSide", 1280))
@@ -168,9 +185,18 @@ def parse_size(value, model):
         w, h = (int(v) for v in str(value).lower().split("x"))
     except ValueError:
         raise ApiError(400, f"size must be WIDTHxHEIGHT, got {value!r}")
+    # Larger requests keep their shape but shrink to the model's pixel budget.
+    budget = model.get("maxPixels")
+    if budget and w * h > budget:
+        scale = math.sqrt(budget / (w * h))
+        w, h = w * scale, h * scale
+    # Then to the sides' limit, still keeping the shape.
+    if max(w, h) > max_side:
+        scale = max_side / max(w, h)
+        w, h = w * scale, h * scale
 
     def fit(v):
-        return max(multiple, min(max_side, round(v / multiple) * multiple))
+        return max(multiple, int(v // multiple) * multiple)
 
     return fit(w), fit(h)
 
@@ -292,7 +318,10 @@ def create_video(config, jobs, fields, files):
         frames = frames_for(seconds, model)
     except ValueError:
         raise ApiError(400, f"seconds must be a number, got {seconds!r}")
-    width, height = parse_size(fields.get("size") or model.get("defaultSize", "832x480"), model)
+    size = fields.get("size")
+    if not size and image and image_size(image[0]):
+        size = "%dx%d" % image_size(image[0])  # the start image's shape
+    width, height = parse_size(size or model.get("defaultSize", "832x480"), model)
 
     workflow = model["workflow"]
     if image:

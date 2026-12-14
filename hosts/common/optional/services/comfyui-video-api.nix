@@ -113,7 +113,13 @@ let
       defaultSize = lib.mkOption {
         type = lib.types.str;
         default = "832x480";
-        description = "WIDTHxHEIGHT used when a request names no size.";
+        description = "WIDTHxHEIGHT used when a request names no size and has no start image (whose shape is used then).";
+      };
+      maxPixels = lib.mkOption {
+        type = lib.types.nullOr lib.types.ints.positive;
+        default = null;
+        example = 832 * 656;
+        description = "Largest width times height; larger requests are scaled down to it, keeping their shape. Null: no limit beyond maxSide.";
       };
       maxSide = lib.mkOption {
         type = lib.types.ints.positive;
@@ -150,6 +156,7 @@ let
             maxSeconds
             defaultSize
             maxSide
+            maxPixels
             sizeMultiple
             frameMultiple
             substitutions
