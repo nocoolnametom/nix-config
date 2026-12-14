@@ -173,9 +173,10 @@ def image_size(data):
         while i + 9 < len(data):
             if data[i] != 0xFF:
                 return None
-            marker, length = data[i + 1], int.from_bytes(data[i + 2 : i + 4], "big")
+            segment = data[i:i + 9]
+            marker, length = segment[1], int.from_bytes(segment[2:4], "big")
             if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
-                return int.from_bytes(data[i + 7 : i + 9], "big"), int.from_bytes(data[i + 5 : i + 7], "big")
+                return int.from_bytes(segment[7:9], "big"), int.from_bytes(segment[5:7], "big")
             i += 2 + length
     return None
 
