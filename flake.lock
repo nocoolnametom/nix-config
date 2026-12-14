@@ -993,10 +993,10 @@
         ]
       },
       "locked": {
-        "lastModified": 1797278026,
-        "narHash": "sha256-KLCzdj5hhVnQEmqCiD7SuLklVt46ogTyHQKymAYiHqQ=",
+        "lastModified": 1797285257,
+        "narHash": "sha256-2/xeoyqFUZyRveULVG+zM5HXSpfmJ6OymGgsvLIcSXE=",
         "ref": "main",
-        "rev": "dd9a5f3b9e8a2a720164f98ae74214c5b6977665",
+        "rev": "3c85e1a843aee328083bf4825ef2a66c74813c15",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@github.com/nocoolnametom/my-sd-models.git"

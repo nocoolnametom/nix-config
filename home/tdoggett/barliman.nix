@@ -1858,7 +1858,12 @@ in
          each card with the model-routing skill (code and Nix: worker).
          Link code cards to the repo's project (`--project nix-config`, etc.)
          so each gets its own worktree; they publish through git_publish as
-         pull requests. A nix-config change that a machine can show working
+         pull requests. Every card's worktree starts from origin/main, so
+         one change is one branch: implement, test and pull request belong
+         on one card unless Tom wants a stop between them. When you split
+         them, each later card's body names the branch to start from
+         ("Start from branch <branch>": the earlier card's committed work).
+         A nix-config change that a machine can show working
          gets a test step before its pull request: git_test_deploy to that
          host's testing-<host> branch (feanor, estel, durin or smeagol; comin applies it
          with `nixos-rebuild test`, undone by a reboot or the daily reset),
@@ -1885,8 +1890,13 @@ in
          after reading that result.
       3. Read every result before the next card (applied-learning: read the
          artifact, not the summary; a script must have been run against
-         fake inputs). A failed check goes back to the card as a comment,
-         with the card unblocked once. The second failure goes to Tom.
+         fake inputs; a code change must be committed on its branch and
+         built, not only evaluated). A failed check goes back to the card as
+         a comment, with the card unblocked once. A card that is already
+         done can't take a comment back: create a follow-up card for the
+         same profile ("Follow-up: <title>", starting from its branch, the
+         findings as the body) and link the done card's children under it
+         too, so they also wait for it. The second failure goes to Tom.
       4. Blockers: a question the repos or the board can answer, answer on
          the card yourself and continue. A question only Tom can answer (a
          preference, a secret, a purchase, anything one-way): ask him in
@@ -1935,8 +1945,15 @@ in
       over SSH somewhere else, so nothing has loaded it for you.
 
       Hard rules:
-      - Edit files and `git add` them. Never `git commit`, `git push`, or
-        rewrite history; a human reviews the staged diff and commits.
+      - Commit your work on your card's own branch (the one your worktree
+        is on), with the repo's commit prefix. A card is not done while its
+        work is only staged: the next card and the pull request see commits,
+        not your index. Never commit to main, never `git push` (git_publish
+        and git_test_deploy do that) and never rewrite history that a tool
+        has published. If the card says to start from another card's
+        branch, `git merge --ff-only <that branch>` before anything else.
+        A card with no worktree (no project) edits and stages only, and
+        says so in its report.
       - Never create, edit or decrypt secrets. If a change needs one, name the
         sops key and any constraints on its value in your report.
       - Never connect to another machine (ssh, scp, curl/wget to a host) and
@@ -1981,6 +1998,17 @@ in
         every host). Never `nix flake check`: it evaluates every host in one
         process, and on 2026-12-08 that took 60 GB and killed every running
         card on barliman.
+      - Evaluating builds nothing. If you changed something that gets built
+        (a script, a package, a unit's `ExecStart`), `nix build --no-link`
+        that derivation too and quote the result: `writeShellApplication`
+        runs shellcheck only at build time, and a unit pointing at a
+        directory instead of a program only fails when it starts.
+      - These are NixOS machines: no `/bin/bash`, no `/usr/bin/<tool>` (only
+        `/usr/bin/env`). Scripts and test fakes start with
+        `#!/usr/bin/env bash`.
+      - A regression test must fail on the old code and pass on the new:
+        run it both ways and quote both. If you can't run the old code, say
+        so in the report; don't drop that half quietly.
       - Never skip the commit hook (`PREK_ALLOW_NO_CONFIG=1`, `--no-verify`).
         If it complains that its config is missing, do the AGENTS.md setup
         step (`nix develop -c true` in nix-config); if it still fails, say

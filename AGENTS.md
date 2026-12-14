@@ -105,6 +105,22 @@ make check-eval       # evaluates every host in parallel
 - Both checks must pass. A parse check (`nix-instantiate --parse`) is not a substitute. Report the
   commands and their result. If `check-eval` fails only because a host's private inputs can't be fetched
   from where you are, say which host and why.
+- `check-eval` evaluates; it builds nothing. When a change touches something that gets built (a script,
+  a package, a unit's `ExecStart`), also `nix build` that derivation, e.g.
+  `nix build --no-link .#nixosConfigurations.<host>.config.systemd.services.<unit>.serviceConfig.ExecStart`.
+  `writeShellApplication` runs shellcheck at build time, so its errors only show up there.
+- These are NixOS machines: there is no `/bin/bash` or `/usr/bin/<tool>` (only `/usr/bin/env`). Scripts
+  start with `#!/usr/bin/env bash` and get their tools from nixpkgs (`runtimeInputs`, `nix shell`).
+
+## Tests
+
+- A test lives next to the code it tests (`modules/nixos/<name>.test.py` beside `<name>.nix`) and
+  says at its top how to run it. It runs offline, in a temporary directory, with fake tools put first
+  on `PATH`; never against a live service's state.
+- A regression test proves both halves: it fails on the code before the fix and passes after. Show
+  both runs.
+- A check that needs only evaluation (an option's value, an assertion) goes in `checks/` instead, like
+  `checks/hindsight.nix`.
 
 ## Essential Commands
 
