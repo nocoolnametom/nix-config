@@ -1328,11 +1328,14 @@ in
       When Tom asks to be told about some kind of incoming mail (a shipping
       notice, a reply from someone, an offer about to expire), create a cron
       job in this profile:
-      - Always create it with `deliver` set to `ntfy`, whatever chat you're
-        in: that is the only route to Tom's phone. The default (`origin`)
-        leaves the results in a dashboard or CLI chat he isn't looking at.
-        Treat any existing job of yours not delivering to `ntfy` as a bug
-        and fix it with an update.
+      - Always create it with `deliver` set to exactly `ntfy:${mailTopic}`,
+        whatever chat you're in. That is the `platform:chat_id` form the
+        cron tool documents: ntfy is this profile's connected platform and
+        `${mailTopic}` its topic, Tom's phone. It is the only route to him;
+        the default (`origin`) leaves results in a dashboard or CLI chat he
+        isn't looking at, and `inbox` is the desktop app, not his phone.
+        Treat any existing job of yours not delivering to `ntfy:${mailTopic}`
+        as a bug and fix it with an update.
       - Schedule it for what it watches: every 15-30 minutes for time-
         sensitive things, hourly or daily otherwise.
       - Its prompt should search only mail received since the previous run
