@@ -372,77 +372,27 @@ in
       "http://127.0.0.1:${toString config.services.comfyui.docker.port}"
       "http://bill.${configVars.homeLanDomain}:8188"
     ];
-    # Open WebUI asks for its default model (the 5B), which has no training on
-    # adult content; image-to-video goes to the 14B below instead, text-only
-    # requests stay on the 5B.
+    # Open WebUI asks for its default model (the 5B); image-to-video goes to
+    # the 14B below instead, text-only requests stay on the 5B.
     models."wan2.2-ti2v-5b".imageModel = "wan2.2-i2v-a14b-fast-move";
-    # Wan 2.2 14B image-to-video: the "fast move" lightning merges (cfg 1)
-    # with the DR34ML4Y motion LoRAs. Image-only, 16 fps. Needs ~31 GB of RAM
-    # beside ComfyUI, so empty InvokeAI's model cache if both are busy.
-    # Tested 2026-12-14 on one start image and seed: the merges' own 4 steps,
-    # full-strength LoRAs and 640x512 gave soft frames with blotchy shadows
-    # stuck on skin; 8 steps, LoRAs at 0.6/0.5 and ~832x656 together gave
-    # clean ones (each alone helped little). A 5 s clip takes ~9.5 min here
-    # and peaks at 7.9 GB of the 3080's 10 GB.
-    models."wan2.2-i2v-a14b-fast-move" = {
-      imageWorkflow = "${pkgs.comfyui-video-api.workflows}/wan22-i2v-a14b.json";
-      fps = 16;
-      sizeMultiple = 16;
-      maxPixels = 832 * 656;
-      substitutions = {
-        "%HIGH_MODEL%" = "Wan2_2-I2V-A14B-NSFW_fast_move-HIGH_Q8_lightning_V2.gguf";
-        "%LOW_MODEL%" = "Wan2_2-I2V-A14B-NSFW_fast_move-LOW_Q8_lightning_V2.gguf";
-        "%HIGH_LORA%" = "DR34ML4Y_I2V_14B_HIGH_V2.safetensors";
-        "%LOW_LORA%" = "DR34ML4Y_I2V_14B_LOW_V2.safetensors";
-        "%HIGH_LORA_STRENGTH%" = 0.6;
-        "%LOW_LORA_STRENGTH%" = 0.6;
-        "%SHIFT%" = 5.0;
-        "%STEPS%" = 8;
-        "%SPLIT_STEP%" = 4;
-        "%CFG%" = 1.0;
+    # Wan 2.2 14B image-to-video, 16 fps; needs ~31 GB of RAM beside ComfyUI,
+    # so empty InvokeAI's model cache if both are busy. Its model files,
+    # sampler settings, prompt LoRA rules and prompt suffix live in
+    # my-sd-models' video/ (private); this keeps the workflow plumbing.
+    models."wan2.2-i2v-a14b-fast-move" =
+      import "${inputs.my-sd-models}/video/wan22-i2v-a14b-fast-move.nix"
+      // {
+        imageWorkflow = "${pkgs.comfyui-video-api.workflows}/wan22-i2v-a14b.json";
+        fps = 16;
+        sizeMultiple = 16;
+        # A 5 s clip at this size peaks at 7.9 GB of the 3080's 10 GB.
+        maxPixels = 832 * 656;
+        # The nodes whose model input the prompt LoRAs go in front of.
+        loraNodes = {
+          high = "104";
+          low = "103";
+        };
       };
-      # Position LoRAs (my-sd-models loras.wan22-i2v) on top of DR34ML4Y,
-      # chosen by the prompt's wording; the first match wins.
-      loraNodes = {
-        high = "104";
-        low = "103";
-      };
-      promptLoras = [
-        {
-          match = [
-            "reverse[ -]?cowgirl"
-            "r3v3rs3_c0wg1rl"
-          ];
-          trigger = "r3v3rs3_c0wg1rl";
-          loras.high = "wan22.r3v3rs3_c0wg1rl-14b-High-i2v_e70.safetensors";
-          loras.low = "wan22.r3v3rs3_c0wg1rl-14b-Low-i2v_e70.safetensors";
-          strength = 0.5;
-        }
-        {
-          match = [
-            "cowgirl"
-            "c0wg1rl"
-            "straddl"
-            "rid(es|ing) (him|his)"
-          ];
-          loras.high = "Wan22-I2V-HIGH-Hip_Slammin_Assertive_Cowgirl.safetensors";
-          loras.low = "Wan22-I2V-LOW-Hip_Slammin_Assertive_Cowgirl.safetensors";
-          strength = 0.5;
-        }
-        {
-          match = [
-            "from behind"
-            "doggy"
-            "d0gg1e"
-            "sfbehind"
-          ];
-          trigger = "sfbehind";
-          loras.high = "sfbehind_v2.1_high_noise.safetensors";
-          loras.low = "sfbehind_v2.1_low_noise.safetensors";
-          strength = 0.5;
-        }
-      ];
-    };
   };
 
   # InvokeAI stuff

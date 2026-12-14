@@ -40,6 +40,16 @@ let
           default model can send image-to-video to a stronger model.
         '';
       };
+      promptSuffix = lib.mkOption {
+        type = lib.types.nullOr lib.types.str;
+        default = null;
+        example = "The camera stays still.";
+        description = ''
+          Text appended to every prompt this model renders, after any
+          promptLoras trigger is added: for instructions that hold whatever
+          the request asks for.
+        '';
+      };
       loraNodes = lib.mkOption {
         type = lib.types.attrsOf lib.types.str;
         default = { };
@@ -162,6 +172,7 @@ let
             substitutions
             loraNodes
             promptLoras
+            promptSuffix
             ;
         }
         // lib.optionalAttrs (m.workflow != null) { workflow = "${m.workflow}"; }

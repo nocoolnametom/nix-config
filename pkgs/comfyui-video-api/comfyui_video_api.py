@@ -25,6 +25,8 @@ LoraLoaderModelOnly for each of its "loras" (slot -> file) in front of the
 model input of the node "loraNodes" names for that slot, and starts the
 prompt with the rule's "trigger" word if the prompt lacks it.
 
+A model's "promptSuffix" is appended to every prompt it renders.
+
 With several ComfyUI servers ("comfyuiUrls"), each job goes to the one with
 the fewest jobs queued or running, earlier servers first on a tie; a server
 that can't be reached, or rejects the workflow (say, lacking a model file),
@@ -337,6 +339,8 @@ def create_video(config, jobs, fields, files):
         if trigger and trigger.lower() not in prompt.lower():
             prompt = f"{trigger}, {prompt}"
         log(f"{model_id}: prompt LoRAs {', '.join(sorted(rule['loras'].values()))}")
+    if model.get("promptSuffix"):
+        prompt = f"{prompt.rstrip()} {model['promptSuffix']}"
 
     values = {
         # The model's own fixed placeholders (model files, sampler settings).
