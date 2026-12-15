@@ -106,8 +106,10 @@ make check-eval       # evaluates every host in parallel
   commands and their result. If `check-eval` fails only because a host's private inputs can't be fetched
   from where you are, say which host and why.
 - `check-eval` evaluates; it builds nothing. When a change touches something that gets built (a script,
-  a package, a unit's `ExecStart`), also `nix build` that derivation, e.g.
-  `nix build --no-link .#nixosConfigurations.<host>.config.systemd.services.<unit>.serviceConfig.ExecStart`.
+  a package, a unit's script), also `nix build` it. For a unit, build its unit file, which builds every
+  script it runs whatever form `ExecStart` takes:
+  `nix build --no-link '.#nixosConfigurations.<host>.config.systemd.units."<unit>.service".unit'`.
+  Change the code to fix a build, never to make a check command work.
   `writeShellApplication` runs shellcheck at build time, so its errors only show up there.
 - These are NixOS machines: there is no `/bin/bash` or `/usr/bin/<tool>` (only `/usr/bin/env`). Scripts
   start with `#!/usr/bin/env bash` and get their tools from nixpkgs (`runtimeInputs`, `nix shell`).

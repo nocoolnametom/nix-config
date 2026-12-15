@@ -1999,10 +1999,13 @@ in
         process, and on 2026-12-08 that took 60 GB and killed every running
         card on barliman.
       - Evaluating builds nothing. If you changed something that gets built
-        (a script, a package, a unit's `ExecStart`), `nix build --no-link`
-        that derivation too and quote the result: `writeShellApplication`
-        runs shellcheck only at build time, and a unit pointing at a
-        directory instead of a program only fails when it starts.
+        (a script, a package, a unit's script), build it too and quote the
+        result: `writeShellApplication` runs shellcheck only at build time.
+        For a unit, build its unit file, which builds every script it runs:
+        `nix build --no-link '.#nixosConfigurations.<host>.config.systemd.units."<unit>.service".unit'`.
+        A unit pointing at a directory instead of a program still only
+        fails when it starts, so read `ExecStart` too. If a check command
+        doesn't fit the code, fix the command, never reshape the code for it.
       - These are NixOS machines: no `/bin/bash`, no `/usr/bin/<tool>` (only
         `/usr/bin/env`). Scripts and test fakes start with
         `#!/usr/bin/env bash`.
