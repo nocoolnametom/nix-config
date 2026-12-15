@@ -9,7 +9,7 @@
 #  Hermes API hostname to this relay (hosts/estel/caddy.nix). In the Index
 #  app: Webhook URL
 #  https://<subdomains.hermes>.<domain>/p/ring/webhooks/index01 (the index01
-#  route runs in Hermes's "ring" profile, home/tdoggett/barliman.nix),
+#  route runs in Hermes's "ring" profile, home/tdoggett/common/optional/hermes/profiles/ring.nix),
 #  "Sign requests" on with the value of the sops key below as the signing
 #  secret, body sent as form fields (the relay does not read the app's JSON
 #  mode), transcription only.

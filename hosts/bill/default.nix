@@ -174,7 +174,7 @@
 
   # Context windows for the big models (Lemonade's own default is smaller).
   # barliman's Hermes is told the planning model's window in
-  # home/tdoggett/barliman.nix (billContextLength); keep the two equal.
+  # home/tdoggett/common/optional/hermes (billContextLength); keep the two equal.
   hardware.amd-npu.lemonade.recipeOptions = {
     "builtin.Qwen3.5-122B-A10B-MTP-GGUF".ctx_size = 131072;
     "builtin.gpt-oss-120b-mxfp-GGUF".ctx_size = 131072;

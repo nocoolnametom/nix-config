@@ -292,9 +292,9 @@ in
     enable = true;
     # Released cards start on their own, one at a time, when the board is idle.
     autoDispatch.enable = true;
-    # The Index 01 ring profile's own .env (home/tdoggett/barliman.nix)
+    # The Index 01 ring profile's own .env (home/tdoggett/common/optional/hermes/profiles/ring.nix)
     profileEnvTemplates.ring = "hermes-ring.env";
-    # The Proton inbox profile's .env (home/tdoggett/barliman.nix; only once
+    # The Proton inbox profile's .env (home/tdoggett/common/optional/hermes/profiles/mail.nix; only once
     # nix-secrets names its ntfy topic)
     profileEnvTemplates.mail = "hermes-mail.env";
     # github.appId / installationId default to configVars.github.app (nix-secrets).
@@ -316,7 +316,7 @@ in
       };
       # Limited-access projects: the story source (read-only for the agents:
       # no tool publishes to it) and the code that trains on it. Their cards
-      # go to the offline `lab` profile (home/tdoggett/barliman.nix).
+      # go to the offline `lab` profile (home/tdoggett/common/optional/hermes/profiles/lab.nix).
       lit = {
         url = "https://github.com/${configVars.handle}/lit.git";
         access = "github-app";
@@ -371,7 +371,7 @@ in
     enableIPv6 = true;
     firewall.enable = true;
     firewall.allowPing = true;
-    # Hermes runs as a home-manager user service (home/tdoggett/barliman.nix),
+    # Hermes runs as a home-manager user service (home/tdoggett/common/optional/hermes),
     # and home-manager cannot touch the system firewall, so its ports have to
     # be opened here: the gateway's bearer-key API, and the dashboard and the
     # gateway's Webapp that estel's Caddy proxies. (Its webhook listener is

@@ -175,7 +175,7 @@ let
 
   # Everything here is shared by the profiles except the model and the
   # instructions. Each profile file is fully Nix-owned and reinstalled on every
-  # switch, like the worker profile in barliman.nix.
+  # switch, like the worker profile in home/tdoggett/common/optional/hermes/profiles/worker.nix.
   profileConfig =
     name:
     let
@@ -209,7 +209,7 @@ let
         # it and retries. Long enough for a turn on a shared GPU and a long
         # prompt on a cold model; short enough that a request the server lost
         # costs minutes, not the ~40 it did twice on 2026-12-08 at 12 h. Same
-        # as the other card profiles (cardStaleTimeout in barliman.nix).
+        # as the other card profiles (cardStaleTimeout in home/tdoggett/common/optional/hermes).
         agent.local_stream_stale_timeout = 1200;
         # Explicit list, so toolsets added by future Hermes updates stay off. No
         # web or browser: the brief forbids network loads, and Hermes's own
@@ -272,7 +272,7 @@ let
   # when a card timed out).
   # What "improving" means for this team: the Hermes instance on this host
   # and the homelab around it, never Hermes Agent itself. Shared with the
-  # profiles barliman.nix declares (main, worker, researcher) via the
+  # profiles home/tdoggett/common/optional/hermes declares (main, worker, researcher) via the
   # read-only `scopeRule` option.
   scopeRule = ''
     ## Scope: our Hermes, not Hermes Agent

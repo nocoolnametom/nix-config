@@ -37,7 +37,7 @@ or "not what I wanted, roll it back".
 
 ## Phase 0: Hermes cleanup (edits done, not deployed)
 
-All of these are in `home/tdoggett/barliman.nix` and `hosts/barliman/persistence.nix`.
+All of these are in `home/tdoggett/common/optional/hermes/` and `hosts/barliman/persistence.nix`.
 
 - [x] Turn off managed mode (`HERMES_MANAGED=false` in both user units, and
       `.managed` rewritten to `false`), so dashboard saves stop failing silently

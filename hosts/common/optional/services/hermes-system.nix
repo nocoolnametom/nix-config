@@ -564,7 +564,7 @@ in
           addToSystemPackages = false;
         };
 
-        # Managed mode off, as for the user service (barliman.nix): with it on,
+        # Managed mode off, as for the user service (home/tdoggett/common/optional/hermes): with it on,
         # every config.yaml write from the dashboard is silently refused.
         systemd.services.hermes-agent = {
           environment = {

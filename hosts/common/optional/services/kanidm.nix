@@ -485,7 +485,7 @@ in
                       callbackPath = "/oauth/oidc/callback";
                     };
 
-                    # Hermes Agent's web dashboard (home/tdoggett/barliman.nix). This
+                    # Hermes Agent's web dashboard (home/tdoggett/common/optional/hermes). This
                     # must be a *public* client: Hermes 0.21.5's bundled self-hosted
                     # OIDC provider (plugins/dashboard_auth/self_hosted) is
                     # authorization-code + PKCE only, and upstream documents exactly
