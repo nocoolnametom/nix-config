@@ -131,6 +131,14 @@ in
     "bill.Qwen4-35B-A3B-dealignai-Q6_K-GGUF"
     "Inkling-2-Mini-GGUF-uncensored"
   ] (_: builtins.readFile "${inputs.my-sd-models}/prompts/owu-video-generation.txt");
+  # Turning a set of images into videos with the video_batch tool.
+  services.open-webui.declaredSkills.video-batch = import "${inputs.my-sd-models}/prompts/owu-video-batch-skill.nix";
+  # Workspace models (their prompts and settings live in my-sd-models).
+  services.open-webui.declaredModels = import "${inputs.my-sd-models}/open-webui/models.nix";
+  # Bill's largest model keeps the story bibles: it reads more carefully than
+  # the writers (it caught facts the smaller models got wrong in testing).
+  services.open-webui.declaredFunctions.story_keeper.valves.keeper_model =
+    "bill.Qwen3.5-122B-A10B-MTP-GGUF";
   # Hermes's "hermesFast" role, as Lemonade lists it (no `user.`).
   services.open-webui.defaultChatModel = lib.removePrefix "user." primaryLLMs.hermesFast;
 

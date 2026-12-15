@@ -118,7 +118,23 @@ let
       maxSeconds = lib.mkOption {
         type = lib.types.ints.positive;
         default = 5;
-        description = "Longest video; longer requests are refused, with a message naming this limit.";
+        description = "Longest video rendered in one piece.";
+      };
+      maxChainedSeconds = lib.mkOption {
+        type = lib.types.nullOr lib.types.ints.positive;
+        default = null;
+        example = 30;
+        description = ''
+          Longest video made as a chain of segments, each starting from the
+          last frame of the one before (needs an imageWorkflow). Longer
+          requests are refused, with a message naming the limit. Null: no
+          chains, so maxSeconds is the limit.
+        '';
+      };
+      segmentSeconds = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 5;
+        description = "About how long each segment of a chain is (at most maxSeconds).";
       };
       defaultSize = lib.mkOption {
         type = lib.types.str;
@@ -156,6 +172,7 @@ let
         port
         comfyuiUrls
         outputPrefix
+        keepHours
         ;
       models = lib.mapAttrs (
         _: m:
@@ -164,6 +181,8 @@ let
             fps
             defaultSeconds
             maxSeconds
+            maxChainedSeconds
+            segmentSeconds
             defaultSize
             maxSide
             maxPixels
@@ -202,9 +221,10 @@ in
       default = [ "http://127.0.0.1:${toString (config.services.comfyui.docker.port or 8188)}" ];
       description = ''
         ComfyUI servers that render the videos, each holding every model's
-        files. A job goes to the one with the fewest jobs queued or running,
-        earlier ones first on a tie; one that can't be reached or rejects the
-        workflow passes the job on.
+        files. Jobs wait in the service's own queue; each server that has
+        nothing queued or running takes the next ready segment, oldest job
+        first, earlier servers first. One that can't be reached is skipped,
+        and one that rejects a job's workflow isn't offered that job again.
       '';
     };
 
@@ -212,6 +232,12 @@ in
       type = lib.types.str;
       default = "video/api";
       description = "ComfyUI output file prefix (subfolder/name) for rendered videos.";
+    };
+
+    keepHours = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 72;
+      description = "How long finished videos (and failed jobs) are kept for clients to fetch.";
     };
 
     apiKeyFile = lib.mkOption {
@@ -255,6 +281,10 @@ in
       message = "services.comfyui-video-api.models.${id}.imageModel names no model with an imageWorkflow.";
     }) cfg.models
     ++ lib.mapAttrsToList (id: m: {
+      assertion = m.maxChainedSeconds == null || m.imageWorkflow != null;
+      message = "services.comfyui-video-api.models.${id}.maxChainedSeconds needs an imageWorkflow (later segments start from an image).";
+    }) cfg.models
+    ++ lib.mapAttrsToList (id: m: {
       assertion = lib.all (
         r: lib.all (slot: m.loraNodes ? ${slot}) (lib.attrNames r.loras)
       ) m.promptLoras;
@@ -266,7 +296,11 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
+      # Takes chains' last frames and joins their segments.
+      path = [ pkgs.ffmpeg-headless ];
       serviceConfig = {
+        # The queue, the segments and finished videos (/var/lib/private/comfyui-video-api).
+        StateDirectory = "comfyui-video-api";
         ExecStart = "${lib.getExe pkgs.comfyui-video-api} ${configFile}";
         EnvironmentFile = lib.mkIf (cfg.apiKeyFile != null) cfg.apiKeyFile;
         DynamicUser = true;

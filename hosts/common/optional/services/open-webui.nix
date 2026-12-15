@@ -135,6 +135,24 @@ let
       healthUrl = "http://127.0.0.1:${toString config.services.open-webui.port}/health";
       capabilities = config.services.open-webui.modelCapabilities;
       systemPrompts = config.services.open-webui.modelSystemPrompts;
+      functions = lib.mapAttrsToList (id: f: {
+        inherit id;
+        inherit (f)
+          name
+          description
+          models
+          valves
+          ;
+        source = "${f.source}";
+      }) config.services.open-webui.declaredFunctions;
+      workspaceModels = lib.mapAttrs (_: m: {
+        inherit (m) name params meta;
+        base_model_id = m.baseModel;
+      }) config.services.open-webui.declaredModels;
+      skills = lib.mapAttrsToList (id: s: {
+        inherit id;
+        inherit (s) name description content;
+      }) config.services.open-webui.declaredSkills;
     }
   );
   capabilitiesDeclared = lib.any (v: v != { }) (
@@ -146,6 +164,9 @@ let
       config.services.open-webui.declaredTools != { }
       || capabilitiesDeclared
       || config.services.open-webui.modelSystemPrompts != { }
+      || config.services.open-webui.declaredFunctions != { }
+      || config.services.open-webui.declaredModels != { }
+      || config.services.open-webui.declaredSkills != { }
     );
 in
 {
@@ -213,6 +234,81 @@ in
           }
         );
       };
+      options.services.open-webui.declaredFunctions = lib.mkOption {
+        description = ''
+          Functions (filters and the like) installed from Nix by the
+          open-webui-declared-tools unit, switched on when first installed.
+          Nix's changes land unless the web UI changed the same thing: a
+          function edited in the UI keeps its code, one switched off stays
+          off, a valve changed in the UI keeps its value, and a filter removed
+          from a model in the UI stays removed.
+        '';
+        default = { };
+        type = lib.types.attrsOf (
+          lib.types.submodule {
+            options = {
+              name = lib.mkOption {
+                type = lib.types.str;
+                description = "Name shown in Open WebUI.";
+              };
+              description = lib.mkOption {
+                type = lib.types.str;
+                description = "Description shown in Open WebUI.";
+              };
+              source = lib.mkOption {
+                type = lib.types.path;
+                description = "The function's Python source (an Open WebUI Filter, Pipe or Action class).";
+              };
+              models = lib.mkOption {
+                type = lib.types.listOf lib.types.str;
+                default = [ ];
+                description = "Models to attach it to as a filter, by Open WebUI model id.";
+              };
+              valves = lib.mkOption {
+                type = lib.types.attrsOf lib.types.anything;
+                default = { };
+                description = "Valve values to set (the function's Valves settings).";
+              };
+            };
+          }
+        );
+      };
+      options.services.open-webui.declaredModels = lib.mkOption {
+        description = ''
+          Workspace models (Workspace > Models) kept by the
+          open-webui-declared-tools unit, created private to the admin
+          account; share them in the web UI. The name, the base model and
+          each top-level key of params and meta are Nix's unless the web UI
+          changed that one after Nix set it; a model deleted in the UI is not
+          recreated. A model made in the UI before Nix declared it keeps any
+          value that differs from Nix's.
+        '';
+        default = { };
+        type = lib.types.attrsOf (
+          lib.types.submodule {
+            options = {
+              name = lib.mkOption {
+                type = lib.types.str;
+                description = "Name shown in Open WebUI.";
+              };
+              baseModel = lib.mkOption {
+                type = lib.types.str;
+                description = "The Open WebUI model id it runs on.";
+              };
+              params = lib.mkOption {
+                type = lib.types.attrsOf lib.types.anything;
+                default = { };
+                description = "Model parameters: `system` (the system prompt), temperature, function_calling and so on.";
+              };
+              meta = lib.mkOption {
+                type = lib.types.attrsOf lib.types.anything;
+                default = { };
+                description = "Model metadata: description, capabilities, toolIds, filterIds, knowledge and so on.";
+              };
+            };
+          }
+        );
+      };
       # Model capabilities (Workspace > Models > Capabilities) set by the
       # open-webui-declared-tools unit. Nix's value lands unless the web UI
       # switched that capability after Nix last set it. Models Open WebUI
@@ -251,6 +347,32 @@ in
         type = lib.types.attrsOf lib.types.str;
         default = { };
         description = "System prompt by Open WebUI model id.";
+      };
+      # Workspace skills: instructions a model loads (view_skill) when a
+      # request fits the description, or when the user names it with `$`.
+      # Installed the same way as the tools: a skill edited in the UI keeps
+      # its text. Every user's models may use them.
+      options.services.open-webui.declaredSkills = lib.mkOption {
+        default = { };
+        description = "Skills by id (lowercase letters, digits, `-` and `_`).";
+        type = lib.types.attrsOf (
+          lib.types.submodule {
+            options = {
+              name = lib.mkOption {
+                type = lib.types.str;
+                description = "Name shown in Open WebUI.";
+              };
+              description = lib.mkOption {
+                type = lib.types.str;
+                description = "When to use it; models see this to decide whether to load it.";
+              };
+              content = lib.mkOption {
+                type = lib.types.str;
+                description = "The instructions (Markdown).";
+              };
+            };
+          }
+        );
       };
     }
   ];
@@ -333,9 +455,11 @@ in
     # connection itself has no environment variable; add it once under
     # Admin > Settings > Videos (OpenAI type, http://<smeagol>:8190/v1).
     ENABLE_VIDEO_GENERATION = "true";
-    # Wan 2.2 14B renders are slow: a 7 s clip takes ~15 min on smeagol and
-    # ~40 min on bill, which takes jobs while smeagol is busy.
-    VIDEO_GENERATION_TIMEOUT = "3600";
+    # Wan 2.2 14B renders are slow: ~10 min per 5 s on smeagol, ~20 on bill,
+    # and a 30 s video is a chain of six such segments, possibly queued
+    # behind others. Long batches go through the video_batch tool instead,
+    # which doesn't hold the chat open.
+    VIDEO_GENERATION_TIMEOUT = "10800";
     ENABLE_SUBAGENTS = "true";
     SUBAGENTS_BACKGROUND_ENABLED = "true";
     AUDIO_STT_ENGINE = "";
@@ -417,10 +541,32 @@ in
   # Installed for every user but attached to no model here: the models that
   # use it in place of the built-in image tool list it themselves (their
   # meta.toolIds) where they are defined, in the private model repo.
+  # Makes videos from many images at once, in the background: each finished
+  # video is added to the chat by itself, so a batch of hours doesn't hold the
+  # chat open. Uses the video connection set under Admin > Settings > Videos.
+  services.open-webui.declaredTools.video_batch = {
+    name = "Video Batch";
+    description = "Makes videos from many images at once, adding each to the chat as it finishes.";
+    source = ./open-webui-tools/video_batch.py;
+    forVisionModels = true;
+  };
+
   services.open-webui.declaredTools.scene_image = {
     name = "Scene Image";
     description = "Draws the current scene, giving up after a short wait or when the image server is busy.";
     source = ./open-webui-tools/scene_image.py;
+  };
+
+  # For writing a long story chapter by chapter: keeps an editable story bible
+  # (a note) from the chat's brief, gives the writer the bible and the next
+  # plot points each turn in place of the older chapters, and records what
+  # each chapter changed. Attached to no model here: the models that use it
+  # list it themselves (their meta.filterIds), like scene_image above. Hosts
+  # pick the model that keeps the bible with valves.keeper_model.
+  services.open-webui.declaredFunctions.story_keeper = {
+    name = "Story Keeper";
+    description = "Keeps a long story consistent with its outline and an editable story bible.";
+    source = ./open-webui-tools/story_keeper.py;
   };
 
   # Open WebUI takes every model to see images unless told otherwise, so a

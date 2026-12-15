@@ -36,6 +36,12 @@
       # entirely, so the subvolumes never mounted at boot and Docker rebuilt
       # its image store on the root filesystem until it filled.
       "/var/lib/comin" # comin deployment state + repo checkout
+      # The video API's queue, chain segments and finished videos (DynamicUser),
+      # so a reboot mid-batch doesn't lose them.
+      {
+        directory = "/var/lib/private/comfyui-video-api";
+        mode = "0700";
+      }
       "/var/lib/nixos"
       "/var/lib/nixpkgs-downgrade-guard" # newest nixpkgs ever activated here
       "/var/lib/systemd/coredump"

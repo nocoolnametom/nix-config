@@ -396,6 +396,10 @@ in
         # lose contrast and detail.
         maxPixels = 832 * 656;
         maxSeconds = 7;
+        # Longer videos are 5 s segments, each from the last frame of the one
+        # before: Wan holds together for about 5-7 s at a time.
+        maxChainedSeconds = 30;
+        segmentSeconds = 5;
         # The nodes whose model input the prompt LoRAs go in front of.
         loraNodes = {
           high = "104";

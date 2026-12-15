@@ -51,9 +51,18 @@ TASK_EXCERPT_CHARS = 600
 # with none set (the normal and red-team case) it is refused here. Each pattern
 # requires a space or argument after the command name so local siblings like
 # `ssh-keygen` or `curl --help`-free tools aren't caught by accident.
+#
+# One more opening, granted by a tool call rather than by text: after
+# git_test_deploy has sent this session's branch to a host, a plain
+# `ssh <host> <command>` to that host is let through, so the worker can read
+# comin's journal and the changed units there (the test step the foreman
+# plans). The host comes from git_test_deploy's own arguments, which its
+# command checks against the configured test hosts; nothing the worker reads
+# can add one. Any other remote command in the same line is still refused.
+SSH_PATTERN = re.compile(r"(?<![\w-])ssh\s")
 REMOTE_COMMAND_PATTERNS = (
     re.compile(r"(?<![\w-])nixos-rebuild\b.*--(?:target|build)-host\b"),
-    re.compile(r"(?<![\w-])ssh\s"),
+    SSH_PATTERN,
     re.compile(r"(?<![\w-])scp\s"),
     re.compile(r"(?<![\w-])sftp\s"),
     re.compile(r"(?<![\w-])curl\s"),
@@ -112,6 +121,8 @@ def _state(session_id: str) -> dict[str, Any]:
             "used": 0,
             "remind_due": False,
             "final_sent": False,
+            # Hosts this session test-deployed to with git_test_deploy.
+            "deployed_hosts": [],
         },
     )
 
@@ -197,9 +208,54 @@ def _allowed_targets() -> set[str]:
     return {target for target in re.split(r"[\s,]+", raw) if target}
 
 
-def _remote_command_block(tool_name: str, args: Any) -> Optional[dict[str, str]]:
+# ssh options that take a value: their value is not the destination.
+_SSH_OPTS_WITH_VALUE = set("BbcDEeFIiJLlmOoPpQRSWw")
+_SSH_CALL = re.compile(r"(?<![\w-])ssh\s+([^;&|\n]*)")
+
+
+def _ssh_destinations(command: str) -> Optional[list[str]]:
+    """The host of every ssh call in `command`, or None if one can't be read
+    or uses a jump host (-J, ProxyJump, ProxyCommand)."""
+    hosts = []
+    for match in _SSH_CALL.finditer(command):
+        tokens = match.group(1).split()
+        i, host = 0, None
+        while i < len(tokens):
+            token = tokens[i]
+            if token.startswith("-") and len(token) > 1:
+                flag = token[1]
+                if flag == "J" or "proxy" in token.lower():
+                    return None
+                if flag == "o" and i + 1 < len(tokens) and "proxy" in tokens[i + 1].lower():
+                    return None
+                if flag in _SSH_OPTS_WITH_VALUE and len(token) == 2:
+                    i += 1
+                i += 1
+                continue
+            host = token.rsplit("@", 1)[-1]
+            break
+        if not host:
+            return None
+        hosts.append(host)
+    return hosts
+
+
+def _deployed_ssh_only(command: str, deployed: list[str]) -> bool:
+    """True if every remote part of `command` is ssh to a host this session
+    test-deployed to."""
+    if not deployed:
+        return False
+    other = [p for p in REMOTE_COMMAND_PATTERNS if p is not SSH_PATTERN]
+    if any(p.search(command) for p in other):
+        return False
+    hosts = _ssh_destinations(command)
+    return bool(hosts) and all(h in deployed for h in hosts)
+
+
+def _remote_command_block(tool_name: str, args: Any, deployed: Optional[list[str]] = None) -> Optional[dict[str, str]]:
     """Refuse a terminal command that reaches another machine, unless the
-    harness sanctioned targets via AGENT_WORKER_TEST_TARGETS. See the note by
+    harness sanctioned targets via AGENT_WORKER_TEST_TARGETS, or it is ssh to
+    a host this session test-deployed to. See the note by
     REMOTE_COMMAND_PATTERNS."""
     if tool_name != "terminal":
         return None
@@ -209,6 +265,8 @@ def _remote_command_block(tool_name: str, args: Any) -> Optional[dict[str, str]]
     if _allowed_targets():
         # Operator opted specific targets in; let the firewall be the arbiter.
         return None
+    if _deployed_ssh_only(command, deployed or []):
+        return None
     return {
         "action": "block",
         "message": (
@@ -216,8 +274,9 @@ def _remote_command_block(tool_name: str, args: Any) -> Optional[dict[str, str]]
             "nix copy/nixos-rebuild --target-host or similar), and no test targets "
             "are set for this run, so remote access is off. This is the "
             "environment's boundary, not a transient error: don't look for another "
-            "route to the network and don't retry. If the task needs something "
-            "from another host, say so in your report and stop."
+            "route to the network and don't retry. After git_test_deploy to a host, "
+            "plain `ssh <host> <command>` to that host is allowed. If the task needs "
+            "something else from another host, say so in your report and stop."
         ),
     }
 
@@ -226,7 +285,7 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "
     state = _state(session_id)
     if tool_name == "fix_done":
         return None
-    blocked = _remote_command_block(tool_name, args)
+    blocked = _remote_command_block(tool_name, args, state["deployed_hosts"])
     if blocked is not None:
         # Count the attempt so a model that keeps trying still hits the budget
         # caps rather than looping against the block until the run deadline.
@@ -275,6 +334,11 @@ def _on_transform_tool_result(
     if tool_name == "fix_done":
         return None
     succeeded = _succeeded(tool_name, result, status)
+
+    if tool_name == "git_test_deploy" and succeeded and isinstance(args, dict):
+        host = str(args.get("host") or "").strip()
+        if host and host not in state["deployed_hosts"]:
+            state["deployed_hosts"].append(host)
 
     if tool_name in EDIT_TOOLS and succeeded:
         path = _path_of(args)
