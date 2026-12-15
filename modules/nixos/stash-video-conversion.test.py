@@ -22,14 +22,18 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 NEW_SCRIPT = REPO / "modules" / "nixos" / "stash-video-convert.sh"
+# Last commit before the fix (parent of db80254). Pinned so the test keeps
+# extracting the pre-fix inline logic after the fix merges and origin/main is
+# no longer the pre-fix code.
+PRE_FIX_COMMIT = "24154cb"
 
 
 def old_script(tmp_dir: Path) -> Path:
-    """Extract the convert script from origin/main (the pre-fix inline logic)
+    """Extract the convert script from PRE_FIX_COMMIT (the pre-fix inline logic)
     and write it as a standalone bash file, substituting the Nix interpolations
     with the environment variables the test already sets."""
     nix_text = subprocess.check_output(
-        ["git", "-C", str(REPO), "show", "origin/main:modules/nixos/stash-video-conversion.nix"],
+        ["git", "-C", str(REPO), "show", f"{PRE_FIX_COMMIT}:modules/nixos/stash-video-conversion.nix"],
         text=True,
     )
     i = nix_text.index("convertScript = pkgs.writeShellScript")
@@ -262,7 +266,7 @@ SCENARIOS = [
 ]
 
 EXPECTED = {name: "pass" for name, _, _ in SCENARIOS}
-# Old (origin/main) inline logic: per-file ID gaps, hard-abort on ffprobe
+# Old (pre-fix 24154cb) inline logic: per-file ID gaps, hard-abort on ffprobe
 # failure, shared current-video-id - these must all FAIL.
 EXPECTED_OLD = {"a": "fail", "b": "fail", "c": "fail", "d": "pass", "e": "fail", "f": "pass"}
 
@@ -300,7 +304,7 @@ def main():
     new_ok = report("new script", run_all(NEW_SCRIPT, EXPECTED), EXPECTED)
     with tempfile.TemporaryDirectory() as td:
         old_ok = report(
-            "old script (origin/main, expected to fail the per-file scenarios)",
+            "old script (pre-fix 24154cb, expected to fail the per-file scenarios)",
             run_all(old_script(Path(td)), EXPECTED_OLD),
             EXPECTED_OLD,
         )
