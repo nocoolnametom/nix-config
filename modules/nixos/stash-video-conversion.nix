@@ -161,6 +161,14 @@ let
 
         echo "[INFO] Downloading video ID $VIDEO_ID from $VIDEO_PATH"
 
+        # Per-file ID sidecar, written BEFORE the download starts. Without it
+        # an interrupted fetch leaves the file without any recorded ID, so the
+        # convert service can never complete it and it gets fetched again. An
+        # orphan sidecar with no file is harmless (convert prunes it).
+        SIDECAR_DIR="$STATE_DIR/incoming-ids"
+        mkdir -p "$SIDECAR_DIR"
+        printf '%s\n' "$VIDEO_ID" > "$SIDECAR_DIR/$(basename "$VIDEO_PATH")"
+
         # Rsync the video file
         ${pkgs.rsync}/bin/rsync -avz --progress \
           -e "${pkgs.openssh}/bin/ssh -i $SSH_KEY_PATH -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
@@ -173,127 +181,26 @@ let
         mkdir -p "$ORIGINS_DIR"
         printf '%s\n' "$VIDEO_PATH" > "$ORIGINS_DIR/$(basename "$VIDEO_PATH")"
 
-        # Store the video ID for the convert service to use
+        # Store the video ID for the convert service to use (legacy path:
+        # single incoming file with no sidecar)
         echo "$VIDEO_ID" > "$STATE_DIR/current-video-id"
 
         echo "[INFO] Download complete"
   '';
 
-  # Convert script: Convert all videos in incoming dir
-  convertScript = pkgs.writeShellScript "stash-video-convert.sh" ''
-    set -euo pipefail
-
-    STATE_DIR="${cfg.stateDirectory}"
-    INCOMING_DIR="${cfg.incomingDir}"
-    TRANSCODING_DIR="${cfg.transcodingDir}"
-    FINISHED_DIR="${cfg.finishedDir}"
-    COMPLETED_IDS="$STATE_DIR/completed.ids"
-    FAILED_IDS="$STATE_DIR/failed.ids"
-    CURRENT_VIDEO_ID="$STATE_DIR/current-video-id"
-    PRESET_FILE="${cfg.handbrakePresetJsonFilePath}"
-    PRESET_NAME="${cfg.handbrakePreset}"
-    EMPTY_FLAG="$STATE_DIR/empty-incoming-flag"
-    ORIGINS_DIR="${originsDir}"
-
-    mkdir -p "$TRANSCODING_DIR" "$FINISHED_DIR"
-
-    # Check for files in incoming directory
-    shopt -s nullglob
-    FILES=("$INCOMING_DIR"/*)
-    shopt -u nullglob
-
-    if [[ ''${#FILES[@]} -eq 0 ]]; then
-      # Normal when fetch found nothing left to convert. The flag stops the
-      # upload service from looping back into fetch; ExecStartPost still runs
-      # the upload so anything already finished gets sent.
-      echo "[INFO] Nothing to convert; ending this cycle after the upload"
-      touch "$EMPTY_FLAG"
-      exit 0
-    fi
-
-    # Clear empty flag if it exists
-    rm -f "$EMPTY_FLAG"
-
-    # Process each file
-    for input_file in "''${FILES[@]}"; do
-      # Skip if not a video file
-      if [[ ! -f "$input_file" ]]; then
-        continue
-      fi
-
-      filename="$(basename "$input_file")"
-      base_name="''${filename%.*}"
-
-      # Detect if the source file has subtitle streams
-      SUBTITLE_COUNT=$(${pkgs.ffmpeg}/bin/ffprobe -v error -select_streams s -show_entries stream=index -of csv=p=0 "$input_file" | wc -l)
-
-      # Choose output format based on subtitle presence
-      if [[ "$SUBTITLE_COUNT" -gt 0 ]]; then
-        echo "[INFO] Detected $SUBTITLE_COUNT subtitle stream(s), using MKV format"
-        output_file="$TRANSCODING_DIR/$base_name.av1.mkv"
-        final_file="$FINISHED_DIR/$base_name.av1.mkv"
-        FORMAT_ARG="--format av_mkv"
-      else
-        echo "[INFO] No subtitles detected, using WebM format"
-        output_file="$TRANSCODING_DIR/$base_name.webm"
-        final_file="$FINISHED_DIR/$base_name.webm"
-        FORMAT_ARG="--format av_webm"
-      fi
-
-      # The converted file is uploaded next to the original, so it must never
-      # take the original's name (a source that is already .webm).
-      if [[ "$(basename "$final_file")" == "$filename" ]]; then
-        ext="''${final_file##*.}"
-        output_file="$TRANSCODING_DIR/$base_name.av1.$ext"
-        final_file="$FINISHED_DIR/$base_name.av1.$ext"
-      fi
-
-      # Get video ID if available
-      VIDEO_ID=""
-      if [[ -f "$CURRENT_VIDEO_ID" ]]; then
-        VIDEO_ID=$(cat "$CURRENT_VIDEO_ID")
-      fi
-
-      echo "[INFO] Converting: $input_file -> $output_file"
-
-      if ${pkgs.handbrake}/bin/HandBrakeCLI --preset-import-file "$PRESET_FILE" \
-          --preset "$PRESET_NAME" \
-          $FORMAT_ARG \
-          -i "$input_file" \
-          -o "$output_file"; then
-
-        echo "[INFO] Conversion successful, moving to finished directory"
-        mv "$output_file" "$final_file"
-        rm -f "$input_file"
-
-        # Carry the original's location over to the converted file's name.
-        if [[ -f "$ORIGINS_DIR/$filename" ]]; then
-          mv "$ORIGINS_DIR/$filename" "$ORIGINS_DIR/$(basename "$final_file")"
-        fi
-
-        # Mark as completed
-        if [[ -n "$VIDEO_ID" ]]; then
-          echo "$VIDEO_ID" >> "$COMPLETED_IDS"
-          echo "[INFO] Marked video ID $VIDEO_ID as completed"
-        fi
-
-        rm -f "$CURRENT_VIDEO_ID"
-      else
-        echo "[ERROR] Conversion failed for $input_file"
-        rm -f "$output_file" "$input_file" "$ORIGINS_DIR/$filename"
-
-        # Mark as failed
-        if [[ -n "$VIDEO_ID" ]]; then
-          echo "$VIDEO_ID" >> "$FAILED_IDS"
-          echo "[INFO] Marked video ID $VIDEO_ID as failed"
-        fi
-
-        rm -f "$CURRENT_VIDEO_ID"
-      fi
-    done
-
-    echo "[INFO] All conversions complete"
-  '';
+  # Convert script: Convert all videos in incoming dir. The logic lives in a
+  # standalone file (stash-video-convert.sh, next to this module) so the
+  # regression test can run it directly against fixture directories; the unit
+  # reads config from the environment set by the systemd service below.
+  convertScript = pkgs.writeShellApplication {
+    name = "stash-video-convert";
+    runtimeInputs = with pkgs; [
+      ffmpeg
+      handbrake
+      coreutils
+    ];
+    text = builtins.readFile ./stash-video-convert.sh;
+  };
 
   # Upload script: send each converted file back next to its original, as a
   # sibling with the converted suffix (X.mp4 -> X.webm). Library managers that
@@ -333,7 +240,26 @@ let
         if [[ $exists_rc -eq 1 ]]; then
           dest="$origin_dir"
         elif [[ $exists_rc -eq 0 ]]; then
-          echo "[WARN] $origin_dir/$name already exists; uploading to staging instead"
+          # The sibling is already on the remote. If it matches this file -
+          # by size or by checksum - a previous run uploaded it and only
+          # failed to remove the local copy; treat it as uploaded, not as a
+          # duplicate to stage. The remote side always uses bare commands:
+          # the remote host is not this machine.
+          local_size=$(stat -c %s "$file")
+          remote_size=$("''${SSH[@]}" "$REMOTE" "stat -c %s $(printf '%q' "$origin_dir/$name")" 2>/dev/null) || remote_size=""
+          if [[ -n "$remote_size" && "$remote_size" == "$local_size" ]]; then
+            echo "[INFO] $origin_dir/$name already matches (size); treating as uploaded"
+            rm -f "$record" "$file"
+            continue
+          fi
+          local_sha=$(sha256sum "$file" | cut -d' ' -f1)
+          remote_sha=$("''${SSH[@]}" "$REMOTE" "sha256sum $(printf '%q' "$origin_dir/$name")" 2>/dev/null | cut -d' ' -f1) || remote_sha=""
+          if [[ -n "$remote_sha" && "$remote_sha" == "$local_sha" ]]; then
+            echo "[INFO] $origin_dir/$name already matches (checksum); treating as uploaded"
+            rm -f "$record" "$file"
+            continue
+          fi
+          echo "[WARN] $origin_dir/$name already exists but differs; uploading to staging instead"
         else
           echo "[ERROR] Could not check $origin_dir on ${cfg.remoteHost} (ssh exit $exists_rc); leaving $name for the next run"
           FAILED=$((FAILED + 1))
@@ -579,6 +505,8 @@ in
       "d ${cfg.transcodingDir} 0755 ${cfg.user} ${cfg.group} -"
       "d ${cfg.finishedDir} 0755 ${cfg.user} ${cfg.group} -"
       "d ${originsDir} 0755 ${cfg.user} ${cfg.group} -"
+      "d ${cfg.stateDirectory}/incoming-ids 0755 ${cfg.user} ${cfg.group} -"
+      "d ${cfg.stateDirectory}/quarantine 0755 ${cfg.user} ${cfg.group} -"
     ];
 
     # Fetch service: Query GraphQL and download video
@@ -621,7 +549,16 @@ in
         Type = "oneshot";
         User = cfg.user;
         Group = cfg.group;
-        ExecStart = convertScript;
+        ExecStart = lib.getExe convertScript;
+        Environment = [
+          "STATE_DIR=${cfg.stateDirectory}"
+          "INCOMING_DIR=${cfg.incomingDir}"
+          "TRANSCODING_DIR=${cfg.transcodingDir}"
+          "FINISHED_DIR=${cfg.finishedDir}"
+          "ORIGINS_DIR=${originsDir}"
+          "PRESET_FILE=${cfg.handbrakePresetJsonFilePath}"
+          "PRESET_NAME=${cfg.handbrakePreset}"
+        ];
         EnvironmentFile = mkIf (cfg.environmentFile != null) cfg.environmentFile;
         # Start upload service after successful completion (+ prefix runs as root)
         ExecStartPost = "+${pkgs.systemd}/bin/systemctl start --no-block stash-video-upload.service";
