@@ -312,6 +312,29 @@ let
     '';
   };
 
+  # The "prs" check: one line per pull request Hermes opened that is still
+  # open, so a new one pages the phone once (the finding stays the same until
+  # the PR closes, and the watch only sends new lines). Without it the only
+  # sign of a new PR was GitHub's own notification, which depends on the
+  # owner's settings there. The list is hermes-git-publish's: git_publish
+  # writes prs/<repo>__<n>.json when it opens a PR, and hermes-pr-watch moves
+  # the file to prs/closed/ once the PR is merged or closed. Same user and
+  # XDG_STATE_HOME as this watch, in user and system mode alike.
+  prs = pkgs.writeShellApplication {
+    name = "hermes-board-watch-prs";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.jq
+    ];
+    text = ''
+      dir=''${XDG_STATE_HOME:-$HOME/.local/state}/hermes-git-publish/prs
+      shopt -s nullglob
+      for f in "$dir"/*.json; do
+        jq -r '"pull request open, waiting for your review: \(.url) (card \(.card // "-"))"' "$f"
+      done
+    '';
+  };
+
   # A consistent copy of the board database (sqlite's online backup, safe
   # while the gateway writes to it), then all but the newest `keep` removed.
   backup = pkgs.writeShellApplication {
@@ -360,16 +383,19 @@ in
         # Built-in assignee check (G2): cards whose assignee is a deleted or
         # missing profile (or empty while ready) never run and page the phone.
         (lib.getExe assignee)
+        # Built-in prs check: each new pull request Hermes opens pages once.
+        (lib.getExe prs)
       ]
       ++ lib.map (rel: "${config.services.hermes-build-team.skillsDir}/devops/${rel}/check.sh") [
         "stall-watch"
         "board-checks"
       ];
-      defaultText = "built-in events and assignee checks ++ map (rel: <hermes-build-team.skillsDir>/devops/\${rel}/check.sh) [ \"stall-watch\" \"board-checks\" ]";
+      defaultText = "built-in events, assignee and prs checks ++ map (rel: <hermes-build-team.skillsDir>/devops/\${rel}/check.sh) [ \"stall-watch\" \"board-checks\" ]";
       description = ''
         Check scripts to run, each printing one line per finding. The
-        built-in events check (blocked / review cards) and assignee check
-        (cards the dispatcher can never run) are always first.
+        built-in events check (blocked / review cards), assignee check
+        (cards the dispatcher can never run) and prs check (open pull
+        requests Hermes opened) are always first.
         A missing script is itself a finding ("check missing: <path>"); the
         exit code is ignored (board-checks exits 1 when it finds something).
       '';

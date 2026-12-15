@@ -208,17 +208,19 @@ let
       # Best-effort: assign the repo owner (derived from origin's URL, not
       # hardcoded) plus any extra logins, so the owner is notified. A
       # failure here (403/422/etc.) does not fail the publish; only a
-      # warning is printed. Idempotent: a PR already assigned to the owner
-      # returns 200 from the API, no error.
+      # warning is printed. Idempotent: adding an assignee the PR already
+      # has is a no-op. "Add assignees" is POST .../issues/<n>/assignees
+      # (until 2026-12-15 this sent PUT .../issues/<n>, which GitHub
+      # doesn't serve: every call got a 404 and no PR was ever assigned).
       assign_pr() { # $1 = PR number
         local pr_number=$1
         local json_body response
         # Build {"assignees": [owner, ...extras]} using jq.
         json_body=$(jq -cn --arg owner "$owner" --argjson extra "$extra_assignees_json" \
           '{assignees: ([ $owner ] + $extra)}')
-        if ! response=$(echo "$json_body" | api -X PUT -d @- \
-          "https://api.github.com/repos/$slug/issues/$pr_number"); then
-          echo "Warning: could not assign $owner to the pull request (API call failed); publish still succeeded." >&2
+        if ! response=$(echo "$json_body" | api -X POST -d @- \
+          "https://api.github.com/repos/$slug/issues/$pr_number/assignees"); then
+          echo "Warning: could not assign $owner to the pull request ($(jq -r '.message // .' <<<"$response" 2>/dev/null | head -1)); publish still succeeded." >&2
           return 0
         fi
         echo "Assigned $owner to the pull request." >&2
