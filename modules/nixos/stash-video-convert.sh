@@ -37,6 +37,15 @@ QUAR_DIR="$STATE_DIR/quarantine"
 
 mkdir -p "$TRANSCODING_DIR" "$FINISHED_DIR" "$SIDE_DIR" "$PENDING_DIR" "$QUAR_DIR" "$FINISHED_ORIGINS"
 
+# Clean up abandoned staging files: an earlier run may have moved an encode
+# into finished/ but been interrupted before renaming it into place. They are
+# hidden files we create ourselves and never picked up by the upload service.
+for staging in "$FINISHED_DIR"/.partial-*; do
+	[[ -e $staging ]] || continue
+	echo "[INFO] Removing abandoned staging file $staging"
+	rm -f "$staging"
+done
+
 # Prune sidecars whose matching incoming file is gone (orphan from an
 # interrupted run). They are never re-keyed to anything else.
 for side in "$SIDE_DIR"/*; do
@@ -235,7 +244,14 @@ for input_file in "${FILES[@]}"; do
 			printf '%s\n' "$origin_path"
 		} >"$pend_record"
 
-		mv "$output_file" "$final_file"
+		# Stage the encode at a hidden path in finished/ first: a cross-filesystem
+		# mv interrupted mid-copy would otherwise leave a partial file under the
+		# final name, which recovery would mark complete and upload. The rename
+		# from the hidden staging path is a same-directory atomic rename.
+		stage_ext=${final_file##*.}
+		stage_file="$FINISHED_DIR/.partial-${filename}.${stage_ext}"
+		mv "$output_file" "$stage_file"
+		mv "$stage_file" "$final_file"
 		rm -f "$input_file"
 
 		# Finish recording the finished origin record from the pending entry,

@@ -237,11 +237,13 @@ let
         output_ext=''${name#*.}
       fi
       record="$ORIGINS_DIR/$vid_id"
-      # Pre-upgrade records live at origins/<finished basename>, not under
-      # origins/finished/<scene-id>; keep them so queued encodes survive the
-      # upgrade.
-      if [[ ! -f "$record" && -f "$ORIGINS_DIR/$name" ]]; then
-        record="$ORIGINS_DIR/$name"
+      legacy_record=0
+      # Pre-upgrade records live at origins/<finished basename> (the parent
+      # directory, not origins/finished/); keep them so queued encodes survive
+      # the upgrade.
+      if [[ ! -f "$record" && -f "${originsDir}/$name" ]]; then
+        record="${originsDir}/$name"
+        legacy_record=1
       fi
       dest="${cfg.remoteUploadDir}"
       sibling_name=""
@@ -249,14 +251,21 @@ let
       if [[ -f "$record" ]]; then
         origin_path=$(cat "$record")
         origin_dir=$(dirname "$origin_path")
-        # Stem from the basename; when the derived name collides with the
-        # original (a source already named clip.webm), disambiguate with
-        # .av1 as the old converter did.
-        origin_base=$(basename "$origin_path")
-        stem=$(basename "''${origin_path%.*}")
-        sibling_name="$stem.$output_ext"
-        if [[ "$sibling_name" == "$origin_base" ]]; then
-          sibling_name="$stem.av1.$output_ext"
+        if [[ $legacy_record -eq 1 ]]; then
+          # Pre-upgrade record: its queued filename (e.g. clip.part.webm) is
+          # not a scene ID plus extension, so use it unchanged as the
+          # sibling name.
+          sibling_name="$name"
+        else
+          # Stem from the basename; when the derived name collides with the
+          # original (a source already named clip.webm), disambiguate with
+          # .av1 as the old converter did.
+          origin_base=$(basename "$origin_path")
+          stem=$(basename "''${origin_path%.*}")
+          sibling_name="$stem.$output_ext"
+          if [[ "$sibling_name" == "$origin_base" ]]; then
+            sibling_name="$stem.av1.$output_ext"
+          fi
         fi
         # Never overwrite something already at the sibling path; fall back to
         # staging so it can be sorted out by hand.
