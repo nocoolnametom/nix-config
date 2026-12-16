@@ -31,6 +31,7 @@ rec {
   journalofdiscourses = pkgs.callPackage ./journalofdiscourses { };
   image-prompt-loop = pkgs.callPackage ./image-prompt-loop { };
   proton-mail-mcp = pkgs.callPackage ./proton-mail-mcp { };
+  ynab-mcp-server = pkgs.callPackage ./ynab-mcp-server { };
   proton-wg-confgen = pkgs.callPackage ./proton-wg-confgen { };
   qa-browser = pkgs.callPackage ./qa-browser { };
   smolcoder = pkgs.callPackage ./smolcoder { };
