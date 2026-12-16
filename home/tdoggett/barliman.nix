@@ -46,6 +46,15 @@
     }
   ];
 
+  # YNAB MCP server (stdio, read-only): token from the sops-rendered
+  # /run/secrets/ynab/hermes-api-key (see hosts/barliman/default.nix). The
+  # server is spawned per session by Hermes; no daemon/service. Do not set
+  # YNAB_ALLOW_WRITES.
+  services.hermes-agent.settings.mcp_servers.ynab = {
+    command = lib.getExe pkgs.ynab-mcp-server;
+    env.YNAB_API_TOKEN_FILE = "/run/secrets/ynab/hermes-api-key";
+  };
+
   programs.git.settings.user.email = configVars.gitHubEmail;
 
   # Custom packages are already overlaid into the provided `pkgs`

@@ -288,6 +288,14 @@ in
   # `sudo hermes-migrate-to-system` (see the module's header); setting this
   # back to false returns to the user service on ~/.hermes as it was before
   # the move.
+  # Read-only YNAB MCP server (stdio): the hermes service reads the token
+  # from this path; see home/tdoggett/barliman.nix (mcp_servers.ynab).
+  sops.secrets."ynab/hermes-api-key" = {
+    owner = "hermes";
+    group = "hermes";
+    mode = "0400";
+  };
+
   services.hermes-system = {
     enable = true;
     # Released cards start on their own, one at a time, when the board is idle.
