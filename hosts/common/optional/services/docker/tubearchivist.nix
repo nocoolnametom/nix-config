@@ -138,6 +138,7 @@ in
     networking.firewall.interfaces.${bridge}.allowedTCPPorts = [ redisPort ];
 
     virtualisation.arion.backend = "docker";
+    services.arion-prepull.projects.tubearchivist = { };
     services.arion-container-cleanup.projects.tubearchivist.containers = [
       "arion-tubearchivist-es"
       "arion-tubearchivist"
@@ -191,7 +192,7 @@ in
       };
 
       tubearchivist.service = {
-        image = "bbilly1/tubearchivist:latest";
+        image = "bbilly1/tubearchivist:v0.5.12"; # v0.6 needs Elasticsearch 8.19 then 9.5 first
         container_name = "arion-tubearchivist";
         labels."org.nix-config.managed-by" = "arion: change it in nix-config, not here";
         ports = [ "${toString cfg.port}:8000" ];
@@ -235,7 +236,7 @@ in
 
       # Members client: websocket to the TubeArchivist members service.
       tubearchivist-client.service = {
-        image = "bbilly1/tubearchivist-client";
+        image = "bbilly1/tubearchivist-client:v0.0.5";
         container_name = "arion-tubearchivist-client";
         labels."org.nix-config.managed-by" = "arion: change it in nix-config, not here";
         environment = {

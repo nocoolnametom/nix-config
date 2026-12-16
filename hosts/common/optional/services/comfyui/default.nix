@@ -23,6 +23,8 @@ let
     "diffusion_models"
     "embeddings"
     "loras"
+    # Model patches, e.g. Z-Image's Fun ControlNets (ModelPatchLoader).
+    "model_patches"
     "text_encoders"
     "unet"
     "upscale_models"
@@ -457,6 +459,10 @@ in
       # Container data lives on host volumes under cfg.docker.workingDir, so
       # recreating the container doesn't lose state.
       services.arion-container-cleanup.projects.comfyui-docker.containers = [ containerName ];
+
+      # Pull a new image while the old container keeps serving (see
+      # modules/nixos/arion-prepull.nix); a built image has nothing to pull.
+      services.arion-prepull.projects.comfyui-docker = mkIf (!cfg.docker.buildFromSource) { };
 
       networking.firewall.allowedTCPPorts = mkIf (cfg.docker.port != null) [ cfg.docker.port ];
 

@@ -4,6 +4,7 @@
   # List your module files here
   # my-module = import ./my-module.nix;
   arion-container-cleanup = import ./arion-container-cleanup.nix;
+  arion-prepull = import ./arion-prepull.nix;
   deluge-recovery = import ./deluge-recovery.nix;
   deprecation = import ./deprecation.nix;
   homelab-beszel-agent = import ./homelab-beszel-agent.nix;

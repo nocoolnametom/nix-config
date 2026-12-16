@@ -45,7 +45,7 @@ in
 
     virtualisation.arion.projects.open-resume.settings.services.open-resume = {
       service = {
-        image = "peppershade/open-resume:latest";
+        image = "peppershade/open-resume:latest"; # upstream stopped publishing in 2023; no version tags
         container_name = "arion-open-resume";
         labels."org.nix-config.managed-by" = "arion: change it in nix-config, not here";
         ports = [ "${toString cfg.port}:3000" ];

@@ -105,6 +105,7 @@ in
     ];
 
     virtualisation.arion.backend = "docker";
+    services.arion-prepull.projects.podfetch = { };
     services.arion-container-cleanup.projects.podfetch.containers = [ "arion-podfetch" ];
 
     # If podcastsDir sits on a nofail mount, never let downloads land on the
@@ -117,7 +118,7 @@ in
 
     virtualisation.arion.projects.podfetch.settings.services.podfetch = {
       service = {
-        image = "samuel19982/podfetch:latest";
+        image = "samuel19982/podfetch:v6.1.0";
         container_name = "arion-podfetch";
         labels."org.nix-config.managed-by" = "arion: change it in nix-config, not here";
         user = "${toString podfetchUid}:${gid}";

@@ -55,13 +55,14 @@ in
     ];
 
     virtualisation.arion.backend = "docker";
+    services.arion-prepull.projects.mitracal = { };
     services.arion-container-cleanup.projects.mitracal.containers = [
       "arion-mitracal"
     ];
 
     virtualisation.arion.projects.mitracal.settings.services.mitra = {
       service = {
-        image = "ghcr.io/a11delavar/mitra:latest";
+        image = "ghcr.io/a11delavar/mitra:0.9.0";
         container_name = "arion-mitracal";
         labels."org.nix-config.managed-by" = "arion: change it in nix-config, not here";
         ports = [ "${toString cfg.port}:3000" ];

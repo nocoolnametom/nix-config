@@ -40,7 +40,9 @@ let
   publicUrl = "https://${configVars.networking.subdomains.komodo}.${configVars.homeDomain}";
   kanidmUrl = "https://${configVars.networking.subdomains.kanidm}.${configVars.homeDomain}";
   envFile = config.sops.templates."komodo.env".path;
-  image = name: "ghcr.io/moghtech/${name}:2"; # major-version tag, as upstream ships it
+  # Keep Core on the minor version of the nixpkgs periphery agents
+  # (komodo-periphery.nix) so the two speak the same protocol.
+  image = name: "ghcr.io/moghtech/${name}:2.3.4";
   peripheryUser = config.services.komodo-periphery.user;
 in
 {
@@ -102,6 +104,7 @@ in
     ];
 
     virtualisation.arion.backend = "docker";
+    services.arion-prepull.projects.komodo = { };
     services.arion-container-cleanup.projects.komodo.containers = [
       "arion-komodo-mongo"
       "arion-komodo-core"
@@ -116,7 +119,7 @@ in
     virtualisation.arion.projects.komodo.settings.services = {
       mongo = {
         service = {
-          image = "mongo:8";
+          image = "mongo:8.3.18";
           container_name = "arion-komodo-mongo";
           # Upstream's cache cap; MongoDB otherwise takes half the RAM.
           command = [

@@ -49,13 +49,14 @@ in
     ];
 
     virtualisation.arion.backend = "docker";
+    services.arion-prepull.projects.monline = { };
     services.arion-container-cleanup.projects.monline.containers = [
       "arion-monline"
     ];
 
     virtualisation.arion.projects.monline.settings.services.monline = {
       service = {
-        image = "ghcr.io/caglaryalcin/monline:latest";
+        image = "ghcr.io/caglaryalcin/monline:v2-beta.98";
         container_name = "arion-monline";
         labels."org.nix-config.managed-by" = "arion: change it in nix-config, not here";
         ports = [ "${toString cfg.port}:3000" ];

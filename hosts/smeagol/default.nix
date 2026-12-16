@@ -260,7 +260,7 @@ in
   # mmartial's image keeps ComfyUI as a git checkout in the run volume instead
   # of baking it in, so the app updates independently of the image.
   services.comfyui.docker.image = "mmartial/comfyui-nvidia-docker";
-  services.comfyui.docker.version = "ubuntu24_cuda12.9-latest";
+  services.comfyui.docker.version = "ubuntu24_cuda12.9-20261129";
   services.comfyui.docker.workingDir = "/var/lib/comfyui-docker";
 
   # Single-user box behind oauth2-proxy, so let the Manager UI install freely.
@@ -361,6 +361,7 @@ in
     diffusion_models = "/var/lib/stable-diffusion/models/linked/diffusion_models";
     embeddings = "/var/lib/stable-diffusion/models/linked/embeddings";
     loras = "/var/lib/stable-diffusion/models/linked/loras";
+    model_patches = "/var/lib/stable-diffusion/models/linked/model_patches";
     text_encoders = "/var/lib/stable-diffusion/models/linked/text_encoders";
     unet = "/var/lib/stable-diffusion/models/linked/unet";
     upscale_models = "/var/lib/stable-diffusion/models/linked/upscale_models";
