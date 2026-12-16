@@ -113,6 +113,12 @@ let
       # --user for the user service, --system when hermes-system runs this.
       gw=$(systemctl "''${HERMES_GATEWAY_SCOPE:---user}" is-active hermes-agent 2>/dev/null || true)
       [ "$gw" = active ] || add "gateway hermes-agent is ''${gw:-unknown}"
+      # The PR watch (hermes-git-publish.nix) hands review comments to cards;
+      # when its runs fail, comments go unanswered with no other sign
+      # (2026-12-15: "Argument list too long" for 75 min).
+      if [ "$(systemctl "''${HERMES_GATEWAY_SCOPE:---user}" is-failed hermes-pr-watch 2>/dev/null)" = failed ]; then
+        add "hermes-pr-watch failed: review comments are not reaching cards (journalctl -u hermes-pr-watch)"
+      fi
       for check in ${lib.escapeShellArgs cfg.checks}; do
         if [ ! -f "$check" ]; then
           add "check missing: $check"

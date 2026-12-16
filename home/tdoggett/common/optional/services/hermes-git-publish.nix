@@ -433,20 +433,32 @@ let
       }
       # The listed reviewers' comments no card has been given yet, due or not.
       # Sets new, keys and listing; returns like comments_due.
+      # GitHub's answers go to jq as files, not arguments: one argument may be
+      # at most 128 KiB on Linux, and inline comments carry their diff hunks,
+      # so a PR with a few rounds of review outgrew --argjson ("Argument list
+      # too long", 2026-12-15) and every run then failed. A failed jq is an
+      # error (2), never "no comments" (1).
       unhandled() {
-        local inline reviews general
-        inline=$(api "$base/pulls/$n/comments?per_page=100") || return 2
-        reviews=$(api "$base/pulls/$n/reviews?per_page=100") || return 2
-        general=$(api "$base/issues/$n/comments?per_page=100") || return 2
-        new=$(jq -n --argjson who "$reviewers" --argjson seen "$(jq -c '.handled // []' <<<"$rec")" \
-          --argjson inline "$inline" --argjson reviews "$reviews" --argjson general "$general" '
-          def at: (.updated_at // .submitted_at // .created_at // "1970-01-01T00:00:00Z") | fromdateiso8601;
+        local tmp rc=0
+        tmp=$(mktemp -d)
+        api "$base/pulls/$n/comments?per_page=100" >"$tmp/inline" \
+          && api "$base/pulls/$n/reviews?per_page=100" >"$tmp/reviews" \
+          && api "$base/issues/$n/comments?per_page=100" >"$tmp/general" || rc=2
+        jq -c '.handled // []' <<<"$rec" >"$tmp/seen" || rc=2
+        if [ "$rc" = 0 ]; then
+          new=$(jq -n --argjson who "$reviewers" --slurpfile seen "$tmp/seen" \
+            --slurpfile inline "$tmp/inline" --slurpfile reviews "$tmp/reviews" --slurpfile general "$tmp/general" '
+          $seen[0] as $seen | $inline[0] as $inline | $reviews[0] as $reviews | $general[0] as $general
+          | def at: (.updated_at // .submitted_at // .created_at // "1970-01-01T00:00:00Z") | fromdateiso8601;
           [ ($inline[] | {key: "rc:\(.id)", kind: "inline review comment", id, author: .user.login,
                          where: "\(.path):\(.line // .original_line // "?")", body, reply: true, at: at}),
             ($reviews[] | select((.body // "") != "") | {key: "rv:\(.id)", kind: "review (\(.state))", id,
                          author: .user.login, where: "", body, reply: false, at: at}),
             ($general[] | {key: "ic:\(.id)", kind: "comment", id, author: .user.login, where: "", body, reply: false, at: at}) ]
-          | map(select(.author | IN($who[])) | select(.key | IN($seen[]) | not))')
+          | map(select(.author | IN($who[])) | select(.key | IN($seen[]) | not))') || rc=2
+        fi
+        rm -rf "$tmp"
+        [ "$rc" = 0 ] || return 2
         [ "$(jq length <<<"$new")" -gt 0 ] || return 1
         keys=$(jq -c 'map(.key)' <<<"$new")
         listing=$(jq -r '.[] | "### \(.kind) by \(.author)\(if .where != "" then " at \(.where)" else "" end)\(if .reply then " (reply_to: \(.id))" else "" end)\n\n\(.body)\n"' <<<"$new")
@@ -619,7 +631,7 @@ let
         fi
 
         if comments_due; then :; else
-          [ $? -eq 2 ] && rc=1
+          [ $? -eq 2 ] && { echo "$slug#$n: could not read its review comments" >&2; rc=1; }
           continue
         fi
         round=$(( $(jq -r '.rounds // 0' <<<"$rec") + 1 ))
