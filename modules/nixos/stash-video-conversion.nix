@@ -50,7 +50,6 @@ let
         CURRENT_QUERY="$STATE_DIR/current-query"
         CURRENT_PAGE="$STATE_DIR/current-page"
         INCOMING_DIR="${cfg.incomingDir}"
-        ORIGINS_DIR="${originsDir}"
 
         # Initialize state files
         mkdir -p "$STATE_DIR" "$INCOMING_DIR"
@@ -165,25 +164,25 @@ let
         # an interrupted fetch leaves the file without any recorded ID, so the
         # convert service can never complete it and it gets fetched again. An
         # orphan sidecar with no file is harmless (convert prunes it).
+        # Both the ID (line 1) and the original's remote path (line 2) live in
+        # the sidecar, so save both here, before rsync publishes the input.
         SIDECAR_DIR="$STATE_DIR/incoming-ids"
+        LOCAL_NAME=$(basename "$VIDEO_PATH")
+        if [[ -e "$INCOMING_DIR/$LOCAL_NAME" ]]; then
+          # The basename is occupied: a restart fetching a new scene with the
+          # same name would assign the new scene's ID to the old file, so stop
+          # and let the convert service handle the existing input first.
+          echo "[INFO] $LOCAL_NAME is still in $INCOMING_DIR; leaving it to convert"
+          exit 0
+        fi
         mkdir -p "$SIDECAR_DIR"
-        printf '%s\n' "$VIDEO_ID" > "$SIDECAR_DIR/$(basename "$VIDEO_PATH")"
+        printf '%s\n%s\n' "$VIDEO_ID" "$VIDEO_PATH" > "$SIDECAR_DIR/$LOCAL_NAME"
 
         # Rsync the video file
         ${pkgs.rsync}/bin/rsync -avz --progress \
           -e "${pkgs.openssh}/bin/ssh -i $SSH_KEY_PATH -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
           "${cfg.remoteUser}@${cfg.remoteHost}:$VIDEO_PATH" \
           "$INCOMING_DIR/"
-
-        # Remember where the original lives so the upload service can put the
-        # converted file next to it. Keyed by the local file name; the convert
-        # service re-keys it to the converted file's name.
-        mkdir -p "$ORIGINS_DIR"
-        printf '%s\n' "$VIDEO_PATH" > "$ORIGINS_DIR/$(basename "$VIDEO_PATH")"
-
-        # Store the video ID for the convert service to use (legacy path:
-        # single incoming file with no sidecar)
-        echo "$VIDEO_ID" > "$STATE_DIR/current-video-id"
 
         echo "[INFO] Download complete"
   '';
@@ -214,7 +213,7 @@ let
     STATE_DIR="${cfg.stateDirectory}"
     FINISHED_DIR="${cfg.finishedDir}"
     EMPTY_FLAG="$STATE_DIR/empty-incoming-flag"
-    ORIGINS_DIR="${originsDir}"
+    ORIGINS_DIR="${originsDir}/finished"
     REMOTE="${cfg.remoteUser}@${cfg.remoteHost}"
     SSH=(${pkgs.openssh}/bin/ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
 
@@ -226,40 +225,49 @@ let
     FAILED=0
     for file in "''${FILES[@]}"; do
       name="$(basename "$file")"
-      record="$ORIGINS_DIR/$name"
+      # Finished files are keyed by scene ID; the intended sibling name is
+      # derived from the remote path recorded at conversion time, not from
+      # the finished file's name.
+      if [[ $name == *.av1.mkv ]]; then
+        vid_id=''${name%.av1.mkv}
+        output_ext=av1.mkv
+      else
+        vid_id=''${name%.*}
+        output_ext=''${name#*.}
+      fi
+      record="$ORIGINS_DIR/$vid_id"
       dest="${cfg.remoteUploadDir}"
+      sibling_name=""
 
       if [[ -f "$record" ]]; then
-        origin_dir="$(dirname "$(cat "$record")")"
+        origin_path=$(cat "$record")
+        origin_dir=$(dirname "$origin_path")
+        sibling_name="$(basename "''${origin_path%.*}").$output_ext"
         # Never overwrite something already at the sibling path; fall back to
         # staging so it can be sorted out by hand.
         set +e
-        "''${SSH[@]}" "$REMOTE" "test -e $(printf '%q' "$origin_dir/$name")"
+        "''${SSH[@]}" "$REMOTE" "test -e $(printf '%q' "$origin_dir/$sibling_name")"
         exists_rc=$?
         set -e
         if [[ $exists_rc -eq 1 ]]; then
           dest="$origin_dir"
         elif [[ $exists_rc -eq 0 ]]; then
-          # The sibling is already on the remote. If it matches this file -
-          # by size or by checksum - a previous run uploaded it and only
-          # failed to remove the local copy; treat it as uploaded, not as a
-          # duplicate to stage. The remote side always uses bare commands:
-          # the remote host is not this machine.
-          local_size=$(stat -c %s "$file")
-          remote_size=$("''${SSH[@]}" "$REMOTE" "stat -c %s $(printf '%q' "$origin_dir/$name")" 2>/dev/null) || remote_size=""
-          if [[ -n "$remote_size" && "$remote_size" == "$local_size" ]]; then
-            echo "[INFO] $origin_dir/$name already matches (size); treating as uploaded"
-            rm -f "$record" "$file"
-            continue
-          fi
+          # The sibling is already on the remote. Only when it contains this
+          # exact encode (checksum match) is a previous run's success to
+          # treat as complete, so only then may the local copy be removed.
+          # Equal size alone is not enough. The remote side always uses bare
+          # commands: the remote host is not this machine.
           local_sha=$(sha256sum "$file" | cut -d' ' -f1)
-          remote_sha=$("''${SSH[@]}" "$REMOTE" "sha256sum $(printf '%q' "$origin_dir/$name")" 2>/dev/null | cut -d' ' -f1) || remote_sha=""
+          remote_sha=$("''${SSH[@]}" "$REMOTE" "sha256sum $(printf '%q' "$origin_dir/$sibling_name")" 2>/dev/null | cut -d' ' -f1) || remote_sha=""
           if [[ -n "$remote_sha" && "$remote_sha" == "$local_sha" ]]; then
-            echo "[INFO] $origin_dir/$name already matches (checksum); treating as uploaded"
-            rm -f "$record" "$file"
+            echo "[INFO] $origin_dir/$sibling_name already matches (checksum); treating as uploaded"
+            # Remove the media before its origin record, so an interrupted
+            # cleanup retries against the sibling on the next run.
+            rm -f "$file"
+            rm -f "$record"
             continue
           fi
-          echo "[WARN] $origin_dir/$name already exists but differs; uploading to staging instead"
+          echo "[WARN] $origin_dir/$sibling_name already exists but differs; uploading to staging instead"
         else
           echo "[ERROR] Could not check $origin_dir on ${cfg.remoteHost} (ssh exit $exists_rc); leaving $name for the next run"
           FAILED=$((FAILED + 1))
@@ -273,11 +281,19 @@ let
       # Don't exit on rsync errors - whether the local file was removed is the
       # real success indicator.
       set +e
-      ${pkgs.rsync}/bin/rsync -av --progress --remove-source-files \
-        --chmod=F664 ${optionalString (cfg.remoteFileGroup != null) "--chown=:${cfg.remoteFileGroup}"} \
-        -e "''${SSH[*]}" \
-        "$file" \
-        "$REMOTE:$dest/"
+      if [[ -n "$sibling_name" ]]; then
+        ${pkgs.rsync}/bin/rsync -av --progress --remove-source-files
+          --chmod=F664 ${optionalString (cfg.remoteFileGroup != null) "--chown=:${cfg.remoteFileGroup}"}
+          -e "''${SSH[*]}"
+          "$file"
+          "$REMOTE:$dest/$sibling_name"
+      else
+        ${pkgs.rsync}/bin/rsync -av --progress --remove-source-files
+          --chmod=F664 ${optionalString (cfg.remoteFileGroup != null) "--chown=:${cfg.remoteFileGroup}"}
+          -e "''${SSH[*]}"
+          "$file"
+          "$REMOTE:$dest/"
+      fi
       RSYNC_EXIT=$?
       set -e
 
@@ -335,9 +351,15 @@ let
     shopt -s nullglob
     finished=("${cfg.finishedDir}"/*.webm "${cfg.finishedDir}"/*.mkv)
     incoming=("${cfg.incomingDir}"/*)
+    pending=("${cfg.stateDirectory}/pending"/*)
     shopt -u nullglob
 
-    if [[ ''${#finished[@]} -gt 0 ]]; then
+    if [[ ''${#pending[@]} -gt 0 ]]; then
+      # An interrupted encode must be fully recorded before the upload service
+      # consumes its output.
+      echo "[INFO] Repairing ''${#pending[@]} pending encode(s); resuming at convert"
+      next=stash-video-convert
+    elif [[ ''${#finished[@]} -gt 0 ]]; then
       echo "[INFO] Resuming at upload (''${#finished[@]} finished files)"
       next=stash-video-upload
     elif [[ ''${#incoming[@]} -gt 0 ]]; then
@@ -507,6 +529,8 @@ in
       "d ${originsDir} 0755 ${cfg.user} ${cfg.group} -"
       "d ${cfg.stateDirectory}/incoming-ids 0755 ${cfg.user} ${cfg.group} -"
       "d ${cfg.stateDirectory}/quarantine 0755 ${cfg.user} ${cfg.group} -"
+      "d ${cfg.stateDirectory}/pending 0755 ${cfg.user} ${cfg.group} -"
+      "d ${originsDir}/finished 0755 ${cfg.user} ${cfg.group} -"
     ];
 
     # Fetch service: Query GraphQL and download video
@@ -550,15 +574,19 @@ in
         User = cfg.user;
         Group = cfg.group;
         ExecStart = lib.getExe convertScript;
-        Environment = [
-          "STATE_DIR=${cfg.stateDirectory}"
-          "INCOMING_DIR=${cfg.incomingDir}"
-          "TRANSCODING_DIR=${cfg.transcodingDir}"
-          "FINISHED_DIR=${cfg.finishedDir}"
-          "ORIGINS_DIR=${originsDir}"
-          "PRESET_FILE=${cfg.handbrakePresetJsonFilePath}"
-          "PRESET_NAME=${cfg.handbrakePreset}"
-        ];
+        # The environment option, not an Environment list: the latter splits
+        # values on spaces and loses the quotes (a preset name like
+        # "My AV1 Preset" or a path with spaces would be truncated). It
+        # serializes with quoting that systemd can read back.
+        environment = {
+          STATE_DIR = cfg.stateDirectory;
+          INCOMING_DIR = cfg.incomingDir;
+          TRANSCODING_DIR = cfg.transcodingDir;
+          FINISHED_DIR = cfg.finishedDir;
+          ORIGINS_DIR = originsDir;
+          PRESET_FILE = cfg.handbrakePresetJsonFilePath;
+          PRESET_NAME = cfg.handbrakePreset;
+        };
         EnvironmentFile = mkIf (cfg.environmentFile != null) cfg.environmentFile;
         # Start upload service after successful completion (+ prefix runs as root)
         ExecStartPost = "+${pkgs.systemd}/bin/systemctl start --no-block stash-video-upload.service";

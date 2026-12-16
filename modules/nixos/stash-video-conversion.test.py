@@ -8,12 +8,18 @@ on PATH.
 Usage:
     python3 stash-video-conversion.test.py
 
-Exit 0 = all scenarios pass. Exit 1 otherwise.
+By default the test runs only against the current script, which needs only the
+current sources (no git history). The historical comparison against the
+pre-fix logic (pinned in PRE_FIX_COMMIT) is opt-in and requires the pinned
+commit to be available, e.g. in a full clone or a fetched checkout:
+
+    INCLUDE_OLD=1 python3 stash-video-conversion.test.py
+
+Exit 0 = every scenario matches its expected outcome. Exit 1 otherwise.
 """
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import subprocess
 import sys
@@ -22,9 +28,9 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 NEW_SCRIPT = REPO / "modules" / "nixos" / "stash-video-convert.sh"
-# Last commit before the fix (parent of db80254). Pinned so the test keeps
-# extracting the pre-fix inline logic after the fix merges and origin/main is
-# no longer the pre-fix code.
+# Last commit before the fix (parent of db80254). Pinned so the historical
+# comparison keeps working after the fix merges and origin/main is no longer
+# the pre-fix code. Only used by the opt-in historical comparison.
 PRE_FIX_COMMIT = "24154cb"
 
 
@@ -99,65 +105,62 @@ def make_fixture(root: Path, scenario: str) -> dict:
     finished = root / "finished"
     origins = root / "origins"
     side_dir = state / "incoming-ids"
+    pending = state / "pending"
     quarantine = state / "quarantine"
-    for d in (incoming, transcoding, finished, origins, side_dir, quarantine):
+    for d in (incoming, transcoding, finished, origins, side_dir, pending, quarantine):
         d.mkdir(parents=True)
     (state / "completed.ids").touch()
     (state / "failed.ids").touch()
     (state / "preset.json").touch()
 
-    def add(filename, sidecar=None):
+    def add(filename, video_id=None, origin_path=None):
         (incoming / filename).write_bytes(b"source video for " + filename.encode())
-        if sidecar is not None:
-            (side_dir / filename).write_text(sidecar + "\n")
-
-    def origin(filename, remote_path):
-        (origins / filename).write_text(remote_path + "\n")
+        if video_id is not None:
+            # Sidecar written by fetch, before the download starts: line 1 is the
+            # scene ID, line 2 is the original's remote path.
+            sidecar = state / "incoming-ids" / filename
+            sidecar.write_text(f"{video_id}\n{origin_path or '/remote/lib/' + filename}\n")
 
     if scenario.startswith("a"):
         # Leftover A (fails) + new B (succeeds); current-video-id = B's id.
-        add("aaa-lefover.mp4", "100")
-        add("bbb-new.mp4", "200")
+        add("aaa-lefover.mp4", "100", "/remote/lib/aaa-lefover.mp4")
+        add("bbb-new.mp4", "200", "/remote/lib/bbb-new.mp4")
         (state / "current-video-id").write_text("200\n")
-        origin("aaa-lefover.mp4", "/remote/lib/aaa-lefover.mp4")
-        origin("bbb-new.mp4", "/remote/lib/bbb-new.mp4")
     elif scenario.startswith("b"):
-        add("aaa-ok.mp4", "300")
-        add("bbb-ok.mp4", "400")
+        add("aaa-ok.mp4", "300", "/remote/lib/aaa-ok.mp4")
+        add("bbb-ok.mp4", "400", "/remote/lib/bbb-ok.mp4")
         (state / "current-video-id").write_text("400\n")
-        origin("aaa-ok.mp4", "/remote/lib/aaa-ok.mp4")
-        origin("bbb-ok.mp4", "/remote/lib/bbb-ok.mp4")
     elif scenario.startswith("c"):
         # Leftover A fails ffprobe; B must still complete.
-        add("aaa-badprobe.mp4", "500")
-        add("bbb-good.mp4", "600")
+        add("aaa-badprobe.mp4", "500", "/remote/lib/aaa-badprobe.mp4")
+        add("bbb-good.mp4", "600", "/remote/lib/bbb-good.mp4")
         (state / "current-video-id").write_text("600\n")
-        origin("aaa-badprobe.mp4", "/remote/lib/aaa-badprobe.mp4")
-        origin("bbb-good.mp4", "/remote/lib/bbb-good.mp4")
     elif scenario.startswith("d"):
         # Single-file legacy: no sidecars, current-video-id set.
         add("ccc-single.mp4")
         (state / "current-video-id").write_text("1100\n")
-        origin("ccc-single.mp4", "/remote/lib/ccc-single.mp4")
     elif scenario.startswith("e"):
         # Multiple incoming files, no sidecars: quarantined, never guessed.
         add("aaa-ambiguous.mp4")
         add("bbb-ambiguous.mp4")
         (state / "current-video-id").write_text("1200\n")
-        origin("aaa-ambiguous.mp4", "/remote/lib/aaa-ambiguous.mp4")
-        origin("bbb-ambiguous.mp4", "/remote/lib/bbb-ambiguous.mp4")
     elif scenario.startswith("f"):
         # Subtitle-bearing source -> MKV output.
-        add("aaa-subs.mkv", "1300")
+        add("aaa-subs.mkv", "1300", "/remote/lib/aaa-subs.mkv")
         (state / "current-video-id").write_text("1300\n")
-        origin("aaa-subs.mkv", "/remote/lib/aaa-subs.mkv")
+    elif scenario.startswith("g"):
+        # Interrupted encode: pending record + finished file + sidecar present.
+        add("bbb-recovered.mp4", "700", "/remote/lib/bbb-recovered.mp4")
+        (finished / "700.webm").write_bytes(b"converted data for bbb-recovered.mp4\n")
+        (pending / "bbb-recovered.mp4").write_text("700\n")
     else:
         raise ValueError(scenario)
 
     return {
         "root": root, "state": state, "incoming": incoming,
         "transcoding": transcoding, "finished": finished,
-        "origins": origins, "side_dir": side_dir, "quarantine": quarantine,
+        "origins": origins, "side_dir": side_dir, "pending": pending,
+        "quarantine": quarantine,
         "completed": state / "completed.ids", "failed": state / "failed.ids",
     }
 
@@ -198,6 +201,10 @@ def finished_names(fixture):
     return [f.name for f in fixture["finished"].glob("*")]
 
 
+def finished_origin_ids(fixture):
+    return [f.name for f in (fixture["origins"] / "finished").glob("*")] if (fixture["origins"] / "finished").exists() else []
+
+
 # ---------------------------------------------------------------- scenarios
 
 def scenario_a(fixture, script):
@@ -208,8 +215,9 @@ def scenario_a(fixture, script):
     assert "100" in failed, f"A's id never recorded as failed (got {failed})"
     assert "100" not in completed
     finished = finished_names(fixture)
-    assert any(n.startswith("bbb-new") for n in finished), f"B missing from finished: {finished}"
+    assert any(n.startswith("200.") for n in finished), f"B missing from finished: {finished}"
     assert not list(fixture["incoming"].glob("aaa-lefover.mp4")), "failed source must not be left behind"
+    assert "200" in finished_origin_ids(fixture), "finished origin record for B missing"
 
 
 def scenario_b(fixture, script):
@@ -218,8 +226,8 @@ def scenario_b(fixture, script):
     completed = read_ids(fixture["completed"])
     assert "300" in completed and "400" in completed, f"both must be completed (got {completed})"
     finished = finished_names(fixture)
-    assert any(n.startswith("aaa-ok") for n in finished), finished
-    assert any(n.startswith("bbb-ok") for n in finished), finished
+    assert any(n.startswith("300.") for n in finished), finished
+    assert any(n.startswith("400.") for n in finished), finished
 
 
 def scenario_c(fixture, script):
@@ -228,7 +236,7 @@ def scenario_c(fixture, script):
     assert "600" in completed, f"B blocked by A's ffprobe failure (completed: {completed})"
     assert "500" in failed, f"A not marked failed (failed: {failed})"
     finished = finished_names(fixture)
-    assert any(n.startswith("bbb-good") for n in finished), f"B missing from finished: {finished}"
+    assert any(n.startswith("600.") for n in finished), f"B missing from finished: {finished}"
 
 
 def scenario_d(fixture, script):
@@ -245,6 +253,9 @@ def scenario_e(fixture, script):
     assert not completed and not failed, f"IDs must not be invented (completed: {completed}, failed: {failed})"
     q = [f for f in fixture["quarantine"].glob("*")]
     assert len(q) == 2, f"ambiguous files must be quarantined: {q}"
+    assert not (fixture["state"] / "current-video-id").exists(), "stale marker must be retired"
+    for d in q:
+        assert len(list(d.glob("*"))) == 1, f"missing quarantined input in {d}"
 
 
 def scenario_f(fixture, script):
@@ -256,6 +267,23 @@ def scenario_f(fixture, script):
     assert any(n.endswith(".av1.mkv") for n in finished), f"expected MKV output: {finished}"
 
 
+def scenario_g(fixture, script):
+    # An interrupted encode is fully recorded before anything else runs:
+    # origin record + completed ID in the finished ledger, pending record and
+    # sidecar gone, and the finished output kept for the upload stage.
+    proc = run_script(script, fixture, {})
+    assert proc.returncode == 0, proc.stderr
+    completed, failed = read_ids(fixture["completed"]), read_ids(fixture["failed"])
+    assert "700" in completed, f"interrupted encode never recorded (completed: {completed}, failed: {failed})"
+    assert not list(fixture["pending"].glob("*")), "pending record survived"
+    assert not list(fixture["side_dir"].glob("*")), "sidecar survived"
+    finished = finished_names(fixture)
+    assert "700.webm" in finished, f"finished output missing: {finished}"
+    origin_records = finished_origin_ids(fixture)
+    assert "700" in origin_records, f"finished origin record missing: {origin_records}"
+    assert (fixture["origins"] / "finished" / "700").read_text().strip() == "/remote/lib/bbb-recovered.mp4"
+
+
 SCENARIOS = [
     ("a", scenario_a, "leftover A fails + new B succeeds: A failed, B completed, B not skipped"),
     ("b", scenario_b, "both files succeed: both completed"),
@@ -263,12 +291,13 @@ SCENARIOS = [
     ("d", scenario_d, "single-file legacy behavior"),
     ("e", scenario_e, "ambiguous multi-file quarantined, never guessed"),
     ("f", scenario_f, "subtitle-bearing file keeps .av1.mkv output"),
+    ("g", scenario_g, "interrupted encode is recorded before upload can consume it"),
 ]
 
 EXPECTED = {name: "pass" for name, _, _ in SCENARIOS}
 # Old (pre-fix 24154cb) inline logic: per-file ID gaps, hard-abort on ffprobe
 # failure, shared current-video-id - these must all FAIL.
-EXPECTED_OLD = {"a": "fail", "b": "fail", "c": "fail", "d": "pass", "e": "fail", "f": "pass"}
+EXPECTED_OLD = {"a": "fail", "b": "fail", "c": "fail", "d": "pass", "e": "fail", "f": "pass", "g": "fail"}
 
 
 def run_all(script, expected):
@@ -302,12 +331,23 @@ def report(label, results, expected):
 
 def main():
     new_ok = report("new script", run_all(NEW_SCRIPT, EXPECTED), EXPECTED)
-    with tempfile.TemporaryDirectory() as td:
-        old_ok = report(
-            "old script (pre-fix 24154cb, expected to fail the per-file scenarios)",
-            run_all(old_script(Path(td)), EXPECTED_OLD),
-            EXPECTED_OLD,
-        )
+    # Historical comparison: needs the pinned pre-fix commit
+    # (PRE_FIX_COMMIT) to be available in this checkout. Opt-in; skipped by
+    # default so the regression run needs only the current sources.
+    old_ok = True
+    if os.environ.get("INCLUDE_OLD", "") == "1":
+        with tempfile.TemporaryDirectory() as td:
+            try:
+                old_script_path = old_script(Path(td))
+            except Exception as e:
+                print(f"  -- old script (pre-fix {PRE_FIX_COMMIT}): unavailable ({type(e).__name__}: {e})")
+                print("    historical comparison cannot run here; the default run above is the verdict")
+                return 0 if new_ok else 1
+            old_ok = report(
+                f"old script (pre-fix {PRE_FIX_COMMIT}, expected to fail the per-file scenarios)",
+                run_all(old_script_path, EXPECTED_OLD),
+                EXPECTED_OLD,
+            )
     return 0 if (new_ok and old_ok) else 1
 
 

@@ -6,10 +6,16 @@
 #
 # Behaviour: each incoming file is processed against its own sidecar record
 # ($STATE_DIR/incoming-ids/<basename>) written by the fetch service before the
-# download starts. A sidecar is only ever used for that one file. The legacy
-# current-video-id file is only honoured when exactly one incoming file has no
-# sidecar and no current-video-id is needed otherwise. Files without a known
-# id are quarantined, never guessed and never silently deleted.
+# download starts. A sidecar holds the file's scene ID on line 1 and the
+# original's remote path on line 2. A sidecar is only ever used for that one
+# file. The legacy current-video-id marker is only honoured when exactly one
+# incoming file has no sidecar. Files without a usable ID are quarantined in a
+# unique directory that keeps the sidecar (and so the origin record) for a
+# human, never guessed and never silently deleted.
+#
+# Everything keyed by scene ID: the finished output file and the finished
+# origin record. The intended sibling name (derived from the original's path)
+# is used only by the upload service, never here.
 
 set -euo pipefail
 
@@ -24,13 +30,15 @@ PRESET_FILE=${PRESET_FILE:?PRESET_FILE must be set}
 PRESET_NAME=${PRESET_NAME:?PRESET_NAME must be set}
 EMPTY_FLAG="$STATE_DIR/empty-incoming-flag"
 ORIGINS_DIR=${ORIGINS_DIR:?ORIGINS_DIR must be set}
+FINISHED_ORIGINS="$ORIGINS_DIR/finished"
 SIDE_DIR="$STATE_DIR/incoming-ids"
+PENDING_DIR="$STATE_DIR/pending"
 QUAR_DIR="$STATE_DIR/quarantine"
 
-mkdir -p "$TRANSCODING_DIR" "$FINISHED_DIR" "$SIDE_DIR" "$QUAR_DIR"
+mkdir -p "$TRANSCODING_DIR" "$FINISHED_DIR" "$SIDE_DIR" "$PENDING_DIR" "$QUAR_DIR" "$FINISHED_ORIGINS"
 
-# Prune sidecars and origin records whose matching file is gone (orphan from
-# an interrupted run). They are never re-keyed to anything else.
+# Prune sidecars whose matching incoming file is gone (orphan from an
+# interrupted run). They are never re-keyed to anything else.
 for side in "$SIDE_DIR"/*; do
 	[[ -e $side ]] || continue
 	side_name=$(basename "$side")
@@ -40,13 +48,59 @@ for side in "$SIDE_DIR"/*; do
 	}
 done
 
-for record in "$ORIGINS_DIR"/*; do
+# Prune finished origin records whose finished output is gone.
+for record in "$FINISHED_ORIGINS"/*; do
 	[[ -e $record ]] || continue
-	record_name=$(basename "$record")
-	[[ -f "$FINISHED_DIR/$record_name" || -f "$INCOMING_DIR/$record_name" ]] || {
-		echo "[INFO] Removing orphan origin record $record_name"
+	record_id=$(basename "$record")
+	finished_match=''
+	for f in "$FINISHED_DIR/$record_id".*; do
+		[[ -f $f ]] && finished_match=$f && break
+	done
+	[[ -n $finished_match ]] || {
+		echo "[INFO] Removing orphan finished origin record $record_id"
 		rm -f "$record"
 	}
+done
+
+# Finish recording per-file pending records: a previous run may have moved the
+# encode to finished/ but stopped before recording the origin and completed ID.
+# Finishing here, before upload can see the output, keeps the encode tied to
+# the file it came from.
+for pend in "$PENDING_DIR"/*; do
+	[[ -e $pend ]] || continue
+	pend_name=$(basename "$pend")
+	pend_id=$(head -n 1 "$pend" 2>/dev/null || true)
+	pend_id=$(tr -d '[:space:]' <<<"$pend_id")
+	# No finished output: the encode never reached finished/, so a crash happened
+	# before the record could be made valid. Drop the record; the normal loop
+	# below will process the incoming file normally.
+	pend_finished=''
+	if [[ -n $pend_id ]]; then
+		for f in "$FINISHED_DIR/$pend_id".*; do
+			[[ -f $f ]] && pend_finished=$f && break
+		done
+	fi
+	if [[ -z $pend_id || -z $pend_finished ]]; then
+		echo "[INFO] Dropping pending record $pend_name (no matching finished output)"
+		rm -f "$pend"
+		continue
+	fi
+	side="$SIDE_DIR/$pend_name"
+	pend_path=''
+	if [[ -f $side ]]; then
+		pend_path=$(awk 'NR==2' "$side")
+	fi
+	if [[ -z $pend_path ]]; then
+		echo "[WARN] Pending record $pend_name has no origin path; dropping it" >&2
+		rm -f "$pend" "$side"
+		continue
+	fi
+	printf '%s\n' "$pend_path" >"$FINISHED_ORIGINS/$pend_id"
+	if ! grep -Fxq "$pend_id" "$COMPLETED_IDS" 2>/dev/null; then
+		echo "$pend_id" >>"$COMPLETED_IDS"
+	fi
+	rm -f "$side" "$pend"
+	echo "[INFO] Recorded pending encode $pend_name (id $pend_id)"
 done
 
 # Check for files in incoming directory
@@ -68,13 +122,19 @@ rm -f "$EMPTY_FLAG"
 
 TOTAL_FILES=${#FILES[@]}
 
-# Remove the input/output records for one file. Never fails the script.
-cleanup_file() {
-	rm -f "$SIDE_DIR/$1"
-	if [[ -f "$ORIGINS_DIR/$1" ]]; then
-		rm -f "$ORIGINS_DIR/$1"
-	fi
-}
+# Legacy current-video-id: exactly one incoming file, no sidecar, and the
+# marker present - only this shape uses the legacy fallback. Retire the marker
+# for every other batch (sidecar-backed, or ambiguous) so a later single-file
+# recovery never adopts a stale ID.
+SINGLE_FILE=''
+[[ $TOTAL_FILES -eq 1 ]] && SINGLE_FILE=$(basename "${FILES[0]}")
+LEGACY_FALLBACK=0
+if [[ -n $SINGLE_FILE && ! -f "$SIDE_DIR/$SINGLE_FILE" && -f $CURRENT_VIDEO_ID ]]; then
+	LEGACY_FALLBACK=1
+fi
+if [[ $LEGACY_FALLBACK -eq 0 ]]; then
+	rm -f "$CURRENT_VIDEO_ID"
+fi
 
 # Process each file independently: a bad file must never abort the loop.
 for input_file in "${FILES[@]}"; do
@@ -86,73 +146,60 @@ for input_file in "${FILES[@]}"; do
 	base_name="${filename%.*}"
 	side_file="$SIDE_DIR/$filename"
 
-	# Resolve this file's video ID. A sidecar is the only trustworthy source.
-	# Legacy: exactly one incoming file, no sidecar -> use current-video-id as
-	# before. Anything else ambiguous is quarantined, never guessed.
-	VIDEO_ID=""
+	# Resolve this file's video ID. A sidecar is the only trustworthy source;
+	# the legacy marker is only honoured for a single sidecar-less file.
+	VIDEO_ID=''
 	if [[ -f $side_file ]]; then
-		VIDEO_ID=$(cat "$side_file")
-	elif [[ $TOTAL_FILES -eq 1 && -f $CURRENT_VIDEO_ID ]]; then
-		VIDEO_ID=$(cat "$CURRENT_VIDEO_ID")
+		VIDEO_ID=$(head -n 1 "$side_file")
+		VIDEO_ID=$(tr -d '[:space:]' <<<"$VIDEO_ID")
+	elif [[ $LEGACY_FALLBACK -eq 1 ]]; then
+		VIDEO_ID=$(tr -d '[:space:]' <"$CURRENT_VIDEO_ID")
 	fi
 
-	if [[ -z $VIDEO_ID && $TOTAL_FILES -gt 1 ]]; then
-		echo "[ERROR] $filename has no per-file ID sidecar ($TOTAL_FILES files waiting); quarantining it instead of guessing" >&2
-		mv "$input_file" "$QUAR_DIR/"
-		cleanup_file "$filename"
+	if [[ -z $VIDEO_ID ]]; then
+		# Unresolved input: quarantine it in a unique directory, preserving the
+		# sidecar so its origin record is not lost. Never guess.
+		echo "[ERROR] $filename has no usable ID; quarantining it instead of guessing" >&2
+		qdir=$(mktemp -d "$QUAR_DIR/.q.XXXXXX" 2>/dev/null) || qdir="$QUAR_DIR/unresolved-${filename}.$(date +%s).$$"
+		mkdir -p "$qdir"
+		mv "$input_file" "$qdir/$filename"
+		[[ -f $side_file ]] && mv "$side_file" "$qdir/$(basename "$side_file")"
+		rm -f "$CURRENT_VIDEO_ID"
 		continue
-	fi
-
-	# The legacy current-video-id is only meaningful for one single-file run;
-	# it must never be shared or reused across files.
-	LEGACY_FALLBACK=0
-	if [[ ! -f $side_file ]] && [[ $TOTAL_FILES -eq 1 && -f $CURRENT_VIDEO_ID ]]; then
-		LEGACY_FALLBACK=1
 	fi
 
 	# Detect if the source file has subtitle streams. Isolated per file: a
 	# failing probe must not abort the loop.
 	if ! SUBTITLE_COUNT=$(ffprobe -v error -select_streams s -show_entries stream=index -of csv=p=0 "$input_file" 2>/dev/null | wc -l); then
 		echo "[ERROR] ffprobe failed for $filename"
-		if [[ -n $VIDEO_ID ]]; then
-			echo "$VIDEO_ID" >>"$FAILED_IDS"
-			echo "[INFO] Marked video ID $VIDEO_ID as failed"
-			rm -f "$input_file"
-		else
-			# Unknown ID: move the file somewhere safe for a human to look at.
-			echo "[ERROR] Unknown video ID for $filename; quarantining $input_file" >&2
-			mv "$input_file" "$QUAR_DIR/"
-		fi
-		cleanup_file "$filename"
+		echo "$VIDEO_ID" >>"$FAILED_IDS"
+		echo "[INFO] Marked video ID $VIDEO_ID as failed"
+		rm -f "$input_file"
+		rm -f "$side_file"
 		if [[ $LEGACY_FALLBACK -eq 1 ]]; then
 			rm -f "$CURRENT_VIDEO_ID"
 		fi
 		continue
 	fi
 
-	# Choose output format based on subtitle presence
+	# Choose output format based on subtitle presence. The finished output is
+	# keyed by scene ID, not by the local file's name, so two sources with the
+	# same basename never overwrite each other; the intended sibling name is
+	# applied by the upload service at upload time.
 	if [[ $SUBTITLE_COUNT -gt 0 ]]; then
 		echo "[INFO] Detected $SUBTITLE_COUNT subtitle stream(s), using MKV format"
-		output_file="$TRANSCODING_DIR/$base_name.av1.mkv"
-		final_file="$FINISHED_DIR/$base_name.av1.mkv"
+		final_file="$FINISHED_DIR/${VIDEO_ID}.av1.mkv"
+		output_file="$TRANSCODING_DIR/${VIDEO_ID}.av1.mkv"
 		FORMAT_ARG=(--format av_mkv)
 	else
 		echo "[INFO] No subtitles detected, using WebM format"
-		output_file="$TRANSCODING_DIR/$base_name.webm"
-		final_file="$FINISHED_DIR/$base_name.webm"
+		final_file="$FINISHED_DIR/${VIDEO_ID}.webm"
+		output_file="$TRANSCODING_DIR/${VIDEO_ID}.webm"
 		FORMAT_ARG=(--format av_webm)
 	fi
 
-	# The converted file is uploaded next to the original, so it must never
-	# take the original's name (a source that is already .webm).
-	if [[ "$(basename "$final_file")" == "$filename" ]]; then
-		ext="${final_file##*.}"
-		output_file="$TRANSCODING_DIR/$base_name.av1.$ext"
-		final_file="$FINISHED_DIR/$base_name.av1.$ext"
-	fi
-
 	# A stale output from an earlier run must not be presented as fresh output.
-	rm -f "$output_file"
+	rm -f "$output_file" "$final_file"
 
 	echo "[INFO] Converting: $input_file -> $output_file"
 
@@ -163,32 +210,40 @@ for input_file in "${FILES[@]}"; do
 		-o "$output_file"; then
 
 		echo "[INFO] Conversion successful, moving to finished directory"
+
+		# Record a pending entry before the encode reaches finished/, so an
+		# interruption between the two is recoverable: a restart finishes the
+		# origin and completed-ID recording before upload can consume the output.
+		pend_record="$PENDING_DIR/$filename"
+		printf '%s\n' "$VIDEO_ID" >"$pend_record"
+
 		mv "$output_file" "$final_file"
 		rm -f "$input_file"
 
-		# Carry the original's location over to the converted file's name.
-		if [[ -f "$ORIGINS_DIR/$filename" ]]; then
-			mv "$ORIGINS_DIR/$filename" "$ORIGINS_DIR/$(basename "$final_file")"
+		# Finish recording the finished origin record from the sidecar.
+		origin_path=''
+		if [[ -f $side_file ]]; then
+			origin_path=$(awk 'NR==2' "$side_file")
+			rm -f "$side_file"
+		fi
+		if [[ -n $origin_path ]]; then
+			printf '%s\n' "$origin_path" >"$FINISHED_ORIGINS/$VIDEO_ID"
 		fi
 
 		# Mark as completed - only this file's ID, never a shared one.
-		if [[ -n $VIDEO_ID ]]; then
-			echo "$VIDEO_ID" >>"$COMPLETED_IDS"
-			echo "[INFO] Marked video ID $VIDEO_ID as completed"
-		fi
+		echo "$VIDEO_ID" >>"$COMPLETED_IDS"
+		echo "[INFO] Marked video ID $VIDEO_ID as completed"
 
-		cleanup_file "$filename"
+		rm -f "$pend_record"
 		if [[ $LEGACY_FALLBACK -eq 1 ]]; then
 			rm -f "$CURRENT_VIDEO_ID"
 		fi
 	else
 		echo "[ERROR] Conversion failed for $filename"
 		rm -f "$output_file" "$input_file"
-		if [[ -n $VIDEO_ID ]]; then
-			echo "$VIDEO_ID" >>"$FAILED_IDS"
-			echo "[INFO] Marked video ID $VIDEO_ID as failed"
-		fi
-		cleanup_file "$filename"
+		echo "$VIDEO_ID" >>"$FAILED_IDS"
+		echo "[INFO] Marked video ID $VIDEO_ID as failed"
+		rm -f "$side_file"
 		if [[ $LEGACY_FALLBACK -eq 1 ]]; then
 			rm -f "$CURRENT_VIDEO_ID"
 		fi
