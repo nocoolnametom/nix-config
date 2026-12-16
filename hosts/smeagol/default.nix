@@ -480,11 +480,13 @@ in
     "whisparr-eros"
   ];
 
-  # Whisparr-Eros sits behind estel's Kanidm oauth2-proxy, which injects this
-  # instance's Basic credentials after login. Whisparr-Eros 3.5 rejects Basic
-  # ("no longer supported, switch to Forms"; its config API refuses it and it
-  # rewrites config.xml on start), so it still shows its own login page after
-  # Kanidm. If Basic is ever accepted again, switching it in the app is enough.
+  # Whisparr-Eros here is the VR instance; the published public route points
+  # at durin's instance. If this instance is ever reached through estel's
+  # Kanidm oauth2-proxy, that proxy injects Basic credentials after login.
+  # Whisparr-Eros 3.5 rejects Basic ("no longer supported, switch to Forms";
+  # its config API refuses it and it rewrites config.xml on start), so it
+  # still shows its own login page after Kanidm. If Basic is ever accepted
+  # again, switching it in the app is enough.
 
   system.stateVersion = "25.05";
 
