@@ -1,0 +1,95 @@
+# Amazon Orders MCP server 3.0.4 — a read-only MCP server over the
+# `amazon-orders` library (built on `amazon-auth`). Not published to nixpkgs,
+# so it is packaged here from the PyPI sdists. Only the stdio transport is
+# wired into barliman's Hermes Agent; no secrets are taken from the host.
+{
+  lib,
+  python3Packages,
+}:
+
+let
+  amazon-auth = python3Packages.buildPythonPackage rec {
+    pname = "amazon-auth";
+    version = "1.1.4";
+    pyproject = true;
+    src = python3Packages.fetchPypi {
+      inherit pname version;
+      hash = "sha256-UrJjpALp50PPuSdtJP6pClrRziXUoLT/oCAkLeoXIuQ=";
+    };
+    build-system = [ python3Packages.setuptools ];
+    propagatedBuildInputs = [
+      python3Packages.click
+      python3Packages.requests
+      python3Packages.beautifulsoup4
+      python3Packages.pyyaml
+      python3Packages.pillow
+      python3Packages.pyotp
+      # browser extra: headless-browser session sign-in
+      python3Packages.playwright
+    ];
+    pythonImportsCheck = [ "amazonauth" ];
+    doCheck = false;
+    meta = {
+      description = "A Python library for Amazon sign-in and session handling";
+      homepage = "https://github.com/alexdlaird/amazon-auth";
+      license = lib.licenses.mit;
+      platforms = lib.platforms.linux;
+    };
+  };
+
+  amazon-orders = python3Packages.buildPythonPackage rec {
+    pname = "amazon-orders";
+    version = "6.0.3";
+    pyproject = true;
+    src = python3Packages.fetchPypi {
+      inherit pname version;
+      hash = "sha256-67N+V9h7uw6GIYabzyE93LLxdHs4KxSoxdns9n7whA0=";
+    };
+    build-system = [ python3Packages.setuptools ];
+    propagatedBuildInputs = [
+      amazon-auth
+      python3Packages.click
+      python3Packages.requests
+      python3Packages.pillow
+      python3Packages.beautifulsoup4
+      python3Packages.pyyaml
+      python3Packages.python-dateutil
+      python3Packages.pyotp
+    ];
+    pythonImportsCheck = [ "amazonorders" ];
+    doCheck = false;
+    meta = {
+      description = "A Python library (and CLI) for Amazon order history, line items, and transactions";
+      homepage = "https://github.com/alexdlaird/amazon-orders";
+      license = lib.licenses.mit;
+      platforms = lib.platforms.linux;
+    };
+  };
+
+  amazon-orders-mcp = python3Packages.buildPythonPackage rec {
+    pname = "amazon-orders-mcp";
+    version = "3.0.4";
+    pyproject = true;
+    src = python3Packages.fetchPypi {
+      inherit pname version;
+      hash = "sha256-aVLcxWvbtdP02L4sN58huRiuTGDcMp43LUnd0/jLO8o=";
+    };
+    build-system = [ python3Packages.setuptools ];
+    propagatedBuildInputs = [
+      amazon-orders
+      amazon-auth
+      python3Packages.mcp
+    ];
+    pythonImportsCheck = [ "amazonorders_mcp" ];
+    doCheck = false;
+    meta = {
+      description = "An MCP server for Amazon order history, line items, and transactions, built on amazon-orders";
+      homepage = "https://github.com/alexdlaird/amazon-orders-mcp";
+      license = lib.licenses.mit;
+      mainProgram = "amazon-orders-mcp";
+      platforms = lib.platforms.linux;
+    };
+  };
+
+in
+amazon-orders-mcp
