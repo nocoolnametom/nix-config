@@ -5,6 +5,7 @@
 {
   lib,
   python3Packages,
+  fetchurl,
 }:
 
 let
@@ -12,8 +13,10 @@ let
     pname = "amazon-auth";
     version = "1.1.4";
     pyproject = true;
-    src = python3Packages.fetchPypi {
-      inherit pname version;
+    src = fetchurl {
+      # PyPI hosts the sdist under the underscore name; the dash-named
+      # fetchPypi URL 404s.
+      url = "mirror://pypi/a/amazon-auth/amazon_auth-1.1.4.tar.gz";
       hash = "sha256-UrJjpALp50PPuSdtJP6pClrRziXUoLT/oCAkLeoXIuQ=";
     };
     build-system = [ python3Packages.setuptools ];
@@ -41,8 +44,10 @@ let
     pname = "amazon-orders";
     version = "6.0.3";
     pyproject = true;
-    src = python3Packages.fetchPypi {
-      inherit pname version;
+    src = fetchurl {
+      # PyPI hosts the sdist under the underscore name; the dash-named
+      # fetchPypi URL 404s.
+      url = "mirror://pypi/a/amazon-orders/amazon_orders-6.0.3.tar.gz";
       hash = "sha256-67N+V9h7uw6GIYabzyE93LLxdHs4KxSoxdns9n7whA0=";
     };
     build-system = [ python3Packages.setuptools ];
@@ -70,9 +75,11 @@ let
     pname = "amazon-orders-mcp";
     version = "3.0.4";
     pyproject = true;
-    src = python3Packages.fetchPypi {
-      inherit pname version;
-      hash = "sha256-aVLcxWvbtdP02L4sN58huRiuTGDcMp43LUnd0/jLO8o=";
+    src = builtins.fetchurl {
+      # PyPI hosts the sdist under the underscore name; the dash-named
+      # fetchPypi URL 404s.
+      url = "https://files.pythonhosted.org/packages/fd/37/4506fdc3852f793fc7dc4393044adbd8c2a7be2efb27cd1d4a41223f7b9f/amazon_orders_mcp-3.0.4.tar.gz";
+      sha256 = "sha256-aVLcxWvbtdP02L4sN58huRiuTGDcMp43LUnd0/jLO8o=";
     };
     build-system = [ python3Packages.setuptools ];
     propagatedBuildInputs = [
