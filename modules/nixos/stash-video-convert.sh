@@ -69,8 +69,9 @@ done
 for pend in "$PENDING_DIR"/*; do
 	[[ -e $pend ]] || continue
 	pend_name=$(basename "$pend")
-	pend_id=$(head -n 1 "$pend" 2>/dev/null || true)
+	pend_id=$(awk 'NR==1' "$pend" 2>/dev/null || true)
 	pend_id=$(tr -d '[:space:]' <<<"$pend_id")
+	pend_path=$(awk 'NR==2' "$pend" 2>/dev/null || true)
 	# No finished output: the encode never reached finished/, so a crash happened
 	# before the record could be made valid. Drop the record; the normal loop
 	# below will process the incoming file normally.
@@ -86,8 +87,9 @@ for pend in "$PENDING_DIR"/*; do
 		continue
 	fi
 	side="$SIDE_DIR/$pend_name"
-	pend_path=''
-	if [[ -f $side ]]; then
+	# Old-format pending records (pre-upgrade) carry only the ID; fall back to
+	# the sidecar for the origin path.
+	if [[ -z $pend_path && -f $side ]]; then
 		pend_path=$(awk 'NR==2' "$side")
 	fi
 	if [[ -z $pend_path ]]; then
@@ -99,7 +101,7 @@ for pend in "$PENDING_DIR"/*; do
 	if ! grep -Fxq "$pend_id" "$COMPLETED_IDS" 2>/dev/null; then
 		echo "$pend_id" >>"$COMPLETED_IDS"
 	fi
-	rm -f "$side" "$pend"
+	rm -f "$side" "$pend" "$ORIGINS_DIR/$pend_name"
 	echo "[INFO] Recorded pending encode $pend_name (id $pend_id)"
 done
 
@@ -143,7 +145,6 @@ for input_file in "${FILES[@]}"; do
 	fi
 
 	filename=$(basename "$input_file")
-	base_name="${filename%.*}"
 	side_file="$SIDE_DIR/$filename"
 
 	# Resolve this file's video ID. A sidecar is the only trustworthy source;
@@ -163,7 +164,12 @@ for input_file in "${FILES[@]}"; do
 		qdir=$(mktemp -d "$QUAR_DIR/.q.XXXXXX" 2>/dev/null) || qdir="$QUAR_DIR/unresolved-${filename}.$(date +%s).$$"
 		mkdir -p "$qdir"
 		mv "$input_file" "$qdir/$filename"
-		[[ -f $side_file ]] && mv "$side_file" "$qdir/$(basename "$side_file")"
+		# Sidecar shares the video's basename; keep it in a metadata/ subdir so
+		# it never overwrites the input.
+		if [[ -f $side_file ]]; then
+			mkdir -p "$qdir/metadata"
+			mv "$side_file" "$qdir/metadata/$(basename "$side_file")"
+		fi
 		rm -f "$CURRENT_VIDEO_ID"
 		continue
 	fi
@@ -211,21 +217,33 @@ for input_file in "${FILES[@]}"; do
 
 		echo "[INFO] Conversion successful, moving to finished directory"
 
-		# Record a pending entry before the encode reaches finished/, so an
-		# interruption between the two is recoverable: a restart finishes the
-		# origin and completed-ID recording before upload can consume the output.
+		# Finish recording the finished origin record before the encode reaches
+		# finished/, so an interruption between move and record is recoverable:
+		# write the pending entry (ID + origin together) first, then the move.
+		origin_path=''
+		if [[ -f $side_file ]]; then
+			origin_path=$(awk 'NR==2' "$side_file")
+		fi
+		# Legacy in-flight input (sidecar-less, single-file fallback): carry
+		# the pre-upgrade origin record over.
+		if [[ -z $origin_path && -f "$ORIGINS_DIR/$filename" ]]; then
+			origin_path=$(cat "$ORIGINS_DIR/$filename")
+		fi
 		pend_record="$PENDING_DIR/$filename"
-		printf '%s\n' "$VIDEO_ID" >"$pend_record"
+		{
+			printf '%s\n' "$VIDEO_ID"
+			printf '%s\n' "$origin_path"
+		} >"$pend_record"
 
 		mv "$output_file" "$final_file"
 		rm -f "$input_file"
 
-		# Finish recording the finished origin record from the sidecar.
-		origin_path=''
+		# Finish recording the finished origin record from the pending entry,
+		# then remove the sidecar and the legacy record.
 		if [[ -f $side_file ]]; then
-			origin_path=$(awk 'NR==2' "$side_file")
 			rm -f "$side_file"
 		fi
+		rm -f "$ORIGINS_DIR/$filename"
 		if [[ -n $origin_path ]]; then
 			printf '%s\n' "$origin_path" >"$FINISHED_ORIGINS/$VIDEO_ID"
 		fi

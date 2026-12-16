@@ -152,7 +152,7 @@ def make_fixture(root: Path, scenario: str) -> dict:
         # Interrupted encode: pending record + finished file + sidecar present.
         add("bbb-recovered.mp4", "700", "/remote/lib/bbb-recovered.mp4")
         (finished / "700.webm").write_bytes(b"converted data for bbb-recovered.mp4\n")
-        (pending / "bbb-recovered.mp4").write_text("700\n")
+        (pending / "bbb-recovered.mp4").write_text("700\n/remote/lib/bbb-recovered.mp4\n")
     else:
         raise ValueError(scenario)
 
@@ -255,7 +255,8 @@ def scenario_e(fixture, script):
     assert len(q) == 2, f"ambiguous files must be quarantined: {q}"
     assert not (fixture["state"] / "current-video-id").exists(), "stale marker must be retired"
     for d in q:
-        assert len(list(d.glob("*"))) == 1, f"missing quarantined input in {d}"
+        files = [f for f in d.glob("*") if f.is_file()]
+        assert len(files) == 1, f"missing quarantined input in {d}"
 
 
 def scenario_f(fixture, script):

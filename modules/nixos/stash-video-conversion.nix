@@ -197,6 +197,7 @@ let
       ffmpeg
       handbrake
       coreutils
+      gawk
     ];
     text = builtins.readFile ./stash-video-convert.sh;
   };
@@ -236,13 +237,27 @@ let
         output_ext=''${name#*.}
       fi
       record="$ORIGINS_DIR/$vid_id"
+      # Pre-upgrade records live at origins/<finished basename>, not under
+      # origins/finished/<scene-id>; keep them so queued encodes survive the
+      # upgrade.
+      if [[ ! -f "$record" && -f "$ORIGINS_DIR/$name" ]]; then
+        record="$ORIGINS_DIR/$name"
+      fi
       dest="${cfg.remoteUploadDir}"
       sibling_name=""
 
       if [[ -f "$record" ]]; then
         origin_path=$(cat "$record")
         origin_dir=$(dirname "$origin_path")
-        sibling_name="$(basename "''${origin_path%.*}").$output_ext"
+        # Stem from the basename; when the derived name collides with the
+        # original (a source already named clip.webm), disambiguate with
+        # .av1 as the old converter did.
+        origin_base=$(basename "$origin_path")
+        stem=$(basename "''${origin_path%.*}")
+        sibling_name="$stem.$output_ext"
+        if [[ "$sibling_name" == "$origin_base" ]]; then
+          sibling_name="$stem.av1.$output_ext"
+        fi
         # Never overwrite something already at the sibling path; fall back to
         # staging so it can be sorted out by hand.
         set +e
@@ -258,16 +273,29 @@ let
           # Equal size alone is not enough. The remote side always uses bare
           # commands: the remote host is not this machine.
           local_sha=$(sha256sum "$file" | cut -d' ' -f1)
-          remote_sha=$("''${SSH[@]}" "$REMOTE" "sha256sum $(printf '%q' "$origin_dir/$sibling_name")" 2>/dev/null | cut -d' ' -f1) || remote_sha=""
-          if [[ -n "$remote_sha" && "$remote_sha" == "$local_sha" ]]; then
-            echo "[INFO] $origin_dir/$sibling_name already matches (checksum); treating as uploaded"
-            # Remove the media before its origin record, so an interrupted
-            # cleanup retries against the sibling on the next run.
-            rm -f "$file"
-            rm -f "$record"
+          set +e
+          remote_rc=0
+          remote_sha=$("''${SSH[@]}" "$REMOTE" "sha256sum $(printf '%q' "$origin_dir/$sibling_name")" 2>/dev/null) || remote_rc=$?
+          set -e
+          remote_sha=''${remote_sha%% *}
+          if [[ $remote_rc -eq 0 && -n "$remote_sha" ]]; then
+            if [[ "$remote_sha" == "$local_sha" ]]; then
+              echo "[INFO] $origin_dir/$sibling_name already matches (checksum); treating as uploaded"
+              # Remove the media before its origin record, so an interrupted
+              # cleanup retries against the sibling on the next run.
+              rm -f "$file"
+              rm -f "$record"
+              continue
+            fi
+            echo "[WARN] $origin_dir/$sibling_name already exists but differs; uploading to staging instead"
+            # Staging must not reuse the sibling name: two scenes named
+            # clip.mp4 would collide. Keep the scene-ID basename instead.
+            sibling_name=""
+          else
+            echo "[ERROR] Could not checksum $origin_dir/$sibling_name on ${cfg.remoteHost} (ssh exit $remote_rc); leaving $name for the next run"
+            FAILED=$((FAILED + 1))
             continue
           fi
-          echo "[WARN] $origin_dir/$sibling_name already exists but differs; uploading to staging instead"
         else
           echo "[ERROR] Could not check $origin_dir on ${cfg.remoteHost} (ssh exit $exists_rc); leaving $name for the next run"
           FAILED=$((FAILED + 1))
@@ -282,18 +310,15 @@ let
       # real success indicator.
       set +e
       if [[ -n "$sibling_name" ]]; then
-        ${pkgs.rsync}/bin/rsync -av --progress --remove-source-files
-          --chmod=F664 ${optionalString (cfg.remoteFileGroup != null) "--chown=:${cfg.remoteFileGroup}"}
-          -e "''${SSH[*]}"
-          "$file"
-          "$REMOTE:$dest/$sibling_name"
+        dest_spec="$REMOTE:$dest/$sibling_name"
       else
-        ${pkgs.rsync}/bin/rsync -av --progress --remove-source-files
-          --chmod=F664 ${optionalString (cfg.remoteFileGroup != null) "--chown=:${cfg.remoteFileGroup}"}
-          -e "''${SSH[*]}"
-          "$file"
-          "$REMOTE:$dest/"
+        dest_spec="$REMOTE:$dest/"
       fi
+      ${pkgs.rsync}/bin/rsync -av --progress --remove-source-files \
+        --chmod=F664 ${optionalString (cfg.remoteFileGroup != null) "--chown=:${cfg.remoteFileGroup}"} \
+        -e "''${SSH[*]}" \
+        "$file" \
+        "$dest_spec"
       RSYNC_EXIT=$?
       set -e
 
@@ -569,24 +594,25 @@ in
       startLimitIntervalSec = 300;
       startLimitBurst = 5;
 
+      # The environment option, not an Environment list: the latter splits
+      # values on spaces and loses the quotes (a preset name like
+      # "My AV1 Preset" or a path with spaces would be truncated). It
+      # serializes with quoting that systemd can read back.
+      environment = {
+        STATE_DIR = cfg.stateDirectory;
+        INCOMING_DIR = cfg.incomingDir;
+        TRANSCODING_DIR = cfg.transcodingDir;
+        FINISHED_DIR = cfg.finishedDir;
+        ORIGINS_DIR = originsDir;
+        PRESET_FILE = cfg.handbrakePresetJsonFilePath;
+        PRESET_NAME = cfg.handbrakePreset;
+      };
+
       serviceConfig = {
         Type = "oneshot";
         User = cfg.user;
         Group = cfg.group;
         ExecStart = lib.getExe convertScript;
-        # The environment option, not an Environment list: the latter splits
-        # values on spaces and loses the quotes (a preset name like
-        # "My AV1 Preset" or a path with spaces would be truncated). It
-        # serializes with quoting that systemd can read back.
-        environment = {
-          STATE_DIR = cfg.stateDirectory;
-          INCOMING_DIR = cfg.incomingDir;
-          TRANSCODING_DIR = cfg.transcodingDir;
-          FINISHED_DIR = cfg.finishedDir;
-          ORIGINS_DIR = originsDir;
-          PRESET_FILE = cfg.handbrakePresetJsonFilePath;
-          PRESET_NAME = cfg.handbrakePreset;
-        };
         EnvironmentFile = mkIf (cfg.environmentFile != null) cfg.environmentFile;
         # Start upload service after successful completion (+ prefix runs as root)
         ExecStartPost = "+${pkgs.systemd}/bin/systemctl start --no-block stash-video-upload.service";
