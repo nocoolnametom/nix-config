@@ -414,6 +414,10 @@ in
   services.invokeai.settings.pytorch_cuda_alloc_conf = "backend:cudaMallocAsync";
   services.invokeai.settings.max_cache_ram_gb = 40.0;
   services.invokeai.settings.device_working_mem_gb = 3.0;
+  # No InvokeAI sign-in: outside access already goes through Kanidm
+  # (oauth2-proxy-invokeai), and barliman's image-prompt-loop calls the API
+  # over the LAN without credentials.
+  services.invokeai.settings.multiuser = false;
   sops.templates."invokeai-secrets.env" = {
     content = ''
       INVOKEAI_REMOTE_API_TOKENS=${

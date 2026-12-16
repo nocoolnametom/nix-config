@@ -75,7 +75,7 @@ in
     version = mkOption {
       type = str;
       example = "latest";
-      default = "6.13.8";
+      default = "7.0.0";
       description = "Version of the InvokeAI container to use";
     };
 
@@ -159,6 +159,24 @@ in
       type = path;
       default = "${cfg.workingDir}/workflow_thumbnails";
       description = "Path to directory for workflow thumbnails.";
+    };
+
+    fontsDir = mkOption {
+      type = path;
+      default = "${cfg.workingDir}/fonts";
+      description = "Path to directory for custom fonts.";
+    };
+
+    uploadedFontsDir = mkOption {
+      type = path;
+      default = "${cfg.workingDir}/fonts-uploaded";
+      description = "Path to directory for fonts uploaded through the web UI.";
+    };
+
+    promptFilesDir = mkOption {
+      type = path;
+      default = "${cfg.workingDir}/prompt_files";
+      description = "Path to directory of prompt list files read by the Prompts from File node.";
     };
 
     readOnlyPaths = mkOption {
@@ -441,6 +459,15 @@ in
             type = nullOr bool;
             description = "Allow installation of unrecognized models";
           };
+
+          multiuser = mkOption {
+            default = null;
+            type = nullOr bool;
+            description = ''
+              Require sign-in (InvokeAI 7 defaults to true). With false, anyone
+              who can reach the port has full control of the server.
+            '';
+          };
         };
       };
 
@@ -554,6 +581,9 @@ in
               "${cfg.outputsDir}:/invokeai/outputs"
               "${cfg.stylePresetsDir}:/invokeai/style_presets"
               "${cfg.workflowThumbnailsDir}:/invokeai/workflow_thumbnails"
+              "${cfg.fontsDir}:/invokeai/fonts"
+              "${cfg.uploadedFontsDir}:/invokeai/fonts-uploaded"
+              "${cfg.promptFilesDir}:/invokeai/prompt_files"
             ]
             # Add symlinked model directories if symlinkPaths is configured
             ++ (lib.optionals (config.services.comfyui.symlinkPaths != { }) (
