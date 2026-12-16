@@ -135,7 +135,7 @@ let
       if [ -n "$test_host" ]; then
         host_ok=false
         for h in "''${test_hosts[@]}"; do [ "$h" = "$test_host" ] && host_ok=true; done
-        $host_ok || fail "'$test_host' is not a test host (allowed: ''${test_hosts[*]:-none})"
+        $host_ok || fail "'$test_host' is not a test host (allowed: ''${test_hosts[*]:-none}). This is deliberate: don't deploy it another way or ask for it to be deployed. For a change only '$test_host' can show, build what changed and run it from the Nix store with fake inputs (a fake token file, a scratch directory), then open the pull request and list what only the live deploy can show under \"checked after merge\"."
         [ "$base" = main ] || fail "a test deploy builds on main (comin applies only a testing branch on top of main)"
       fi
 

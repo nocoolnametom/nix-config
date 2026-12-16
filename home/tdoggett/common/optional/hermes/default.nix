@@ -998,6 +998,14 @@ in
     # header names the bundled version it was based on; rebase by hand when
     # the bundled version moves.
     hermesHomeFiles."skills/media/youtube-content/SKILL.md" = ../../../skills/youtube-content/SKILL.md;
+
+    # How a nix-config change reaches the hosts (checks, test deploys, pull
+    # requests). Hermes first wrote this skill itself, and it drifted: it
+    # still described running nixos-rebuild and told the worker to ask Tom to
+    # deploy testing-barliman. Declared here, every rebuild restores the
+    # reviewed copy over any edit Hermes makes to it.
+    hermesHomeFiles."skills/devops/nocoolnametom-deploy/SKILL.md" =
+      ../../../skills/nocoolnametom-deploy/SKILL.md;
     hermesHomeFiles."skills/media/youtube-content/scripts/fetch_transcript.py" =
       ../../../skills/youtube-content/scripts/fetch_transcript.py;
 

@@ -92,6 +92,15 @@ secrets and identifying values left out.
    not change kanidm's provisioning (the tool refuses): test a new
    service on the LAN without its OIDC client, and let the pull
    request add the client; it is checked after the merge.
+   barliman is never a test host: deploying it restarts Hermes and
+   kills the card doing the test, and git_test_deploy refuses it. For a
+   change only barliman can show (Hermes, its MCP servers, its
+   profiles), card c builds what changed and runs it locally instead:
+   the built program from the Nix store, with a fake token file and
+   fake inputs in a scratch directory, never barliman's live secrets
+   or state. The pull request lists what only the live deploy can
+   show (a secret's permissions, the gateway loading it); you check
+   those on barliman after the merge.
    Use parents for order. Create a card blocked only when it must
    wait for you: its plan depends on a result you haven't read yet,
    or it needs Tom. A card that only has to follow its parents (the
