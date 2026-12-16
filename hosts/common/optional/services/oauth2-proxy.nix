@@ -154,18 +154,13 @@ let
       skipAuthRegex = [ "^/api/.*" ];
     };
 
-    # smeagol services (5)
+    # smeagol services (4)
     comfyui = makeInstance "comfyui" "smeagol" { };
     comfyuimini = makeInstance "comfyuimini" "smeagol" { };
     invokeai = makeInstance "invokeai" "smeagol" { };
     archerstashvr = makeInstance "archerstashvr" "smeagol" {
       # Allow VR player access (paths from nix-secrets to avoid exposing API key structure)
       skipAuthRegex = configVars.networking.stash.vrProxyPaths;
-    };
-    whisparr-eros = makeInstance "whisparr-eros" "smeagol" {
-      skipAuthRegex = [ "^/ping$" ];
-      basicAuthUsernameFile = secret "homelab/whisparr-eros/username";
-      basicAuthPasswordFile = secret "homelab/whisparr-eros/password";
     };
 
     # feanor services (3)
@@ -176,7 +171,7 @@ let
       skipAuthRegex = [ "^/api/" ];
     };
 
-    # durin services (9)
+    # durin services (10)
     delugeweb = makeInstance "delugeweb" "durin" {
       # Pass HTTP Basic Auth to upstream (Deluge requires it)
       basicAuthPasswordFile = secret "deluge-password";
@@ -221,6 +216,13 @@ let
       skipAuthRegex = [ "^/ping$" ];
       basicAuthUsernameFile = secret "homelab/whisparr/username";
       basicAuthPasswordFile = secret "homelab/whisparr/password";
+    };
+    # Published instance (see hosts/estel/caddy.nix); smeagol runs the VR
+    # instance, not published.
+    whisparr-eros = makeInstance "whisparr-eros" "durin" {
+      skipAuthRegex = [ "^/ping$" ];
+      basicAuthUsernameFile = secret "homelab/whisparr-eros/username";
+      basicAuthPasswordFile = secret "homelab/whisparr-eros/password";
     };
   };
 

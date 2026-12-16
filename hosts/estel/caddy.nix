@@ -299,9 +299,10 @@ let
       domain = "domain";
       proxy = "oauth2"; # Kanidm via oauth2-proxy on estel (was "authentik")
     }
-    # Runs on durin too, but the published instance is smeagol's
+    # Published from durin (regular scenes/actors); smeagol runs the VR
+    # instance and is not the published route.
     {
-      host = "smeagol";
+      host = "durin";
       service = "whisparr-eros";
       domain = "domain";
       proxy = "oauth2"; # Kanidm via oauth2-proxy on estel (was "authentik")
