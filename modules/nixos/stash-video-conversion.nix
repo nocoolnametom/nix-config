@@ -50,7 +50,6 @@ let
         CURRENT_QUERY="$STATE_DIR/current-query"
         CURRENT_PAGE="$STATE_DIR/current-page"
         INCOMING_DIR="${cfg.incomingDir}"
-        ORIGINS_DIR="${originsDir}"
 
         # Initialize state files
         mkdir -p "$STATE_DIR" "$INCOMING_DIR"
@@ -161,139 +160,47 @@ let
 
         echo "[INFO] Downloading video ID $VIDEO_ID from $VIDEO_PATH"
 
+        # Per-file ID sidecar, written BEFORE the download starts. Without it
+        # an interrupted fetch leaves the file without any recorded ID, so the
+        # convert service can never complete it and it gets fetched again. An
+        # orphan sidecar with no file is harmless (convert prunes it).
+        # Both the ID (line 1) and the original's remote path (line 2) live in
+        # the sidecar, so save both here, before rsync publishes the input.
+        SIDECAR_DIR="$STATE_DIR/incoming-ids"
+        LOCAL_NAME=$(basename "$VIDEO_PATH")
+        if [[ -e "$INCOMING_DIR/$LOCAL_NAME" ]]; then
+          # The basename is occupied: a restart fetching a new scene with the
+          # same name would assign the new scene's ID to the old file, so stop
+          # and let the convert service handle the existing input first.
+          echo "[INFO] $LOCAL_NAME is still in $INCOMING_DIR; leaving it to convert"
+          exit 0
+        fi
+        mkdir -p "$SIDECAR_DIR"
+        printf '%s\n%s\n' "$VIDEO_ID" "$VIDEO_PATH" > "$SIDECAR_DIR/$LOCAL_NAME"
+
         # Rsync the video file
         ${pkgs.rsync}/bin/rsync -avz --progress \
           -e "${pkgs.openssh}/bin/ssh -i $SSH_KEY_PATH -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
           "${cfg.remoteUser}@${cfg.remoteHost}:$VIDEO_PATH" \
           "$INCOMING_DIR/"
 
-        # Remember where the original lives so the upload service can put the
-        # converted file next to it. Keyed by the local file name; the convert
-        # service re-keys it to the converted file's name.
-        mkdir -p "$ORIGINS_DIR"
-        printf '%s\n' "$VIDEO_PATH" > "$ORIGINS_DIR/$(basename "$VIDEO_PATH")"
-
-        # Store the video ID for the convert service to use
-        echo "$VIDEO_ID" > "$STATE_DIR/current-video-id"
-
         echo "[INFO] Download complete"
   '';
 
-  # Convert script: Convert all videos in incoming dir
-  convertScript = pkgs.writeShellScript "stash-video-convert.sh" ''
-    set -euo pipefail
-
-    STATE_DIR="${cfg.stateDirectory}"
-    INCOMING_DIR="${cfg.incomingDir}"
-    TRANSCODING_DIR="${cfg.transcodingDir}"
-    FINISHED_DIR="${cfg.finishedDir}"
-    COMPLETED_IDS="$STATE_DIR/completed.ids"
-    FAILED_IDS="$STATE_DIR/failed.ids"
-    CURRENT_VIDEO_ID="$STATE_DIR/current-video-id"
-    PRESET_FILE="${cfg.handbrakePresetJsonFilePath}"
-    PRESET_NAME="${cfg.handbrakePreset}"
-    EMPTY_FLAG="$STATE_DIR/empty-incoming-flag"
-    ORIGINS_DIR="${originsDir}"
-
-    mkdir -p "$TRANSCODING_DIR" "$FINISHED_DIR"
-
-    # Check for files in incoming directory
-    shopt -s nullglob
-    FILES=("$INCOMING_DIR"/*)
-    shopt -u nullglob
-
-    if [[ ''${#FILES[@]} -eq 0 ]]; then
-      # Normal when fetch found nothing left to convert. The flag stops the
-      # upload service from looping back into fetch; ExecStartPost still runs
-      # the upload so anything already finished gets sent.
-      echo "[INFO] Nothing to convert; ending this cycle after the upload"
-      touch "$EMPTY_FLAG"
-      exit 0
-    fi
-
-    # Clear empty flag if it exists
-    rm -f "$EMPTY_FLAG"
-
-    # Process each file
-    for input_file in "''${FILES[@]}"; do
-      # Skip if not a video file
-      if [[ ! -f "$input_file" ]]; then
-        continue
-      fi
-
-      filename="$(basename "$input_file")"
-      base_name="''${filename%.*}"
-
-      # Detect if the source file has subtitle streams
-      SUBTITLE_COUNT=$(${pkgs.ffmpeg}/bin/ffprobe -v error -select_streams s -show_entries stream=index -of csv=p=0 "$input_file" | wc -l)
-
-      # Choose output format based on subtitle presence
-      if [[ "$SUBTITLE_COUNT" -gt 0 ]]; then
-        echo "[INFO] Detected $SUBTITLE_COUNT subtitle stream(s), using MKV format"
-        output_file="$TRANSCODING_DIR/$base_name.av1.mkv"
-        final_file="$FINISHED_DIR/$base_name.av1.mkv"
-        FORMAT_ARG="--format av_mkv"
-      else
-        echo "[INFO] No subtitles detected, using WebM format"
-        output_file="$TRANSCODING_DIR/$base_name.webm"
-        final_file="$FINISHED_DIR/$base_name.webm"
-        FORMAT_ARG="--format av_webm"
-      fi
-
-      # The converted file is uploaded next to the original, so it must never
-      # take the original's name (a source that is already .webm).
-      if [[ "$(basename "$final_file")" == "$filename" ]]; then
-        ext="''${final_file##*.}"
-        output_file="$TRANSCODING_DIR/$base_name.av1.$ext"
-        final_file="$FINISHED_DIR/$base_name.av1.$ext"
-      fi
-
-      # Get video ID if available
-      VIDEO_ID=""
-      if [[ -f "$CURRENT_VIDEO_ID" ]]; then
-        VIDEO_ID=$(cat "$CURRENT_VIDEO_ID")
-      fi
-
-      echo "[INFO] Converting: $input_file -> $output_file"
-
-      if ${pkgs.handbrake}/bin/HandBrakeCLI --preset-import-file "$PRESET_FILE" \
-          --preset "$PRESET_NAME" \
-          $FORMAT_ARG \
-          -i "$input_file" \
-          -o "$output_file"; then
-
-        echo "[INFO] Conversion successful, moving to finished directory"
-        mv "$output_file" "$final_file"
-        rm -f "$input_file"
-
-        # Carry the original's location over to the converted file's name.
-        if [[ -f "$ORIGINS_DIR/$filename" ]]; then
-          mv "$ORIGINS_DIR/$filename" "$ORIGINS_DIR/$(basename "$final_file")"
-        fi
-
-        # Mark as completed
-        if [[ -n "$VIDEO_ID" ]]; then
-          echo "$VIDEO_ID" >> "$COMPLETED_IDS"
-          echo "[INFO] Marked video ID $VIDEO_ID as completed"
-        fi
-
-        rm -f "$CURRENT_VIDEO_ID"
-      else
-        echo "[ERROR] Conversion failed for $input_file"
-        rm -f "$output_file" "$input_file" "$ORIGINS_DIR/$filename"
-
-        # Mark as failed
-        if [[ -n "$VIDEO_ID" ]]; then
-          echo "$VIDEO_ID" >> "$FAILED_IDS"
-          echo "[INFO] Marked video ID $VIDEO_ID as failed"
-        fi
-
-        rm -f "$CURRENT_VIDEO_ID"
-      fi
-    done
-
-    echo "[INFO] All conversions complete"
-  '';
+  # Convert script: Convert all videos in incoming dir. The logic lives in a
+  # standalone file (stash-video-convert.sh, next to this module) so the
+  # regression test can run it directly against fixture directories; the unit
+  # reads config from the environment set by the systemd service below.
+  convertScript = pkgs.writeShellApplication {
+    name = "stash-video-convert";
+    runtimeInputs = with pkgs; [
+      ffmpeg
+      handbrake
+      coreutils
+      gawk
+    ];
+    text = builtins.readFile ./stash-video-convert.sh;
+  };
 
   # Upload script: send each converted file back next to its original, as a
   # sibling with the converted suffix (X.mp4 -> X.webm). Library managers that
@@ -307,7 +214,7 @@ let
     STATE_DIR="${cfg.stateDirectory}"
     FINISHED_DIR="${cfg.finishedDir}"
     EMPTY_FLAG="$STATE_DIR/empty-incoming-flag"
-    ORIGINS_DIR="${originsDir}"
+    ORIGINS_DIR="${originsDir}/finished"
     REMOTE="${cfg.remoteUser}@${cfg.remoteHost}"
     SSH=(${pkgs.openssh}/bin/ssh -i "$SSH_KEY_PATH" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null)
 
@@ -319,21 +226,85 @@ let
     FAILED=0
     for file in "''${FILES[@]}"; do
       name="$(basename "$file")"
-      record="$ORIGINS_DIR/$name"
+      # Finished files are keyed by scene ID; the intended sibling name is
+      # derived from the remote path recorded at conversion time, not from
+      # the finished file's name.
+      if [[ $name == *.av1.mkv ]]; then
+        vid_id=''${name%.av1.mkv}
+        output_ext=av1.mkv
+      else
+        vid_id=''${name%.*}
+        output_ext=''${name#*.}
+      fi
+      record="$ORIGINS_DIR/$vid_id"
+      legacy_record=0
+      # Pre-upgrade records live at origins/<finished basename> (the parent
+      # directory, not origins/finished/); keep them so queued encodes survive
+      # the upgrade.
+      if [[ ! -f "$record" && -f "${originsDir}/$name" ]]; then
+        record="${originsDir}/$name"
+        legacy_record=1
+      fi
       dest="${cfg.remoteUploadDir}"
+      sibling_name=""
 
       if [[ -f "$record" ]]; then
-        origin_dir="$(dirname "$(cat "$record")")"
+        origin_path=$(cat "$record")
+        origin_dir=$(dirname "$origin_path")
+        if [[ $legacy_record -eq 1 ]]; then
+          # Pre-upgrade record: its queued filename (e.g. clip.part.webm) is
+          # not a scene ID plus extension, so use it unchanged as the
+          # sibling name.
+          sibling_name="$name"
+        else
+          # Stem from the basename; when the derived name collides with the
+          # original (a source already named clip.webm), disambiguate with
+          # .av1 as the old converter did.
+          origin_base=$(basename "$origin_path")
+          stem=$(basename "''${origin_path%.*}")
+          sibling_name="$stem.$output_ext"
+          if [[ "$sibling_name" == "$origin_base" ]]; then
+            sibling_name="$stem.av1.$output_ext"
+          fi
+        fi
         # Never overwrite something already at the sibling path; fall back to
         # staging so it can be sorted out by hand.
         set +e
-        "''${SSH[@]}" "$REMOTE" "test -e $(printf '%q' "$origin_dir/$name")"
+        "''${SSH[@]}" "$REMOTE" "test -e $(printf '%q' "$origin_dir/$sibling_name")"
         exists_rc=$?
         set -e
         if [[ $exists_rc -eq 1 ]]; then
           dest="$origin_dir"
         elif [[ $exists_rc -eq 0 ]]; then
-          echo "[WARN] $origin_dir/$name already exists; uploading to staging instead"
+          # The sibling is already on the remote. Only when it contains this
+          # exact encode (checksum match) is a previous run's success to
+          # treat as complete, so only then may the local copy be removed.
+          # Equal size alone is not enough. The remote side always uses bare
+          # commands: the remote host is not this machine.
+          local_sha=$(sha256sum "$file" | cut -d' ' -f1)
+          set +e
+          remote_rc=0
+          remote_sha=$("''${SSH[@]}" "$REMOTE" "sha256sum $(printf '%q' "$origin_dir/$sibling_name")" 2>/dev/null) || remote_rc=$?
+          set -e
+          remote_sha=''${remote_sha%% *}
+          if [[ $remote_rc -eq 0 && -n "$remote_sha" ]]; then
+            if [[ "$remote_sha" == "$local_sha" ]]; then
+              echo "[INFO] $origin_dir/$sibling_name already matches (checksum); treating as uploaded"
+              # Remove the media before its origin record, so an interrupted
+              # cleanup retries against the sibling on the next run.
+              rm -f "$file"
+              rm -f "$record"
+              continue
+            fi
+            echo "[WARN] $origin_dir/$sibling_name already exists but differs; uploading to staging instead"
+            # Staging must not reuse the sibling name: two scenes named
+            # clip.mp4 would collide. Keep the scene-ID basename instead.
+            sibling_name=""
+          else
+            echo "[ERROR] Could not checksum $origin_dir/$sibling_name on ${cfg.remoteHost} (ssh exit $remote_rc); leaving $name for the next run"
+            FAILED=$((FAILED + 1))
+            continue
+          fi
         else
           echo "[ERROR] Could not check $origin_dir on ${cfg.remoteHost} (ssh exit $exists_rc); leaving $name for the next run"
           FAILED=$((FAILED + 1))
@@ -347,11 +318,16 @@ let
       # Don't exit on rsync errors - whether the local file was removed is the
       # real success indicator.
       set +e
+      if [[ -n "$sibling_name" ]]; then
+        dest_spec="$REMOTE:$dest/$sibling_name"
+      else
+        dest_spec="$REMOTE:$dest/"
+      fi
       ${pkgs.rsync}/bin/rsync -av --progress --remove-source-files \
         --chmod=F664 ${optionalString (cfg.remoteFileGroup != null) "--chown=:${cfg.remoteFileGroup}"} \
         -e "''${SSH[*]}" \
         "$file" \
-        "$REMOTE:$dest/"
+        "$dest_spec"
       RSYNC_EXIT=$?
       set -e
 
@@ -409,9 +385,15 @@ let
     shopt -s nullglob
     finished=("${cfg.finishedDir}"/*.webm "${cfg.finishedDir}"/*.mkv)
     incoming=("${cfg.incomingDir}"/*)
+    pending=("${cfg.stateDirectory}/pending"/*)
     shopt -u nullglob
 
-    if [[ ''${#finished[@]} -gt 0 ]]; then
+    if [[ ''${#pending[@]} -gt 0 ]]; then
+      # An interrupted encode must be fully recorded before the upload service
+      # consumes its output.
+      echo "[INFO] Repairing ''${#pending[@]} pending encode(s); resuming at convert"
+      next=stash-video-convert
+    elif [[ ''${#finished[@]} -gt 0 ]]; then
       echo "[INFO] Resuming at upload (''${#finished[@]} finished files)"
       next=stash-video-upload
     elif [[ ''${#incoming[@]} -gt 0 ]]; then
@@ -579,6 +561,10 @@ in
       "d ${cfg.transcodingDir} 0755 ${cfg.user} ${cfg.group} -"
       "d ${cfg.finishedDir} 0755 ${cfg.user} ${cfg.group} -"
       "d ${originsDir} 0755 ${cfg.user} ${cfg.group} -"
+      "d ${cfg.stateDirectory}/incoming-ids 0755 ${cfg.user} ${cfg.group} -"
+      "d ${cfg.stateDirectory}/quarantine 0755 ${cfg.user} ${cfg.group} -"
+      "d ${cfg.stateDirectory}/pending 0755 ${cfg.user} ${cfg.group} -"
+      "d ${originsDir}/finished 0755 ${cfg.user} ${cfg.group} -"
     ];
 
     # Fetch service: Query GraphQL and download video
@@ -617,11 +603,25 @@ in
       startLimitIntervalSec = 300;
       startLimitBurst = 5;
 
+      # The environment option, not an Environment list: the latter splits
+      # values on spaces and loses the quotes (a preset name like
+      # "My AV1 Preset" or a path with spaces would be truncated). It
+      # serializes with quoting that systemd can read back.
+      environment = {
+        STATE_DIR = cfg.stateDirectory;
+        INCOMING_DIR = cfg.incomingDir;
+        TRANSCODING_DIR = cfg.transcodingDir;
+        FINISHED_DIR = cfg.finishedDir;
+        ORIGINS_DIR = originsDir;
+        PRESET_FILE = cfg.handbrakePresetJsonFilePath;
+        PRESET_NAME = cfg.handbrakePreset;
+      };
+
       serviceConfig = {
         Type = "oneshot";
         User = cfg.user;
         Group = cfg.group;
-        ExecStart = convertScript;
+        ExecStart = lib.getExe convertScript;
         EnvironmentFile = mkIf (cfg.environmentFile != null) cfg.environmentFile;
         # Start upload service after successful completion (+ prefix runs as root)
         ExecStartPost = "+${pkgs.systemd}/bin/systemctl start --no-block stash-video-upload.service";
