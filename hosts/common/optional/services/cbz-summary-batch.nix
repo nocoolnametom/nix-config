@@ -186,6 +186,9 @@ in
       after = [ "network-online.target" ];
       wants = [ "network-online.target" ];
       environment.HOME = cfg.stateDir;
+      # A deploy must not kill a book halfway (deploys are frequent); the next
+      # start uses the new version.
+      restartIfChanged = false;
       unitConfig.StartLimitIntervalSec = 0;
       serviceConfig = {
         Type = "simple";
