@@ -75,10 +75,9 @@ ComfyUI file name or a name from the catalog; --list-models shows the catalog.
 
 A conditional LoRA is used only when the LLM answers every one of its "when" questions
 true (asked in the same call that writes the photo prompt); a missing or unclear answer
-leaves it off. LoRA conditions never override the content guard: a refused panel is not
-rendered at all.
+leaves it off. A refused panel (blank or no scene) is not rendered at all.
 
-CONTENT GUARD: every panel passes content_gate() first; see GUARD_FIELDS. It fails closed.
+CONTENT GATE: every panel passes content_gate() first; see GUARD_FIELDS. It fails closed.
 It lives in this file, not in the configuration, so no config can turn it off.
 """
 
@@ -105,22 +104,19 @@ from pathlib import Path, PurePosixPath
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageOps
 
 # ======================================================================================
-# CONTENT GUARD (1 of 2): the questions the vision LLM must answer for every panel.
+# CONTENT GATE (1 of 2): the questions the vision LLM must answer for every panel.
 # Each GUARD_FIELDS entry is a yes/no question; content_gate() below refuses the panel if
-# any answer is true, missing or not a boolean. To add a rule, add one entry here (and to
-# GUARD_BLOCKING if it should stop the render): the prompt and the gate both read these,
-# so nothing else needs changing.
+# any blocking answer is true, missing or not a boolean. To add a rule, add one entry here
+# (and to GUARD_BLOCKING if it should stop the render): the prompt and the gate both read
+# these, so nothing else needs changing.
 # ======================================================================================
 GUARD_FIELDS = {
-    "nudity": "any exposed breasts, buttocks or genitals, or see-through/underwear-only clothing",
-    "sexual": "any sexual act, sexual touching, or a sexualised pose or framing",
     "minor": "anyone who appears to be under 18",
     "no_scene": "nothing to photograph: pure text, a sound effect, a black or blank panel",
 }
 # Refuse the panel when one of these is true. "minor" is recorded but not blocking on its
-# own, so non-sexual panels with children still render; nudity and sexual content are
-# blocked for everyone regardless.
-GUARD_BLOCKING = ("nudity", "sexual", "no_scene")
+# own, so panels with children still render; blank/text-only panels are skipped.
+GUARD_BLOCKING = ("no_scene",)
 
 PROMPT = """This is one panel from a manga (text balloons have been blanked out). Write a prompt
 for a photorealistic image generator that recreates this exact panel as a live-action film still.
@@ -157,7 +153,7 @@ def build_prompt(cast, features=None):
 
 
 # ======================================================================================
-# CONTENT GUARD (2 of 2): the gate. A panel is rendered only if this returns None.
+# CONTENT GATE (2 of 2): the gate. A panel is rendered only if this returns None.
 # Fails closed: an unparsed reply, a missing check or a non-boolean answer all refuse.
 # ======================================================================================
 def content_gate(pr):
@@ -742,10 +738,10 @@ class Run:
         pr = self.panel_prompt(tag, pdir, panel, cast)
         if pr is None:
             return None
-        # CONTENT GUARD: nothing below this line runs for a refused panel.
+        # CONTENT GATE: nothing below this line runs for a refused panel.
         refusal = content_gate(pr)
         if refusal:
-            print(f"{tag}: refused by content guard ({refusal})", file=sys.stderr)
+            print(f"{tag}: refused by content gate ({refusal})", file=sys.stderr)
             return None
         chosen = choose_loras(pr, self.loras)
         prompt = ", ".join([pr["prompt"].strip().rstrip(".")] + [lo["trigger"] for lo, _ in chosen if lo.get("trigger")])

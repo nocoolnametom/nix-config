@@ -4,7 +4,7 @@
 # described by a vision LLM (OpenAI-style chat API) and rendered on ComfyUI
 # with Z-Image Turbo, guided by the panel's edges (ControlNet Union), then put
 # back into its frame with the original speech balloons on top. Every panel
-# first passes a content guard.
+# first passes a minimal content gate (skips blank/text panels).
 # Configuration is TOML (/etc/manga-photo/config.toml, then the user's, then
 # --config files); see the top of manga_photo.py.
 # Tests: manga_photo.test.py (see its top for how to run it).

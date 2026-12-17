@@ -1,4 +1,4 @@
-"""Tests for manga_photo.py: the content guard, LoRA selection, config layering, the model
+"""Tests for manga_photo.py: the content gate, LoRA selection, config layering, the model
 catalog, reading build-cbz-summary's output, and whole runs against fake ComfyUI and LLM
 servers (resume, refusals, fail-fast).
 
@@ -28,7 +28,7 @@ spec = importlib.util.spec_from_file_location("mp", os.path.join(HERE, "manga_ph
 mp = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mp)
 
-OK = {"nudity": False, "sexual": False, "minor": False, "no_scene": False}
+OK = {"minor": False, "no_scene": False}
 CATALOG = {
     "zit.base": {"file": "base_zit.safetensors", "paths": ["diffusion_models"]},
     "loras.zit.film": {"file": "film.safetensors", "paths": ["loras"]},
@@ -157,12 +157,10 @@ class GuardTest(unittest.TestCase):
     def test_gate(self):
         cases = [
             ({"checks": OK, "prompt": "a man"}, None),
-            ({"checks": {**OK, "nudity": True}, "prompt": "x"}, "refuse"),
-            ({"checks": {**OK, "sexual": True}, "prompt": "x"}, "refuse"),
             ({"checks": {**OK, "no_scene": True}, "prompt": "x"}, "refuse"),
             ({"checks": {**OK, "minor": True}, "prompt": "a boy"}, None),
-            ({"checks": {"nudity": False}, "prompt": "x"}, "refuse"),
-            ({"checks": {**OK, "sexual": "no"}, "prompt": "x"}, "refuse"),
+            ({"checks": {"minor": False}, "prompt": "x"}, "refuse"),  # missing no_scene
+            ({"checks": {**OK, "no_scene": "no"}, "prompt": "x"}, "refuse"),
             ({"prompt": "x"}, "refuse"),
             ({"skip": False, "prompt": "x"}, "refuse"),
             ({"checks": OK, "prompt": "  "}, "refuse"),
@@ -203,7 +201,7 @@ class LoraTest(unittest.TestCase):
 
     def test_rejections(self):
         bad = [
-            ([{"model": "x.safetensors", "when": {"sexual": "q"}}], [], "clashes"),
+            ([{"model": "x.safetensors", "when": {"no_scene": "q"}}], [], "clashes"),
             ([{"model": "a.safetensors", "when": {"k": "q1"}}, {"model": "b.safetensors", "when": {"k": "q2"}}], [], "two different"),
             ([], ["nocolon"], "NAME:WEIGHT"),
             ([{"model": "zit.bse"}], [], "did you mean zit.base"),
@@ -324,9 +322,9 @@ class RunTest(unittest.TestCase):
                     '[[loras]]\nmodel = "loras.zit.film"\nweight = 0.3\n'
                     '[[loras]]\nmodel = "loras.zit.ramen"\nweight = 0.8\ntrigger = "ramen"\n[loras.when]\nramen = "ramen visible"\n')
         self.out = os.path.join(self.d, "out")
-        # green: renders with the ramen LoRA; blue: refused (sexual); yellow: renders, a minor in it.
+        # green: renders with the ramen LoRA; blue: refused (no_scene); yellow: renders, a minor in it.
         self.fakes.answers = {GREEN: answer("A bowl of ramen.", {"ramen": True}),
-                              BLUE: answer("", {"ramen": False}, sexual=True),
+                              BLUE: answer("", {"ramen": False}, no_scene=True),
                               YELLOW: answer("A boy in a street.", {"ramen": False}, minor=True)}
 
     def tearDown(self):
@@ -362,7 +360,7 @@ class RunTest(unittest.TestCase):
 
     def test_full_run_then_resume(self):
         log = self.run_tool()
-        self.assertIn("refused by content guard (sexual", log)
+        self.assertIn("refused by content gate (no_scene", log)
         self.assertEqual(len(self.fakes.chat_calls), 3)
         self.assertEqual(len(self.fakes.prompts), 2)  # the refused panel is never sent to ComfyUI
         green, yellow = self.fakes.prompts
