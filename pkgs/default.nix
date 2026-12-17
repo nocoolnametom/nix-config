@@ -30,6 +30,7 @@ rec {
   olla = pkgs.callPackage ./olla { };
   journalofdiscourses = pkgs.callPackage ./journalofdiscourses { };
   image-prompt-loop = pkgs.callPackage ./image-prompt-loop { };
+  amazon-orders-mcp = pkgs.callPackage ./amazon-orders-mcp { };
   proton-mail-mcp = pkgs.callPackage ./proton-mail-mcp { };
   ynab-mcp-server = pkgs.callPackage ./ynab-mcp-server { };
   proton-wg-confgen = pkgs.callPackage ./proton-wg-confgen { };

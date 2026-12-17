@@ -55,6 +55,14 @@
     env.YNAB_API_TOKEN_FILE = "/run/secrets/ynab/hermes-api-key";
   };
 
+  # Amazon Orders MCP server (stdio, read-only): local stdio subcommand with
+  # no host-side configuration beyond the binary. The server owns its Amazon
+  # session locally — no cookies, tokens or credentials in this file, no
+  # secrets in nix-config. No write/purchase actions.
+  services.hermes-agent.settings.mcp_servers.amazon-orders = {
+    command = lib.getExe pkgs.amazon-orders-mcp;
+  };
+
   programs.git.settings.user.email = configVars.gitHubEmail;
 
   # Custom packages are already overlaid into the provided `pkgs`
