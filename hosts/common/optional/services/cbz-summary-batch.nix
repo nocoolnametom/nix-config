@@ -27,7 +27,7 @@
 #  mode "write" copies books back, and a daily timer picks up new ones.
 #
 #  Needs, by hand (see the module's assertions):
-#   - sops secret `cbz-summary-batch/ssh-key` on this host: an OpenSSH
+#   - sops secret `homelab/cbz-summary-batch/ssh-key` on this host: an OpenSSH
 #     ed25519 private key, no passphrase;
 #   - its public half in
 #     hosts/common/users/<username>/cbz-summary-batch-keys/cbz-summary-batch.pub
@@ -46,7 +46,7 @@ let
   cfg = config.services.cbz-summary-batch;
   bcs = config.programs.build-cbz-summary;
   user = "cbz-summary-batch";
-  keySecret = "cbz-summary-batch/ssh-key";
+  keySecret = "homelab/cbz-summary-batch/ssh-key";
   apiKeySecret = "cbz-summary-batch/lemonade-api-key";
   rules = "${inputs.nix-secrets}/assets/manga-tag-rules.json";
 

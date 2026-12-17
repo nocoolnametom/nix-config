@@ -517,4 +517,7 @@ in
   # subvolume as Sync/, so the owner's final mv is a rename, but outside it,
   # so nothing syncs until the owner moves it in.
   services.agent-target.writablePaths = [ "/silmaril/syncthing/agent-inbox" ];
+
+  # The account barliman's cbz-summary-batch copies library books through.
+  services.cbz-summary-batch-target.enable = true;
 }

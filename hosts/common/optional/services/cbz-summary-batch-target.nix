@@ -50,7 +50,7 @@ in
       type = lib.types.path;
       default = configLib.relativeToRoot "hosts/common/users/${configVars.username}/cbz-summary-batch-keys/cbz-summary-batch.pub";
       defaultText = lib.literalExpression "hosts/common/users/<username>/cbz-summary-batch-keys/cbz-summary-batch.pub";
-      description = "Public half of the batch service's SSH key (sops secret cbz-summary-batch/ssh-key).";
+      description = "Public half of the batch service's SSH key (sops secret homelab/cbz-summary-batch/ssh-key).";
     };
     allowFrom = lib.mkOption {
       type = lib.types.nonEmptyListOf lib.types.str;

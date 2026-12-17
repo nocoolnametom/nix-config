@@ -437,6 +437,10 @@ in
   services.openssh.openFirewall = true;
   services.fail2ban.enable = true;
 
+  # build-cbz-summary over feanor's manga library (cbz-summary-batch.nix):
+  # report mode, 50 books per hand-started run, until the reports look right.
+  services.cbz-summary-batch.enable = true;
+
   # Homelab Beszel monitoring - filesystems and GPU auto-detected
   # services.homelab-beszel-agent = { };
 
