@@ -162,6 +162,29 @@ with tempfile.TemporaryDirectory() as tmp:
     book(os.path.join(dots, ".versions"), "Old")
     assert sorted(nct.books([dots])) == sorted(want), list(nct.books([dots]))
 
+    # fill data goes only into empty fields, through the vocabulary, and is screened
+    flib = os.path.join(tmp, "fill")
+    empty = book(flib, "Empty", Web="", Writer="  ", Genre="Manga")
+    full = book(flib, "Full", Web="https://example.org/mine", Summary="Mine.", Writer="Me", Tags="Tea")
+    half = book(flib, "Half", Summary="Mine.", Tags="")
+    risky = book(flib, "Risky", Tags="Tea")
+    new = {"Web": "https://example.org/found", "Summary": "Found.", "Writer": "Them", "Tags": ["Green", "Tea"]}
+    fill = data("fill.json", {"Empty/Empty.cbz": new, "Full/Full.cbz": new, "Half/Half.cbz": new,
+                              "Risky/Risky.cbz": {**new, "Summary": "A secret."}})
+    held_before = open(risky, "rb").read()
+    code, out = run(*base, "--fill", fill, "--report", os.path.join(tmp, "fill.jsonl"), "--write", flib)
+    assert code == 0 and "2 empty fields filled" in out and "1 same" in out and "1 held" in out, out
+    f = fields(empty)
+    assert [f[k] for k in ("Web", "Summary", "Writer", "Tags", "Genre")] == \
+        ["https://example.org/found", "Found.", "Them", "Green Tea, Tea", "Manga"], f
+    f = fields(full)
+    assert [f[k] for k in ("Web", "Summary", "Writer", "Tags")] == ["https://example.org/mine", "Mine.", "Me", "Tea"], f
+    f = fields(half)
+    assert [f[k] for k in ("Web", "Summary", "Writer", "Tags")] == \
+        ["https://example.org/found", "Mine.", "Them", "Green Tea, Tea"], f
+    assert open(risky, "rb").read() == held_before
+    assert run(*base, "--fill", data("badfill.json", {"Empty/Empty.cbz": {"Title": "No"}}), flib)[0] == 1
+
     # rules must say what to hold
     assert run("--vocabulary", vocab, "--rules", data("bad.json", {}), lib)[0] == 2
 

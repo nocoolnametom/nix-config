@@ -1,7 +1,7 @@
 """Normalize the Tags in CBZ ComicInfo.xml files against a tag vocabulary, and repair
 metadata known to be wrong. Nothing is written without --write.
 
-  normalize-cbz-tags --vocabulary V.json --rules R.json [--fixes F.json] \\
+  normalize-cbz-tags --vocabulary V.json --rules R.json [--fixes F.json] [--fill F.json] \\
       [--report OUT.jsonl] [--limit N] [--write] PATH...
 
 PATH is a .cbz file or a folder (searched recursively). Both data files live outside this
@@ -31,6 +31,11 @@ fields where they equal the rule's. Fixes then supply the right values:
 A fix applies only to a book whose metadata a "wrong" rule matched. The hold rules are
 checked on what the book would say after the repair as well as on what it says now.
 
+Fill data supplies values for fields a book has left empty, and never replaces one it has:
+  {"<path ending>": {"Web": "...", "Summary": "...", "Writer": "...", "Tags": ["...", ...]}}
+Any of FILLABLE may be given. Filled tags go through the vocabulary like the book's own, and
+the hold rules see the filled values too.
+
 Tags written by a list that lost its structure are put back together: "- Green Tea" and the
 run "Green", "Tea" are both "Green Tea" when the vocabulary knows that name. Values it does
 not know are kept and reported. Genre changes only through "move" and "batches".
@@ -53,6 +58,7 @@ import tags  # noqa: E402
 
 NOTE_PREFIX = "normalize-cbz-tags:"
 CREATORS = ("Writer", "Penciller", "Inker", "CoverArtist")
+FILLABLE = ("Web", "Summary", "Publisher", "Tags") + CREATORS
 
 
 def load_rules(path):
@@ -164,12 +170,27 @@ def correct_batch(rules, fields):
     return {}
 
 
-def plan(old_xml, vocab, rules, fix, folder):
+def fill_empty(fields, fill):
+    """{field: value} from the fill data, for the fields that are empty."""
+    new = {}
+    for field, value in (fill or {}).items():
+        if field not in FILLABLE:
+            raise ValueError(f"fill data cannot set {field}")
+        if field == "Tags":
+            value = ", ".join(value)
+        if value.strip() and not (fields.get(field) or "").strip():
+            new[field] = value
+    return new
+
+
+def plan(old_xml, vocab, rules, fix, folder, fill=None):
     """(result, new xml): result is {"status": "held"|"same"|"changed", ...}."""
     root = ET.fromstring(old_xml)
     fields = {el.tag: el.text or "" for el in root}
     phrases = vocab["phrases"]
     repaired, wrong = repair(rules, fields, fix, phrases)
+    filled = fill_empty({**fields, **repaired}, fill)
+    repaired.update(filled)
     after = {**fields, **repaired}
     # A false summary says nothing about this book; its own tags and title still do.
     now = {**fields, "Summary": ""} if repaired.get("Summary") is not None and wrong else fields
@@ -205,7 +226,7 @@ def plan(old_xml, vocab, rules, fix, folder):
         el.text = value
     ET.indent(root, "  ")
     xml = ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
-    return {"status": "changed", "repaired": wrong, "fixed": bool(wrong and fix), "changes": changes,
+    return {"status": "changed", "repaired": wrong, "fixed": bool(wrong and fix), "filled": sorted(filled), "changes": changes,
             "dropped": dropped, "implied": change["implied"],
             "unknown": [v for _, v in change["unknown"]]}, xml
 
@@ -239,6 +260,7 @@ def main(argv=None):
     ap.add_argument("--vocabulary", required=True)
     ap.add_argument("--rules", required=True)
     ap.add_argument("--fixes")
+    ap.add_argument("--fill", help="values for empty fields only, by path ending")
     ap.add_argument("--report", help="JSON lines, one per changed, held or failed book (must not exist)")
     ap.add_argument("--limit", type=int, help="stop after this many changed books")
     ap.add_argument("--write", action="store_true", help="change the books (needs --report)")
@@ -252,6 +274,10 @@ def main(argv=None):
         if args.fixes:
             with open(args.fixes, encoding="utf-8") as f:
                 fixes = json.load(f)
+        fill = {}
+        if args.fill:
+            with open(args.fill, encoding="utf-8") as f:
+                fill = json.load(f)
         report = open(args.report, "x", encoding="utf-8") if args.report else None
     except (OSError, ValueError, re.error) as e:
         print(f"normalize-cbz-tags: {e}", file=sys.stderr)
@@ -267,7 +293,8 @@ def main(argv=None):
                     totals["without ComicInfo.xml"] += 1
                     continue
                 result, xml = plan(old_xml, vocab, rules, fix_for(fixes, path),
-                                   os.path.basename(os.path.dirname(os.path.abspath(path))))
+                                   os.path.basename(os.path.dirname(os.path.abspath(path))),
+                                   fix_for(fill, path))
             except (OSError, ValueError, zipfile.BadZipFile, ET.ParseError) as e:
                 result, xml = {"status": "failed", "error": f"{type(e).__name__}: {e}"}, None
             if xml is not None:
@@ -294,6 +321,7 @@ def main(argv=None):
                 continue
             totals["wrong metadata cleared"] += result["repaired"] and not result["fixed"]
             totals["wrong metadata replaced"] += result["fixed"]
+            totals["empty fields filled"] += bool(result["filled"])
             dropped.update(tags.key(v) for v in result["dropped"])
             implied.update(result["implied"])
             for v in result["unknown"]:
