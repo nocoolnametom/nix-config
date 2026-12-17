@@ -1132,10 +1132,10 @@
     },
     "nix-secrets": {
       "locked": {
-        "lastModified": 1797429465,
-        "narHash": "sha256-Y/3kKBCmZQ55SXDwJleMMJczGQhgPlvIfpdZzu+BIaQ=",
+        "lastModified": 1797546063,
+        "narHash": "sha256-EBx1ugtb+eyXu6gWC9Z5ON4XPDM9BJqxpRbEDwP4qW8=",
         "ref": "main",
-        "rev": "cd1bd87cfe5b954029fbafd333d0718d8cbc47f5",
+        "rev": "e92a7495fd2f4900cae07fd23d702c2cbeb8fe20",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@github.com/nocoolnametom/nix-secrets.git"

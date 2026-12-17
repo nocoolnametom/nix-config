@@ -20,6 +20,8 @@ rec {
   stashapp = pkgs.callPackage ./stashapp { };
   stashapp-tools = pkgs.callPackage ./stashapp-tools { };
   update-cbz-tags = pkgs.callPackage ./update-cbz-tags { };
+  normalize-cbz-tags = pkgs.callPackage ./normalize-cbz-tags { };
+  cbz-summary-batch = pkgs.callPackage ./cbz-summary-batch { };
   mormoncanon = pkgs.callPackage ./mormoncanon { };
   mormonquotes = pkgs.callPackage ./mormonquotes { };
   managed-config-merge = pkgs.callPackage ./managed-config-merge { };

@@ -72,6 +72,7 @@ in
     "hosts/common/optional/image-prompt-loop.nix" # ComfyUI/InvokeAI prompt refinement with vision models
     "hosts/common/optional/manga-photo.nix" # manga pages rebuilt as photorealistic comics on ComfyUI
     "hosts/common/optional/build-cbz-summary.nix" # CBZ comics into searchable screenplays (Magiv3 + bill's vision model)
+    "hosts/common/optional/services/cbz-summary-batch.nix" # build-cbz-summary over feanor's library; off until its SSH key exists
     # "hosts/common/optional/inkling-2-mini.nix" # TODO: Re-enable once nixpkgs catches up to llama.cpp b12600+ and strata 0.2.20+
 
     #################### Users to Create ####################

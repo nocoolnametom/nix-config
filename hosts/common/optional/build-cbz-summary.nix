@@ -3,10 +3,13 @@
   lib,
   pkgs,
   configVars,
+  inputs,
   ...
 }:
 let
   cfg = config.programs.build-cbz-summary;
+  # The tag vocabulary is private data, kept with the other private inputs.
+  secretsVocabulary = "${inputs.nix-secrets}/assets/manga-tag-vocabulary.json";
   keySecret = "homelab/lemonade/api-key";
   # Magiv3's pinned snapshot, as my-sd-models (nix/manga-models.nix) has hosts
   # download it into Lemonade's Hugging Face cache.
@@ -65,6 +68,15 @@ in
       default = 16;
       description = "CPU threads for the Magiv3 detector.";
     };
+    tagVocabulary = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = if builtins.pathExists secretsVocabulary then secretsVocabulary else null;
+      defaultText = lib.literalExpression ''"''${inputs.nix-secrets}/assets/manga-tag-vocabulary.json" if it exists, else null'';
+      description = ''
+        Tag vocabulary (JSON; format at the top of pkgs/build-cbz-summary/tags.py)
+        for --suggest-tags and --write-tags. null: pass --vocabulary.
+      '';
+    };
   };
 
   config = {
@@ -72,17 +84,22 @@ in
     environment.systemPackages = [ pkgs.build-cbz-summary ];
     environment.etc."build-cbz-summary/config.toml".source =
       (pkgs.formats.toml { }).generate "build-cbz-summary.toml"
-        {
-          llm = {
-            url = cfg.llmUrl;
-            model = cfg.llmModel;
-            api_key_file = config.sops.secrets.${keySecret}.path;
-          };
-          magi = {
-            inherit (magiv3) repo revision;
-            hf_hub_cache = cfg.hfHubCache;
-            threads = cfg.magiThreads;
-          };
-        };
+        (
+          {
+            llm = {
+              url = cfg.llmUrl;
+              model = cfg.llmModel;
+              api_key_file = config.sops.secrets.${keySecret}.path;
+            };
+            magi = {
+              inherit (magiv3) repo revision;
+              hf_hub_cache = cfg.hfHubCache;
+              threads = cfg.magiThreads;
+            };
+          }
+          // lib.optionalAttrs (cfg.tagVocabulary != null) {
+            tags.vocabulary = cfg.tagVocabulary;
+          }
+        );
   };
 }

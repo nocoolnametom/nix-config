@@ -71,6 +71,13 @@
       user = "hermes";
       group = config.services.hermes-system.projects.group;
       mode = "2770";
+    }
+    # cbz-summary-batch: queue, work folders, reports, JSON for search
+    ++ lib.optional config.services.cbz-summary-batch.enable {
+      directory = "/var/lib/cbz-summary-batch";
+      user = "cbz-summary-batch";
+      group = "cbz-summary-batch";
+      mode = "0750";
     };
     files = [
       "/etc/machine-id"

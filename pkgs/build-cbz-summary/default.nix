@@ -13,8 +13,12 @@
 # OpenAI-style API reads the pages, and a text pass writes the summary.
 # Configuration is TOML (/etc/build-cbz-summary/config.toml, then the user's,
 # then --config files); see the top of build_cbz_summary.py.
-# Tests: screenplay.test.py and build_cbz_summary.test.py (offline; see their
-# tops), also run at build time.
+# With --write-comicinfo it also fills the book's ComicInfo.xml (comicinfo.py), and
+# with --write-tags it sets Tags and Genre from a tag vocabulary (tags.py).
+# On shared machines it can wait for room on the model server and stop on low memory,
+# and it can flag books for review before writing anything (guard.py).
+# Tests: screenplay, comicinfo, tags, guard and build_cbz_summary (*.test.py)
+# (offline; see their tops), also run at build time.
 let
   python = magiPython3Packages.python.withPackages (
     p: with p; [
@@ -35,7 +39,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "build-cbz-summary";
-  version = "0.1.0";
+  version = "0.4.0";
 
   src = lib.fileset.toSource {
     root = ./.;
@@ -48,7 +52,7 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     mkdir -p $out/${share} $out/bin
-    cp screenplay.py magi.py build_cbz_summary.py $out/${share}/
+    cp screenplay.py magi.py comicinfo.py tags.py guard.py build_cbz_summary.py $out/${share}/
     makeWrapper ${python}/bin/python3 $out/bin/build-cbz-summary \
       --add-flags "-I $out/${share}/build_cbz_summary.py"
     runHook postInstall
@@ -57,8 +61,11 @@ stdenvNoCC.mkDerivation {
   doInstallCheck = true;
   installCheckPhase = ''
     runHook preInstallCheck
-    cp screenplay.test.py build_cbz_summary.test.py $out/${share}/
+    cp screenplay.test.py comicinfo.test.py tags.test.py guard.test.py build_cbz_summary.test.py $out/${share}/
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/screenplay.test.py
+    HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/comicinfo.test.py
+    HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/tags.test.py
+    HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/guard.test.py
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/build_cbz_summary.test.py
     rm $out/${share}/*.test.py
     $out/bin/build-cbz-summary --help > /dev/null

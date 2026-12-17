@@ -2,7 +2,8 @@
 
 Builds a three-page CBZ and a Magiv3 output for it in a temporary folder, serves
 canned answers from a local HTTP server (no real model, no network), and checks
-the screenplay, cast, summary and JSON outputs, a resumed run, and --summary-only.
+the screenplay, cast, summary and JSON outputs, a resumed run, --summary-only,
+ComicInfo.xml writing and tags from a vocabulary.
 The Magiv3 detector itself is not run (it needs torch and the model): the test
 passes its output with --magi, and covers --no-magi.
 
@@ -26,6 +27,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_cbz_summary  # noqa: E402
 
 CALLS = []
+HEALTH_GETS = []
+CHECK = {"minor": "no", "reason": "adults only"}
 
 
 def page_answer(labels):
@@ -49,6 +52,13 @@ class Fake(http.server.BaseHTTPRequestHandler):
         if isinstance(c, list):
             labels = re.search(r"labels in order: ([^.]*)\.", c[0]["text"]).group(1).split(", ")
             text = page_answer(labels)
+        elif "Check it for one thing only" in c:
+            text = json.dumps(CHECK)
+        elif c.startswith("You tag a manga"):
+            text = json.dumps({
+                "present": [{"tag": "Green Tea", "confidence": "certain", "pages": "001", "evidence": "matcha"},
+                            {"tag": "Cooking", "confidence": "likely", "pages": "002", "evidence": "a pot"}],
+                "contradicted": [{"tag": "No Cooking", "pages": "002", "evidence": "Ann cooks dinner"}]})
         elif "Which of these pairs are the SAME person" in c:
             text = json.dumps({"merges": []})
         elif c.startswith("Screenplay ("):
@@ -59,6 +69,16 @@ class Fake(http.server.BaseHTTPRequestHandler):
                                "themes": ["hospitality"], "keywords": ["tea"]})
         r = json.dumps({"choices": [{"message": {"content": text}, "finish_reason": "stop"}],
                         "usage": {"prompt_tokens": 10, "completion_tokens": 5}}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(r)
+
+    def do_GET(self):
+        HEALTH_GETS.append(self.path)
+        r = json.dumps({"all_models_loaded": [{"model_name": "fake-vision", "type": "llm"},
+                                              {"model_name": "other", "type": "llm"}],
+                        "max_models": {"llm": 2}}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -76,6 +96,14 @@ def magi_record(label):
         "is_essential_text": [True, True, False]},
         "ocr": {"ocr_texts": ["Here you go, Bob!", "Thanks, Ann.", "clink"],
                 "bboxes": [[20, 210, 90, 240], [120, 210, 190, 240], [80, 250, 120, 270]]}}
+
+
+def rezip(src, dst, comicinfo):
+    with zipfile.ZipFile(src) as zi, zipfile.ZipFile(dst, "w") as zo:
+        for info in zi.infolist():
+            if info.filename != "ComicInfo.xml":
+                zo.writestr(info, zi.read(info))
+        zo.writestr("ComicInfo.xml", comicinfo)
 
 
 def main():
@@ -132,6 +160,94 @@ def main():
     build_cbz_summary.main(["-i", book, "--config", cfg, "--summary-only", "-o", f"{out}/resummary.md"])
     assert len(CALLS) - n == 2 and "Ann and Bob share tea." in open(f"{out}/resummary.md").read()
 
+    # ComicInfo.xml from the finished run, without the model: a dry run first, then for real.
+    n = len(CALLS)
+    before = open(book, "rb").read()
+    build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--dry-run"])
+    assert open(book, "rb").read() == before and len(CALLS) == n
+    build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only"])
+    with zipfile.ZipFile(book) as z:
+        ci = z.read("ComicInfo.xml").decode()
+    assert "<Characters>Ann, Bob</Characters>" in ci and "Ann and Bob share tea." in ci, ci
+    assert "build-cbz-summary: v" in ci and "model=fake-vision" in ci, ci
+    assert len(CALLS) == n and build_cbz_summary.default_work(book) == work
+
+    # Tags from a vocabulary. The book has a misspelled tag, one the vocabulary removes, one it
+    # doesn't know, a Genre, and "No Cooking", which the (fake) model says page 002 contradicts.
+    vocab = os.path.join(tmp, "vocab.json")
+    with open(vocab, "w") as f:
+        json.dump({"version": 7, "remove": ["Misc"], "tags": {
+            "Tea": {"description": "tea is drunk or served"},
+            "Green Tea": {"description": "the tea is green tea", "implies": ["Tea"]},
+            "Cooking": {"description": "someone cooks"},
+            "No Cooking": {"description": "no cooking anywhere; eating may still appear", "removable": True},
+            "Glasses": {"description": "wears glasses", "aliases": ["Spectacles"]},
+            "Comedy": {"description": "played for laughs", "field": "Genre"}}}, f)
+    with open(cfg, "a") as f:
+        f.write(f'[tags]\nvocabulary = "{vocab}"\n')
+    with zipfile.ZipFile(book) as z:
+        xml = z.read("ComicInfo.xml").decode()
+    xml = xml.replace("<Notes>", "<Tags>Spectacles, No Cooking, Misc, Mystery</Tags><Genre>comedy</Genre><Notes>")
+    staged = book + ".new"
+    rezip(book, staged, xml)
+    os.replace(staged, book)
+    assert build_cbz_summary.default_work(book) == work
+    assert [x[0] for x in build_cbz_summary.page_sizes(book)] == ["001", "002", "003"]
+
+    def info():
+        with zipfile.ZipFile(book) as z:
+            return z.read("ComicInfo.xml").decode()
+
+    n, before = len(CALLS), open(book, "rb").read()
+    build_cbz_summary.main(["-i", book, "--config", cfg, "--tags-only"])  # shows only
+    tag_calls = [c for c in CALLS[n:] if c["messages"][-1]["content"].startswith("You tag a manga")]
+    assert len(CALLS) - n == 1 and len(tag_calls) == 1, CALLS[n:]
+    assert "The book already has these tags: Glasses, No Cooking, Comedy" in tag_calls[0]["messages"][-1]["content"]
+    assert open(book, "rb").read() == before and os.path.exists(os.path.join(work, "tags.json"))
+    build_cbz_summary.main(["-i", book, "--config", cfg, "--tags-only", "--remove-tags", "--dry-run"])
+    assert open(book, "rb").read() == before and len(CALLS) - n == 1  # answer reused
+    build_cbz_summary.main(["-i", book, "--config", cfg, "--tags-only", "--remove-tags"])
+    ci = info()
+    assert "<Tags>Glasses, Mystery, Green Tea, Tea</Tags>" in ci and "<Genre>Comedy</Genre>" in ci, ci
+    assert "| tags vocab 7: added Green Tea, Tea; removed No Cooking, Misc" in ci, ci
+    assert "Ann and Bob share tea." in ci and len(CALLS) - n == 1, ci  # summary untouched, no new call
+    after = open(book, "rb").read()
+    build_cbz_summary.main(["-i", book, "--config", cfg, "--tags-only", "--remove-tags"])
+    assert open(book, "rb").read() == after and len(CALLS) - n == 1  # nothing left to do
+    # Rewriting the summary keeps the tag record in Notes.
+    build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only"])
+    assert "| tags vocab 7: added Green Tea, Tea; removed No Cooking, Misc" in info(), info()
+    # The content check: a flagged book gets nothing written (exit 3); the answer is kept and
+    # reused for the same summary. With --share free-slot every request first asks /health.
+    CHECK.update(minor="unclear", reason="a character's age is not given")
+    before, n = open(book, "rb").read(), len(CALLS)
+    try:
+        build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--content-check",
+                                "--share", "free-slot", "--json", f"{out}/flagged.json"])
+        raise AssertionError("a flagged book was processed")
+    except SystemExit as e:
+        assert e.code == 3, e.code
+    assert open(book, "rb").read() == before and not os.path.exists(f"{out}/flagged.json")
+    assert len(CALLS) - n == 1 and HEALTH_GETS == ["/v1/health"], (CALLS[n:], HEALTH_GETS)
+    check = json.load(open(os.path.join(work, "content-check.json")))
+    assert check["flagged"] and check["minor"] == "unclear", check
+    CHECK.update(minor="no", reason="adults only")
+    try:
+        build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--content-check"])
+        raise AssertionError("the cached flag was ignored")
+    except SystemExit as e:
+        assert e.code == 3 and len(CALLS) - n == 1, e.code
+    os.remove(os.path.join(work, "content-check.json"))
+    build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--content-check", "--json", f"{out}/ok.json"])
+    assert os.path.exists(f"{out}/ok.json") and not json.load(open(os.path.join(work, "content-check.json")))["flagged"]
+
+    # Without a vocabulary it says what to set.
+    try:
+        build_cbz_summary.main(["-i", book, "--config", cfg, "--tags-only", "--vocabulary", os.path.join(tmp, "x")])
+        raise AssertionError("ran without a vocabulary")
+    except SystemExit as e:
+        assert "tag vocabulary" in str(e), e
+
     # --no-magi sends plain pages; --fresh and --clean start over and tidy up.
     n = len(CALLS)
     build_cbz_summary.main(["-i", book, "--config", cfg, "--no-magi", "--fresh", "--clean", "-o", f"{out}/plain.md"])
@@ -164,6 +280,19 @@ def main():
     assert [r["page"] for r in got] == ["001", "002"], got
     kept = json.load(open(os.path.join(work2, "magi.json")))
     assert [r["page"] for r in kept] == ["001", "002", "003"], [r["page"] for r in kept]
+
+    # The work folder follows the pages, not the file: rewriting ComicInfo.xml (as
+    # --write-comicinfo does) or moving the book keeps it; different pages get another.
+    key = build_cbz_summary.default_work(book)
+    moved = os.path.join(tmp, "moved", "Tea Time 01.cbz")
+    os.makedirs(os.path.dirname(moved))
+    rezip(book, moved, "<ComicInfo><Summary>new</Summary></ComicInfo>")
+    os.utime(moved, (1, 1))
+    assert build_cbz_summary.default_work(moved) == key, (build_cbz_summary.default_work(moved), key)
+    other = os.path.join(tmp, "moved", "other.cbz")
+    with zipfile.ZipFile(other, "w") as z:
+        z.writestr("pages/001.png", b"different page")
+    assert os.path.basename(build_cbz_summary.default_work(other)).split("-")[-1] != key.split("-")[-1]
 
     # Without a configured model it says what to set.
     try:

@@ -238,6 +238,7 @@ TASK: From the summary above, reply with this JSON only:
 {{
   "title_guess": "<if evident>",
   "synopsis": "<the whole story in 150-300 words: the setup, the main developments and how it ends; use the summary's names and descriptions, never IDs such as C3, and never give one character's actions to another>",
+  "cast": [{{"name": "<each named person in the Cast list, as written there>", "role": "<who they are in the story, 2-8 words, e.g. 'bedding saleswoman' or 'her childhood friend'>"}}],
   "chapters": [{{"title": "...", "first_page": "...", "summary": "<2-4 sentences>"}}],
   "themes": ["..."],
   "keywords": ["<searchable terms: places, objects, events, relationships, genre tropes>"]
@@ -412,7 +413,14 @@ def _is_gray(im):
 
 # ---------- LLM calls ----------
 
+# Called (no arguments) before every request: build-cbz-summary's guard.Gate waits here
+# for room on a shared server, or stops the run when memory runs low.
+BEFORE_REQUEST = None
+
+
 def chat(args, messages, max_tokens):
+    if BEFORE_REQUEST:
+        BEFORE_REQUEST()
     body = {
         "model": args.model,
         "messages": messages,

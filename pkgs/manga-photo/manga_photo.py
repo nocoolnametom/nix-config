@@ -22,8 +22,8 @@ Reruns resume: a panel with prompt.json and its renders on disk is not asked or 
 again (delete its folder to redo it).
 
 Inputs: build-cbz-summary's work folder for the book, which holds both of the files below
-(found the way build-cbz-summary names it: ~/.cache/build-cbz-summary/<book>-<hash>, so
-give the book by the same path; --work names another). --magi and --screenplay override it:
+(found the way build-cbz-summary names it: ~/.cache/build-cbz-summary/<book>-<hash of its
+pages>, so the same book is found wherever it lives; --work names another). --magi and --screenplay override it:
 --magi is Magiv3's output for the book (a JSON list with, per page, "page" and
 "detections" {"panels", "texts"} boxes and optional "ocr" {"bboxes"}). --screenplay is a
 screenplay folder (summary.json with "cast" {id: {"name", "look"}}, and pages.jsonl with
@@ -349,9 +349,12 @@ def page_label(name):
 
 
 def summary_work_folder(cbz):
-    """build-cbz-summary's default work folder for this book (same rule as its default_work)."""
-    st = os.stat(cbz)
-    key = hashlib.sha1(f"{os.path.abspath(cbz)}|{st.st_size}|{int(st.st_mtime)}".encode()).hexdigest()[:10]
+    """build-cbz-summary's default work folder for this book (same rule as its default_work):
+    keyed on the pages' names, sizes and CRCs, so a rewritten ComicInfo.xml or a moved file
+    keeps it."""
+    with zipfile.ZipFile(cbz) as zf:
+        parts = [f"{n}|{zf.getinfo(n).file_size}|{zf.getinfo(n).CRC}" for n in list_pages(zf)]
+    key = hashlib.sha1("\n".join(parts).encode()).hexdigest()[:10]
     stem = os.path.splitext(os.path.basename(cbz))[0]
     base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
     return os.path.join(base, "build-cbz-summary", f"{stem}-{key}")
@@ -363,7 +366,7 @@ def find_inputs(a):
     if not a.magi:
         if not os.path.exists(os.path.join(work, "magi.json")):
             raise SystemExit(f"no Magiv3 output for this book: {work}/magi.json is missing.\n"
-                             f"Run build-cbz-summary -i {a.cbz} first (same path), or pass --magi FILE.")
+                             f"Run build-cbz-summary -i {a.cbz} first, or pass --magi FILE.")
         a.magi = os.path.join(work, "magi.json")
     if not a.screenplay and os.path.exists(os.path.join(work, "summary.json")):
         a.screenplay = work

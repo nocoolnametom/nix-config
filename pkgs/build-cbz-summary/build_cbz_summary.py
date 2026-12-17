@@ -15,12 +15,34 @@ Outputs: -o is the screenplay with the summary at its end (default: BOOK.md besi
 book). --cast, --summary and --json write extra files: the cast list, the summary alone,
 and everything as one JSON document (pages, cast, summary) for search indexing.
 
+--write-comicinfo also puts the results into the book's own ComicInfo.xml, where readers such
+as Kavita show them: the synopsis and cast after the existing Summary (which is kept), the
+named characters in Characters, and a provenance line in Notes (see comicinfo.py).
+--comicinfo-only does just that from an earlier run, without the model; --dry-run shows the
+changes and writes nothing.
+
+Tags come from a fixed vocabulary (a JSON file, see tags.py; [tags] vocabulary in the config
+or --vocabulary). --suggest-tags asks the model which of its tags the book shows, and which of
+the book's own tags its pages plainly contradict, and prints what would change. --write-tags
+also writes the result into Tags and Genre: existing values spelled another way become the
+vocabulary's name, values on its remove list go, tags found "certain" (or "likely", with
+--tags-min-confidence likely) are added with everything they imply, and values the
+vocabulary does not know are kept. --remove-tags (implies --write-tags) also removes the
+contradicted tags. The model's answer is kept in WORK/tags.json and reused while the
+vocabulary and summary are unchanged (--retag asks again).
+
+On shared machines (see guard.py): --share free-slot waits before each request until the
+model server has room for this model without evicting another; --min-free-memory GiB stops
+the run (exit 75, resumable) when this machine runs low. --content-check asks the model
+whether any sexual content involves a character presented as under 18; if so, or unclear,
+nothing about the book is written and the run exits with code 3.
+
 Work files (Magi's output, pages read so far, the model's answers) go in a work folder
-(default ~/.cache/build-cbz-summary/<book>-<hash>), kept after the run unless --clean. A run
-that stops part way resumes from there when started again; --fresh starts over.
-manga-photo (pkgs/manga-photo) finds this folder from the book's path and reads magi.json
+(default ~/.cache/build-cbz-summary/<book>-<hash of its pages>, so rewriting ComicInfo.xml or
+moving the book keeps it), kept after the run unless --clean. A run that stops part way
+resumes from there when started again; --fresh starts over. --summary-only rewrites just the
+summary. manga-photo (pkgs/manga-photo) finds this folder from the book and reads magi.json
 and the screenplay from it, so keep it (no --clean) for books you mean to render.
---summary-only rewrites just the summary.
 
 Settings come from /etc/build-cbz-summary/config.toml, then
 ~/.config/build-cbz-summary/config.toml, then each --config FILE, then the flags:
@@ -29,31 +51,44 @@ Settings come from /etc/build-cbz-summary/config.toml, then
   url = "http://127.0.0.1:13305/api/v1"   # OpenAI-style API
   model = "<vision model as /models lists it>"
   api_key_file = "/run/secrets/..."        # or env LEMONADE_API_KEY
+  share = "always"                         # or "free-slot"
+  min_free_memory_gib = 0                  # 0: no check
   [magi]
   repo = "ragavsachdeva/magiv3"
   revision = "<commit>"                    # the snapshot in hf_hub_cache
   hf_hub_cache = "/var/lib/.../hf/hub"     # loaded offline from here
   threads = 16
+  [tags]
+  vocabulary = "/path/to/tag-vocabulary.json"
+  chunk_chars = 60000                      # screenplay text per tagging call
 """
 import argparse
+import datetime
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import tomllib
+import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
+import comicinfo  # noqa: E402
+import guard  # noqa: E402
 import screenplay  # noqa: E402
+import tags  # noqa: E402
+
+VERSION = "0.4.0"
 
 # Overridable so tests never read the host's config.
 SYSTEM_CONFIG = os.environ.get("BUILD_CBZ_SUMMARY_SYSTEM_CONFIG", "/etc/build-cbz-summary/config.toml")
 
 
 def load_config(extra):
-    cfg = {"llm": {}, "magi": {}}
+    cfg = {"llm": {}, "magi": {}, "tags": {}, "check": {}}
     user = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
                         "build-cbz-summary", "config.toml")
     for path in [SYSTEM_CONFIG, user] + list(extra):
@@ -63,14 +98,22 @@ def load_config(extra):
             continue
         with open(path, "rb") as f:
             data = tomllib.load(f)
-        for section in ("llm", "magi"):
+        for section in ("llm", "magi", "tags", "check"):
             cfg[section].update(data.get(section) or {})
     return cfg
 
 
+def book_key(cbz):
+    """A key for the book's pages: their names, sizes and CRCs from the zip index (no image
+    is read). Rewriting ComicInfo.xml, touching or moving the file keeps it. manga-photo
+    computes the same key (pkgs/manga-photo: summary_work_folder); keep the two in step."""
+    with zipfile.ZipFile(cbz) as zf:
+        parts = [f"{n}|{zf.getinfo(n).file_size}|{zf.getinfo(n).CRC}" for n in screenplay.list_pages(zf)]
+    return hashlib.sha1("\n".join(parts).encode()).hexdigest()[:10]
+
+
 def default_work(cbz):
-    st = os.stat(cbz)
-    key = hashlib.sha1(f"{os.path.abspath(cbz)}|{st.st_size}|{int(st.st_mtime)}".encode()).hexdigest()[:10]
+    key = book_key(cbz)
     stem = os.path.splitext(os.path.basename(cbz))[0]
     base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
     return os.path.join(base, "build-cbz-summary", f"{stem}-{key}")
@@ -90,6 +133,27 @@ def parse_args(argv):
     io_.add_argument("--fresh", action="store_true", help="discard earlier work for this book and start over")
     io_.add_argument("--clean", action="store_true",
                      help="delete the work folder after a finished run (it is kept by default, for --summary-only)")
+
+    ci = ap.add_argument_group("ComicInfo.xml")
+    ci.add_argument("--write-comicinfo", action="store_true",
+                    help="also write synopsis, cast and characters into the book's ComicInfo.xml")
+    ci.add_argument("--comicinfo-only", action="store_true",
+                    help="only write ComicInfo.xml, from the work folder of a finished run (no model)")
+    ci.add_argument("--dry-run", action="store_true", help="with the above: show the changes, write nothing")
+
+    tg = ap.add_argument_group("tags (from a fixed vocabulary)")
+    tg.add_argument("--vocabulary", help="the tag vocabulary, JSON (default: [tags] vocabulary in the config)")
+    tg.add_argument("--suggest-tags", action="store_true",
+                    help="find the vocabulary's tags in the book and show what would change (writes WORK/tags.json)")
+    tg.add_argument("--write-tags", action="store_true",
+                    help="also write the tags into ComicInfo.xml: normalized, found tags added, implications added")
+    tg.add_argument("--remove-tags", action="store_true",
+                    help="also remove tags the pages plainly contradict (implies --write-tags)")
+    tg.add_argument("--tags-min-confidence", choices=["certain", "likely"], default="certain",
+                    help="add found tags at this confidence or above (default certain)")
+    tg.add_argument("--tags-only", action="store_true",
+                    help="only the tag pass, from the work folder of a finished run (shows; writes with --write-tags)")
+    tg.add_argument("--retag", action="store_true", help="ask the model again even if WORK/tags.json still applies")
 
     run = ap.add_argument_group("what to run")
     run.add_argument("--summary-only", action="store_true",
@@ -115,6 +179,15 @@ def parse_args(argv):
     magi.add_argument("--no-magi", action="store_true", help="read the pages unmarked (faster, less accurate)")
     magi.add_argument("--threads", type=int, help="CPU threads for the detector")
     magi.add_argument("--device", default="cpu", help="torch device for the detector (default cpu)")
+
+    sh = ap.add_argument_group("shared machines")
+    sh.add_argument("--share", choices=["always", "free-slot"],
+                    help="free-slot: before each request, wait until the server can hold this model "
+                         "without evicting another (default from [llm] share, else always)")
+    sh.add_argument("--min-free-memory", type=float, metavar="GIB",
+                    help="stop (exit 75, resumable) when this machine has less memory available")
+    sh.add_argument("--content-check", action="store_true",
+                    help="flag books whose sexual content may involve a character under 18: write nothing, exit 3")
 
     ap.add_argument("--config", action="append", default=[], help="extra config file (TOML), may repeat")
     return ap.parse_args(argv)
@@ -204,6 +277,174 @@ def write(path, text):
     print(f"wrote {path}", file=sys.stderr)
 
 
+TAG_SYSTEM = """You tag manga from machine-made screenplays, using only a given list of tags.
+You reply with JSON only, never with advice or questions."""
+
+
+def llm_args(a, cfg):
+    llm = cfg["llm"]
+    url, model = a.url or llm.get("url"), a.model or llm.get("model")
+    if not (url and model):
+        raise SystemExit("no model configured: set [llm] url and model, or pass --url and --model")
+    key_file = a.key_file or llm.get("api_key_file")
+    key = os.environ.get("LEMONADE_API_KEY") or (open(key_file).read().strip() if key_file else "")
+    return argparse.Namespace(url=url, model=model, key=key, temperature=0.2, json_mode=False,
+                              thinking=a.thinking, thinking_budget=16000, timeout=a.timeout)
+
+
+def json_caller(args, system=TAG_SYSTEM):
+    import time
+    import urllib.error
+
+    def call(prompt, what):
+        for attempt in range(3):
+            try:
+                out, _, _ = screenplay.chat(args, [{"role": "system", "content": system},
+                                                   {"role": "user", "content": prompt}], 6000)
+                return screenplay.parse_json(out)
+            except (ValueError, KeyError) as e:
+                print(f"  bad JSON in {what} (try {attempt + 1}): {e}", file=sys.stderr)
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+                print(f"  {what} request failed (try {attempt + 1}): {e!r}", file=sys.stderr)
+                time.sleep(60 * (attempt + 1))
+        raise SystemExit(f"{what} failed")
+    return call
+
+
+def file_sha(*paths):
+    h = hashlib.sha256()
+    for path in paths:
+        with open(path, "rb") as f:
+            h.update(f.read())
+    return h.hexdigest()[:12]
+
+
+CHECK_SYSTEM = """You check machine-made manga summaries for one question and reply with JSON only."""
+
+
+def set_gate(a, cfg):
+    """The guard for every model request; returns it (or None without a model configured)."""
+    llm = cfg["llm"]
+    url, model = a.url or llm.get("url"), a.model or llm.get("model")
+    share = a.share or llm.get("share") or "always"
+    min_free = a.min_free_memory if a.min_free_memory is not None else float(llm.get("min_free_memory_gib") or 0)
+    screenplay.BEFORE_REQUEST = None
+    if not (url and model):
+        return None
+    gate = guard.Gate(url, model, llm_args(a, cfg).key, share=share, min_free_gib=min_free)
+    screenplay.BEFORE_REQUEST = gate
+    return gate
+
+
+def check_content(a, cfg, work, summary):
+    """Run the content check (cached in WORK/content-check.json); exit 3 if the book is flagged."""
+    sha = file_sha(os.path.join(work, "summary.json"))
+    path = os.path.join(work, "content-check.json")
+    result = None
+    if os.path.exists(path):
+        with open(path) as f:
+            result = json.load(f)
+    if not result or result.get("summary_sha") != sha:
+        args = llm_args(a, cfg)
+        result = guard.content_check(summary, screenplay.cast_line(screenplay.named_cast(summary.get("cast") or {})),
+                                     json_caller(args, CHECK_SYSTEM))
+        result.update(summary_sha=sha, model=args.model, date=datetime.date.today().isoformat())
+        with open(path, "w") as f:
+            json.dump(result, f, indent=1)
+    if result["flagged"]:
+        print(f"content check: FLAGGED ({result['minor']}): {result['reason']} pp. {result['pages']}; "
+              "nothing was written about this book", file=sys.stderr)
+        raise SystemExit(guard.EXIT_FLAGGED)
+    print("content check: ok", file=sys.stderr)
+
+
+def run_tags(a, cfg, work, summary, named):
+    """(plan, found): the tags the model finds (cached in WORK/tags.json) and the new values."""
+    path = a.vocabulary or cfg["tags"].get("vocabulary")
+    if not path:
+        raise SystemExit("no tag vocabulary: set [tags] vocabulary in the config, or pass --vocabulary")
+    try:
+        vocab = tags.load_vocab(path)
+    except (OSError, tags.VocabularyError) as e:
+        raise SystemExit(f"tag vocabulary: {e}")
+    fields = {f: tags.split_values(comicinfo.current(comicinfo.read(a.input)).get(f)) for f in tags.FIELDS}
+    existing = tags.normalize(vocab, fields)["canonical"]
+    summary_sha = file_sha(os.path.join(work, "summary.json"), os.path.join(work, "pages.jsonl"))
+    cache = os.path.join(work, "tags.json")
+    cached = None
+    if os.path.exists(cache) and not a.retag:
+        with open(cache) as f:
+            cached = json.load(f)
+    if tags.reusable(cached, vocab, summary_sha, existing):
+        found = cached
+        print("tags: reusing the model's earlier answer (WORK/tags.json)", file=sys.stderr)
+    else:
+        args = llm_args(a, cfg)
+        index = summary.get("index") or {}
+        found = tags.find(vocab, existing, index.get("synopsis"),
+                          screenplay.cast_line(screenplay.named_cast(summary.get("cast") or {})), named,
+                          screenplay.render, json_caller(args),
+                          chunk_chars=int(cfg["tags"].get("chunk_chars", tags.CHUNK_CHARS)))
+        found.update(vocabulary=path, vocabulary_version=vocab["version"], vocabulary_sha=vocab["sha"],
+                     summary_sha=summary_sha, model=args.model, date=datetime.date.today().isoformat())
+        with open(cache, "w") as f:
+            json.dump(found, f, indent=1, ensure_ascii=False)
+    detected = tags.detect(vocab, page_sizes(a.input))
+    if detected:
+        found = dict(found, present={**(found.get("present") or {}), **detected})
+    change = tags.plan(vocab, fields, found, a.tags_min_confidence, remove_contradicted=a.remove_tags)
+    change["vocabulary_version"] = vocab["version"]
+    change["before"] = fields
+    verb = "would" if (a.dry_run or not a.write_tags) else "will"
+    for line in tags.report(change, found, verb) or ["tags: nothing to change"]:
+        print(f"tags: {line}", file=sys.stderr)
+    return change, found
+
+
+def page_sizes(cbz):
+    """[(label, width, height)] of the book's pages, from the image headers only."""
+    from PIL import Image
+    out = []
+    with zipfile.ZipFile(cbz) as zf:
+        for name in screenplay.list_pages(zf):
+            try:
+                with zf.open(name) as f, Image.open(f) as im:
+                    out.append((screenplay.page_label(name), *im.size))
+            except (OSError, ValueError):
+                continue
+    return out
+
+
+def tag_note(old_note, change):
+    """The tags part of the Notes line: what this tool has added and removed, over all runs."""
+    m = re.search(r"\| tags vocab \S+: added (.*?); removed (.*)$", old_note or "")
+    prev_added = [t for t in tags.split_values(m.group(1)) if t != "-"] if m else []
+    prev_removed = [t for t in tags.split_values(m.group(2)) if t != "-"] if m else []
+    final = set(change["tags"])
+    added = [t for t in dict.fromkeys(prev_added + change["added"] + change["implied"]) if t in final]
+    removed = [t for t in dict.fromkeys(prev_removed + change["removed"] + change["dropped"]) if t not in final]
+    return (f"| tags vocab {change['vocabulary_version']}: added {', '.join(added) or '-'}; "
+            f"removed {', '.join(removed) or '-'}")
+
+
+def update_comicinfo(a, cfg, summary, named, change=None):
+    """Write the summary (summary None: leave it) and, with change, the planned Tags and Genre."""
+    model = a.model or cfg["llm"].get("model") or "?"
+    note = f"v{VERSION} {datetime.date.today().isoformat()} model={model}"
+    old_note = comicinfo.note_of(comicinfo.read(a.input))
+    if change is not None:
+        note += " " + tag_note(old_note, change)
+    elif "| tags " in old_note:
+        note += " " + old_note[old_note.index("| tags "):]
+    changes = comicinfo.write(a.input, summary, named, note, dry_run=a.dry_run,
+                              tags=change["fields"] if change is not None else None)
+    verb = "would change" if a.dry_run else "changed"
+    if not changes:
+        print("ComicInfo.xml: already up to date", file=sys.stderr)
+    for field, (old, new) in changes.items():
+        print(f"ComicInfo.xml {verb} {field}:\n  - {old!r}\n  + {new!r}", file=sys.stderr)
+
+
 def main(argv=None):
     a = parse_args(argv)
     if not os.path.isfile(a.input):
@@ -215,17 +456,28 @@ def main(argv=None):
     os.makedirs(work, exist_ok=True)
     print(f"work folder: {work}", file=sys.stderr)
 
-    if a.summary_only and not os.path.exists(os.path.join(work, "summary.json")):
-        raise SystemExit(f"--summary-only needs a finished run in {work}")
-    magi_path = None if a.summary_only else run_magi(a, cfg, work)
-    screenplay.main(screenplay_argv(a, cfg, work, magi_path))
+    for flag in ("summary_only", "comicinfo_only", "tags_only"):
+        if getattr(a, flag) and not os.path.exists(os.path.join(work, "summary.json")):
+            raise SystemExit(f"--{flag.replace('_', '-')} needs a finished run in {work}")
+    gate = set_gate(a, cfg)
+    reuse = a.comicinfo_only or a.tags_only
+    if not reuse:
+        if gate:
+            gate.check_memory()
+        magi_path = None if a.summary_only else run_magi(a, cfg, work)
+        screenplay.main(screenplay_argv(a, cfg, work, magi_path))
 
     with open(os.path.join(work, "summary.json")) as f:
         summary = json.load(f)
     with open(os.path.join(work, "pages.jsonl")) as f:
         named = [json.loads(line) for line in f]
-    with open(os.path.join(work, "screenplay.md")) as f:
-        write(a.output or os.path.splitext(a.input)[0] + ".md", f.read())
+    if a.content_check or cfg["check"].get("content"):
+        if not (summary.get("index") or {}).get("synopsis"):
+            raise SystemExit("the content check needs the story summary: run with --summary-only first")
+        check_content(a, cfg, work, summary)
+    if a.output or not reuse:
+        with open(os.path.join(work, "screenplay.md")) as f:
+            write(a.output or os.path.splitext(a.input)[0] + ".md", f.read())
     if a.cast:
         write(a.cast, cast_markdown(summary, named))
     if a.summary:
@@ -237,6 +489,17 @@ def main(argv=None):
     if a.json:
         doc = dict(summary, cast=screenplay.named_cast(summary.get("cast") or {}), pages=named)
         write(a.json, json.dumps(doc, indent=1, ensure_ascii=False))
+    a.write_tags = a.write_tags or a.remove_tags
+    change = None
+    if a.suggest_tags or a.write_tags or a.tags_only:
+        if not (summary.get("index") or {}).get("synopsis"):
+            raise SystemExit("tags need the story summary: run with --summary-only first")
+        change, _ = run_tags(a, cfg, work, summary, named)
+    write_info = a.write_comicinfo or a.comicinfo_only
+    if a.write_tags and not write_info and change["fields"] == change["before"]:
+        print("ComicInfo.xml: tags already up to date", file=sys.stderr)
+    elif write_info or a.write_tags:
+        update_comicinfo(a, cfg, summary if write_info else None, named, change if a.write_tags else None)
     if summary.get("index_error"):
         print(f"warning: the story summary failed ({summary['index_error']}); "
               "rerun with --summary-only to retry it", file=sys.stderr)
