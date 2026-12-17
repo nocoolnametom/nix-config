@@ -162,7 +162,8 @@ in
 
     virtualisation.arion.projects.tubearchivist.settings.services = {
       es.service = {
-        image = "elastic/elasticsearch:8.14.3";
+        # TubeArchivist v0.6 runs on ES 9.5; an 8.x index has to reach 8.19 before 9.x opens it.
+        image = "elastic/elasticsearch:8.19.26";
         container_name = "arion-tubearchivist-es";
         labels."org.nix-config.managed-by" = "arion: change it in nix-config, not here";
         environment = {
@@ -192,7 +193,7 @@ in
       };
 
       tubearchivist.service = {
-        image = "bbilly1/tubearchivist:v0.5.12"; # v0.6 needs Elasticsearch 8.19 then 9.5 first
+        image = "bbilly1/tubearchivist:v0.5.12"; # v0.6 goes with Elasticsearch 9.5
         container_name = "arion-tubearchivist";
         labels."org.nix-config.managed-by" = "arion: change it in nix-config, not here";
         ports = [ "${toString cfg.port}:8000" ];

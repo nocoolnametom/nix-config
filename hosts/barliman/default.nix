@@ -70,6 +70,8 @@ in
     "hosts/common/optional/llama-cpp-bleeding.nix" # all llama.cpp builds on master's source, for Qwen 4 (temporary)
     "hosts/common/optional/llmfit.nix" # LLM fit estimates, told the real GPU limit
     "hosts/common/optional/image-prompt-loop.nix" # ComfyUI/InvokeAI prompt refinement with vision models
+    "hosts/common/optional/manga-photo.nix" # manga pages rebuilt as photorealistic comics on ComfyUI
+    "hosts/common/optional/build-cbz-summary.nix" # CBZ comics into searchable screenplays (Magiv3 + bill's vision model)
     # "hosts/common/optional/inkling-2-mini.nix" # TODO: Re-enable once nixpkgs catches up to llama.cpp b12600+ and strata 0.2.20+
 
     #################### Users to Create ####################
@@ -85,7 +87,6 @@ in
   programs.image-prompt-loop.users = [ "hermes" ];
   programs.image-prompt-loop.jobsDir = "/var/lib/hermes/image-jobs";
   programs.image-prompt-loop.jobsDirOwner = "hermes";
-
   # Native OIDC login through Kanidm (Authentik retires with cirdan).
   services.ssoProvider.openwebui = "kanidm-oidc";
   services.obscuraWebLoader.enable = true;

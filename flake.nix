@@ -14,6 +14,8 @@
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixos-unstable"; # base of the "unstable" hosts; also see 'unstable-packages' overlay at 'overlays/default.nix"
     nixpkgs-master.url = "github:NixOS/nixpkgs/master"; # also see 'bleeding-packages' overlay at 'overlays/default.nix"
     nixpkgs-old.url = "github:NixOS/nixpkgs/nixos-26.05";
+    # Only for pkgs/build-cbz-summary: Magiv3's model code needs transformers 4.x.
+    nixpkgs-2411.url = "github:NixOS/nixpkgs/nixos-24.11";
 
     impermanence.url = "github:nix-community/impermanence";
 

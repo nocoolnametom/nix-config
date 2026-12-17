@@ -1,0 +1,98 @@
+"""Unit tests for screenplay.py: the compact answer parser and character naming.
+
+Run (offline, needs only Python 3 and Pillow):
+  nix shell --impure --expr "(import <nixpkgs> {}).python3.withPackages (p: [ p.pillow ])" -c python3 -I pkgs/build-cbz-summary/screenplay.test.py
+"""
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from screenplay import cluster_names, name_key, parse_compact, resolve_names  # noqa: E402
+
+# ---------- compact answer parser ----------
+ans = """```
+=PAGE 07 story
+CHAPTER The Price of Life
+PEOPLE A=C1 B=C2
+PANEL kitchen, morning | C1 C2
+C1 holds up a jar
+while C2 coughs.
+T1 C1 shout: THIS IS SO YUMMY, CHIYO!
+T2 C2? speech: ...huh? Wait: what?
+- NARRATION narration: Later that day
+SFX ゴホッ (goho: cough) / THUD
+T3 SFX: Squeeze
+T4 NARRATION sfx: Twitch
+NAME addressed CHIYO who=C2 by=C1 | THIS IS SO YUMMY, CHIYO!
+NAME credit Shikkarimono no Takashi-kun who=- by=-
+=PAGE 08 credits
+PANEL page text |
+- UNKNOWN sign: END
+=CAST C2 | short dark hair, slim | childhood friend
+=STORY C2 pranks C1 with a fake label.
+```"""
+d = parse_compact(ans)
+p7, p8 = d["pages"]
+assert p7["page"] == "07" and p7["chapter_title"] == "The Price of Life" and p7["people"] == {"A": "C1", "B": "C2"}
+pan = p7["panels"][0]
+assert pan["characters"] == ["C1", "C2"] and pan["description"] == "C1 holds up a jar while C2 coughs.", pan
+assert [x["speaker"] for x in pan["dialogue"]] == ["C1", "C2?", "NARRATION"], pan["dialogue"]
+assert pan["dialogue"][1]["text"] == "...huh? Wait: what?" and pan["dialogue"][2]["t"] is None
+assert pan["sfx"] == ["ゴホッ (goho: cough)", "THUD", "Squeeze", "Twitch"], pan["sfx"]
+assert all("Squeeze" not in d["text"] for d in pan["dialogue"])
+ne = p7["name_evidence"]
+assert ne[0] == {"kind": "addressed", "name": "CHIYO", "who": "C2", "speaker": "C1", "quote": "THIS IS SO YUMMY, CHIYO!"}, ne
+assert ne[1]["kind"] == "credit" and ne[1]["name"] == "Shikkarimono no Takashi-kun" and ne[1]["who"] is None
+assert p8["kind"] == "credits" and p8["panels"][0]["dialogue"][0]["text"] == "END"
+assert d["cast_updates"] == [{"id": "C2", "look": "short dark hair, slim", "role": "childhood friend"}]
+assert d["story_so_far"].startswith("C2 pranks")
+try:
+    parse_compact("I can't help with that.")
+    raise SystemExit("refusal should not parse")
+except ValueError:
+    pass
+# Labels written without a speaker are still text lines, not description.
+d = parse_compact("""=PAGE 03 story
+PANEL kitchen | C1
+C1 holds up a jar.
+T7 sign: CHOPSTICKS (RECYCLED BAMBOO)
+T8 narration: Two tablespoons of soy sauce
+T9 C1 speech: Done!""")
+pan = d["pages"][0]["panels"][0]
+assert [(x["speaker"], x["type"], x["text"]) for x in pan["dialogue"]] == [
+    ("NARRATION", "sign", "CHOPSTICKS (RECYCLED BAMBOO)"), ("NARRATION", "narration", "Two tablespoons of soy sauce"),
+    ("C1", "speech", "Done!")], pan["dialogue"]
+assert pan["description"] == "C1 holds up a jar.", pan["description"]
+
+# A panel with nobody in it is written "| -": no character named "-".
+d = parse_compact("""=PAGE 04 story
+PANEL empty street | -
+Rain falls on an empty street.""")
+assert d["pages"][0]["panels"][0]["characters"] == [], d["pages"][0]["panels"][0]
+
+# ---------- character names ----------
+c = cluster_names(["EDWARD ELRIC", "ALPHONSE ELRIC", "EDWARD", "ALPHONSE", "ELRIC", "KUKI RISA", "RISA", "KUKI",
+                   "NAGESHI TOMOYA", "TOMO", "ED"])
+assert c["EDWARD"] == "EDWARD ELRIC" and c["ALPHONSE"] == "ALPHONSE ELRIC", c
+assert c["EDWARD ELRIC"] != c["ALPHONSE ELRIC"], c
+assert c["ELRIC"] is None, c
+assert c["RISA"] == c["KUKI"] == "KUKI RISA", c
+assert c["TOMO"] == "NAGESHI TOMOYA", c
+assert name_key("Al-phonse Elric") == "ALPHONSE ELRIC" and name_key("Tomoya-kun") == "TOMOYA", name_key("Tomoya-kun")
+assert name_key("Hanako-neeeee!") == "HANAKO", name_key("Hanako-neeeee!")
+assert name_key("Hanako-nee") == "HANAKO"
+assert name_key("HANAKO- NEE'S") == "HANAKO", name_key("HANAKO- NEE'S")
+assert name_key("Shiori's") == "SHIORI"
+
+# An author credit filed as self_intro with no speaker must not name C1.
+ev = lambda kind, name, who, by: {"kind": kind, "name": name, "who": who, "speaker": by, "quote": ""}
+pages = [{"page": "01", "name_evidence": [ev("self_intro", "MINAMINO SAZAN", "C1", None),
+                                          ev("addressed", "HANAKO-NEE", "C1", "C2"),
+                                          ev("addressed", "TARO", "C2", "C1")]},
+         {"page": "03", "name_evidence": [ev("addressed", "HANAKO-NEE", "C1", "C2")]}]
+assigned, _ = resolve_names(pages)
+assert assigned == {"C1": "HANAKO", "C2": "TARO"}, assigned
+# A real self-introduction (the speaker is the person named) keeps its weight.
+assigned, _ = resolve_names([{"page": "01", "name_evidence": [ev("self_intro", "HITAKE", "C1", "C1")]}])
+assert assigned == {"C1": "HITAKE"}, assigned
+print("ok")

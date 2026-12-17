@@ -993,10 +993,10 @@
         ]
       },
       "locked": {
-        "lastModified": 1797510508,
-        "narHash": "sha256-WyHPwIb4KgAke48viKbxKhnQcjt/hByJ9jKBugJU77s=",
+        "lastModified": 1797516909,
+        "narHash": "sha256-mQEokClRXC8EK21BShGzjd56NPDvZc+KbgMlFaOfckw=",
         "ref": "main",
-        "rev": "a89f12437f098952a8416ab38761b6a45247c69f",
+        "rev": "09c0fc8fef75c5f0c52b77f2d6d3f542cd672d30",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@github.com/nocoolnametom/my-sd-models.git"
@@ -1202,6 +1202,22 @@
       "original": {
         "owner": "nixos",
         "ref": "nixpkgs-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "nixpkgs-2411": {
+      "locked": {
+        "lastModified": 1751274312,
+        "narHash": "sha256-/bVBlRpECLVzjV19t5KMdMFWSwKLtb5RyXdjz3LJT+g=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "50ab793786d9de88ee30ec4e4c24fb4236fc2674",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixos-24.11",
         "repo": "nixpkgs",
         "type": "github"
       }
@@ -1642,6 +1658,7 @@
         "nixified-ai": "nixified-ai",
         "nixos-avf": "nixos-avf",
         "nixpkgs": "nixpkgs_7",
+        "nixpkgs-2411": "nixpkgs-2411",
         "nixpkgs-master": "nixpkgs-master",
         "nixpkgs-old": "nixpkgs-old",
         "nixpkgs-stable": "nixpkgs-stable",
