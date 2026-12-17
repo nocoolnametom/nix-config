@@ -75,16 +75,17 @@ in
       type = lib.types.int;
       default = 1000;
       description = ''
-        Numeric owner for downloaded media and the cache (TA's HOST_UID).
-        Numeric because NixOS user uids are often auto-assigned, i.e. not
-        known at evaluation time.
+        Numeric user the TubeArchivist container runs as, so the owner of
+        downloaded media and the cache. Numeric because NixOS user uids are
+        often auto-assigned, i.e. not known at evaluation time. Existing files
+        must already belong to it: TA (v0.6+) does not chown them.
       '';
     };
 
     gid = lib.mkOption {
       type = lib.types.int;
       default = 100; # `users`
-      description = "Numeric group for downloaded media and the cache (TA's HOST_GID).";
+      description = "Numeric group the TubeArchivist container runs as (see uid).";
     };
 
     port = lib.mkOption {
@@ -162,8 +163,8 @@ in
 
     virtualisation.arion.projects.tubearchivist.settings.services = {
       es.service = {
-        # TubeArchivist v0.6 runs on ES 9.5; an 8.x index has to reach 8.19 before 9.x opens it.
-        image = "elastic/elasticsearch:8.19.26";
+        # An 8.x index has to pass through 8.19 before 9.x opens it.
+        image = "elastic/elasticsearch:9.5.8";
         container_name = "arion-tubearchivist-es";
         labels."org.nix-config.managed-by" = "arion: change it in nix-config, not here";
         environment = {
@@ -193,14 +194,14 @@ in
       };
 
       tubearchivist.service = {
-        image = "bbilly1/tubearchivist:v0.5.12"; # v0.6 goes with Elasticsearch 9.5
+        image = "bbilly1/tubearchivist:v0.6.1";
         container_name = "arion-tubearchivist";
+        # Since v0.6 TA no longer chowns its files; it writes as this user.
+        user = "${uid}:${gid}";
         labels."org.nix-config.managed-by" = "arion: change it in nix-config, not here";
         ports = [ "${toString cfg.port}:8000" ];
         environment = {
           TZ = config.time.timeZone;
-          HOST_UID = uid;
-          HOST_GID = gid;
           ES_URL = "http://es:9200";
           REDIS_CON = "redis://host.docker.internal:${toString redisPort}";
           TA_USERNAME = configVars.username;
