@@ -300,6 +300,9 @@ in
 
   services.hermes-system = {
     enable = true;
+    # Main profile reads open-webui/lemond (and any unit) journals for incident triage;
+    # see the module's journalAccess option for the trade-off.
+    journalAccess = true;
     # Released cards start on their own, one at a time, when the board is idle.
     autoDispatch.enable = true;
     # The Index 01 ring profile's own .env (home/tdoggett/common/optional/hermes/profiles/ring.nix)

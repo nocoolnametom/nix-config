@@ -352,6 +352,30 @@ in
       description = "Upstream's default services.hermes-agent.stateDir; HERMES_HOME is its .hermes.";
     };
 
+    journalAccess = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Let the service user read the systemd journal (group systemd-journal):
+        what an incident triage needs to read each hop's logs. Least-privilege
+        trade-off, accepted here deliberately:
+          - what it becomes readable: the journal of every unit on the host,
+            not just the services Hermes is asked about. There is no per-unit
+            read-only mechanism in stock systemd, so the group is the only
+            choice short of a wrapper script with no room for the journal it
+            wraps. Journal lines can carry whatever a service logs; the service
+            runs as one user on a single-user homelab host, and the journal is
+            the one log source the main profile is asked to reason over.
+          - what it does NOT become: no write or restart rights (journalctl
+            is read-only; it grants no systemctl verb), and no access to
+            service data directories (/var/lib/open-webui and friends stay
+            owner-only). The wrapper alternative would need its own rule for
+            every unit and still reads the same journal, so the extra work
+            buys no real restriction without a write-capable tool anyway.
+        Only enable where the main profile answers "why did X fail" questions.
+      '';
+    };
+
     profileEnvTemplates = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
       default = { };
@@ -589,6 +613,10 @@ in
         };
 
         users.users.${cfg.fromUser}.extraGroups = [ group ];
+
+        # Read-only journal access for incident triage; see journalAccess above.
+        # `user` is the service user, not fromUser.
+        users.users.${user}.extraGroups = lib.mkIf cfg.journalAccess [ "systemd-journal" ];
 
         # The main profile answers from the repos with `nix eval`; an allowed
         # (not trusted) user of the daemon, like agent-worker.
