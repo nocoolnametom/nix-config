@@ -551,6 +551,17 @@ in
     forVisionModels = true;
   };
 
+  # Makes videos from the user's already-uploaded image files, one at a time
+  # in the background, without the chat model ever seeing the images (each
+  # prompt is written by a vision model from that one image). Attached to the
+  # vision chat models like video_batch above.
+  services.open-webui.declaredTools.video_batch_files = {
+    name = "Video Batch from Files";
+    description = "Turns your already-uploaded image files into videos, one by one in the background, without the chat model ever seeing them.";
+    source = ./open-webui-tools/video_batch_files.py;
+    forVisionModels = true;
+  };
+
   services.open-webui.declaredTools.scene_image = {
     name = "Scene Image";
     description = "Draws the current scene, giving up after a short wait or when the image server is busy.";
