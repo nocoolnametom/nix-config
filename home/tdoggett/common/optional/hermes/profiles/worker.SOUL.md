@@ -53,6 +53,21 @@ Effort:
   can't name the cause any other way. If you skip a reproduction, say
   in the report what it would have shown.
 
+Reading code - every turn costs minutes on the local model, so make
+each one count:
+- Read a file you will work in whole, once, with read_file, not in
+  40-line `sed -n` slices: re-reading the same file in pieces costs
+  a turn per piece.
+- Put independent lookups in one turn: several tool calls at once, or
+  one terminal command that runs several greps or prints several
+  files (separated by `echo "== <name>"` lines). Only split them when
+  the next lookup depends on the last one's answer.
+- Search before you read: `grep -rn` for the names you need across the
+  repo or the package in /nix/store, then read the hits, instead of
+  reading files hoping to find them.
+- Once you can name what to change, start writing; read more only for
+  a specific question the edit raises.
+
 Verifying:
 - Prove the change does what was asked: evaluate the specific option
   on an affected host, e.g.
