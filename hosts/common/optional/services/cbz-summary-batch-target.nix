@@ -2,10 +2,13 @@
 #
 #  cbz-summary-batch-target - the account cbz-summary-batch logs in to
 #
-#  On the host holding the CBZ library. The batch service on the agent host
+#  On the host holding the CBZ library. The batch service on the batch host
 #  (hosts/common/optional/services/cbz-summary-batch.nix) lists books with
-#  `find`, copies them out with `cat`, and puts updated ones back (a
-#  temporary file beside the book, then `mv`), all over SSH as this account.
+#  `find`, copies them and their sidecar files out with `cat` and `tar`, and
+#  puts updated books and new sidecar files back (a temporary file beside
+#  each, then `mv`), all over SSH as this account. Its roots must be the
+#  writable library path (on feanor the Syncthing folder, not the read-only
+#  bind at /var/lib/kavitan-library).
 #
 #  The account gets, by construction:
 #   - login only with the batch key, only from the batch host's address, and
@@ -54,8 +57,8 @@ in
     };
     allowFrom = lib.mkOption {
       type = lib.types.nonEmptyListOf lib.types.str;
-      default = [ configVars.networking.subnets.barliman.ip ];
-      defaultText = lib.literalExpression "[ configVars.networking.subnets.barliman.ip ]";
+      default = [ configVars.networking.subnets.bill.ip ];
+      defaultText = lib.literalExpression "[ configVars.networking.subnets.bill.ip ]";
       description = "Addresses the batch service may log in from.";
     };
     groups = lib.mkOption {

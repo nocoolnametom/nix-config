@@ -2,8 +2,11 @@
 
 A temporary folder plays the remote library; the fake ssh runs each remote command there
 with bash, and the fake tools act on the book's name: "flag" is flagged by the content check
-(exit 3), "broken" fails, "lowmem" stops for memory (exit 75), "conflict" has its original
-changed while it is processed. Offline; needs bash, coreutils and findutils.
+(exit 3), "broken" fails in the screenplay stage and "magifail" in the magiv stage, "lowmem"
+stops for memory (exit 75), "conflict" has its original changed while it is processed. The fake
+build-cbz-summary writes sidecars beside the book as the real one does with --sidecars (and the
+screenplay stage fails if the book's .magiv file is not there). Offline; needs bash, coreutils,
+findutils and tar.
 
 Run:
   python3 -I pkgs/cbz-summary-batch/cbz_summary_batch.test.py
@@ -12,6 +15,7 @@ import io
 import json
 import os
 import shutil
+import sqlite3
 import stat
 import sys
 import tempfile
@@ -32,22 +36,42 @@ exec bash -c "${args[$((i+1))]}"
 FAKE_BUILD = """#!PYTHON
 import json, os, sys, zipfile
 a = sys.argv[1:]
-book, js = a[a.index("-i") + 1], a[a.index("--json") + 1]
+book = a[a.index("-i") + 1]
 name = os.path.basename(book)
+stem, folder = os.path.splitext(name)[0], os.path.dirname(book)
+side = {k: os.path.join(folder, d, stem + ext) for k, d, ext in
+        (("magiv", ".magiv", ".json"), ("json", ".screenplay", ".json"), ("md", ".screenplay", ".md"))}
 work = os.path.join(os.environ["XDG_CACHE_HOME"], "build-cbz-summary", name)
 os.makedirs(work, exist_ok=True)
 print(f"work folder: {work}", file=sys.stderr)
 with open(os.environ["ARGS_LOG"], "a") as f:
     f.write(json.dumps(a) + "\\n")
+assert "--sidecars" in a, a
+if "lowmem" in name:
+    sys.exit(75)
+def put(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    open(path, "w").write(text)
+if "--magi-only" in a:
+    if "magifail" in name:
+        print("detector crashed", file=sys.stderr)
+        sys.exit(1)
+    if not os.path.exists(side["magiv"]):
+        put(side["magiv"], json.dumps({"book": name, "pages": []}))
+    sys.exit(0)
+if not os.path.exists(side["magiv"]):
+    print("no .magiv file", file=sys.stderr)
+    sys.exit(1)
 if "flag" in name:
+    for p in side.values():
+        if os.path.exists(p):
+            os.remove(p)
     print("content check: FLAGGED (unclear): an age is not given pp. 3", file=sys.stderr)
     sys.exit(3)
 if "broken" in name:
     print("    ^^^^^^^^", file=sys.stderr)
     print("model unreachable", file=sys.stderr)
     sys.exit(1)
-if "lowmem" in name:
-    sys.exit(75)
 if "conflict" in name:
     with open(os.path.join(os.environ["LIBRARY"], "Manga", name), "ab") as f:
         f.write(b"edited elsewhere")
@@ -58,6 +82,9 @@ with zipfile.ZipFile(book, "w") as zo:
         if i.filename == "ComicInfo.xml":
             data = data.replace(b"</ComicInfo>", b"<Characters>Ann</Characters></ComicInfo>")
         zo.writestr(i, data)
+put(side["json"], json.dumps({"source": name}))
+put(side["md"], "# " + name)
+js = a[a.index("--json") + 1]
 json.dump({"source": name}, open(js, "w"))
 """
 
@@ -88,7 +115,8 @@ def info(path):
 def main():
     tmp = tempfile.mkdtemp(prefix="cbz-summary-batch-test-")
     lib, state, bin_ = (os.path.join(tmp, d) for d in ("library", "state", "bin"))
-    os.makedirs(os.path.join(lib, "Manga", "sub"))
+    manga = os.path.join(lib, "Manga")
+    os.makedirs(os.path.join(manga, "sub"))
     os.makedirs(bin_)
     for name, text in (("ssh", FAKE_SSH), ("build-cbz-summary", FAKE_BUILD), ("normalize-cbz-tags", FAKE_NORMALIZE)):
         p = os.path.join(bin_, name)
@@ -97,85 +125,170 @@ def main():
         os.chmod(p, 0o755)
     os.environ.update(PATH=bin_ + os.pathsep + os.environ.get("PATH", ""), LIBRARY=lib,
                       ARGS_LOG=os.path.join(tmp, "args.jsonl"))
-    names = ["a-ok.cbz", "b-flag.cbz", "c-broken.cbz", "d-conflict.cbz", "z-lowmem.cbz"]
+    names = ["a-ok.cbz", "b-flag.cbz", "c-broken.cbz", "d-conflict.cbz", "e-magifail.cbz", "z-lowmem.cbz"]
     for n in names:
-        make_book(os.path.join(lib, "Manga", n))
-    make_book(os.path.join(lib, "Manga", "sub", "k ok's (1).cbz"))  # spaces and quotes in the name
-    make_book(os.path.join(lib, "Manga", ".hidden.cbz"))
-    open(os.path.join(lib, "Manga", "notes.txt"), "w").close()
-    os.chmod(os.path.join(lib, "Manga", "a-ok.cbz"), 0o640)
-    originals = {n: open(os.path.join(lib, "Manga", n), "rb").read() for n in names}
+        make_book(os.path.join(manga, n))
+    make_book(os.path.join(manga, "sub", "k ok's (1).cbz"))  # spaces and quotes in the name
+    make_book(os.path.join(manga, ".hidden.cbz"))
+    open(os.path.join(manga, "notes.txt"), "w").close()
+    os.chmod(os.path.join(manga, "a-ok.cbz"), 0o640)
+    os.chmod(manga, 0o770)
+    originals = {n: open(os.path.join(manga, n), "rb").read() for n in names}
 
-    def config(mode, limit=0, min_free=0):
+    def config(mode, limit=0, min_free=0, sidecars="dry-run", min_gpu=0):
         path = os.path.join(tmp, f"{mode}.toml")
         with open(path, "w") as f:
-            f.write(f'[source]\nssh = "batch@library"\nroots = ["{lib}/Manga"]\n'
+            f.write(f'[source]\nssh = "batch@library"\nroots = ["{manga}"]\n'
                     f'[batch]\nstate_dir = "{state}"\nmode = "{mode}"\nlimit = {limit}\nmin_free_memory_gib = {min_free}\n'
+                    f'sidecars = "{sidecars}"\nmin_free_gpu_gib = {min_gpu}\n'
                     f'[tools]\nbuild_cbz_summary = "build-cbz-summary"\nbuild_args = ["--write-comicinfo", "--content-check"]\n'
+                    f'magiv_args = ["--device", "gpu"]\n'
                     f'normalize_cbz_tags = "normalize-cbz-tags"\nvocabulary = "v.json"\nrules = "r.json"\n')
         return path
 
-    def statuses():
+    def statuses(col="status"):
         db = batch.open_db(state)
-        return {os.path.basename(p): (s, a) for p, s, a in db.execute("SELECT path, status, attempts FROM books")}
+        att = "magiv_attempts" if col == "magiv" else "attempts"
+        return {os.path.basename(p): (s, a) for p, s, a in db.execute(f"SELECT path, {col}, {att} FROM books")}
 
-    # Report mode: everything is read, nothing is written back; it stops at the low-memory book.
-    assert batch.main(["--config", config("report")]) == batch.EXIT_LOW_MEMORY
+    def args_log():
+        return [json.loads(line) for line in open(os.environ["ARGS_LOG"])]
+
+    def dot_dirs(top):
+        return sorted(os.path.relpath(os.path.join(d, x), top) for d, ds, _ in os.walk(top) for x in ds
+                      if x.startswith("."))
+
+    def mirrored(*parts):
+        return os.path.join(state, "mirror", manga.lstrip("/"), *parts)
+
+    # Magiv stage, sidecars in a dry run: the mirror gets every .magiv file, the library none,
+    # and the dry-run list says what would be uploaded. It stops at the low-memory book.
+    assert batch.main(["--config", config("report"), "--stage", "magiv"]) == batch.EXIT_LOW_MEMORY
+    mg = statuses("magiv")
+    assert set(mg) == {*names, "k ok's (1).cbz"}, mg  # no dot files, no other files
+    assert mg["a-ok.cbz"] == ("done", 0) and mg["k ok's (1).cbz"] == ("done", 0), mg
+    assert mg["e-magifail.cbz"] == ("failed", 3) and mg["z-lowmem.cbz"] == ("pending", 0), mg
+    assert dot_dirs(lib) == [], dot_dirs(lib)
+    assert os.path.isfile(mirrored(".magiv", "a-ok.json"))
+    assert os.path.isfile(mirrored("sub", ".magiv", "k ok's (1).json"))
+    dry = [json.loads(line) for line in open(os.path.join(state, "sidecars-dry-run.jsonl"))]
+    assert ("put", os.path.join(manga, ".magiv", "a-ok.json")) in {(d["action"], d["file"]) for d in dry}, dry
+    assert not any("magifail" in d["file"] for d in dry), dry
+    assert all("--magi-only" in x and x[-2:] == ["--device", "gpu"] for x in args_log()), args_log()
+    assert not [f for _, _, fs in os.walk(os.path.join(state, "mirror")) for f in fs if f.endswith(".cbz")]
+    assert not os.path.exists(os.path.join(state, "cache", "build-cbz-summary", "a-ok.cbz")), "magiv work folder kept"
+
+    # Screenplay stage, report mode: only books with Magiv3 done; nothing is written back.
+    os.remove(os.environ["ARGS_LOG"])
+    assert batch.main(["--config", config("report")]) == 0
     st = statuses()
-    assert set(st) == {*names, "k ok's (1).cbz"}, st  # no dot files, no other files
     assert st["a-ok.cbz"] == ("reported", 0) and st["k ok's (1).cbz"] == ("reported", 0), st
     assert st["b-flag.cbz"] == ("flagged", 0) and st["c-broken.cbz"] == ("failed", 3), st
     assert st["d-conflict.cbz"] == ("reported", 0), st  # nothing to copy back in report mode
+    assert st["e-magifail.cbz"] == ("pending", 0) and st["z-lowmem.cbz"] == ("pending", 0), st
+    assert statuses("magiv")["b-flag.cbz"][0] == "skipped"
     note = batch.open_db(state).execute("SELECT note FROM books WHERE path LIKE '%c-broken.cbz'").fetchone()[0]
     assert note.startswith("build-cbz-summary exit 1: model unreachable\n"), note
-    assert st["z-lowmem.cbz"] == ("pending", 0), st
     for n in names:
         if n != "d-conflict.cbz":
-            assert open(os.path.join(lib, "Manga", n), "rb").read() == originals[n], n
+            assert open(os.path.join(manga, n), "rb").read() == originals[n], n
+    assert dot_dirs(lib) == [], dot_dirs(lib)
     report = [json.loads(line) for line in open(os.path.join(state, "report.jsonl"))]
     ok = next(r for r in report if r["path"].endswith("a-ok.cbz"))
     assert ok["written"] is False and ok["changes"]["Tags"] == ["busty", "Busty"], ok
     assert ok["changes"]["Characters"] == ["", "Ann"], ok
-    # A flagged book leaves nothing behind: no JSON, no work folder; only its path and the reason.
+    assert ok["sidecars_uploaded"] is False and "put .screenplay/a-ok.json" in ok["sidecars"], ok
+    assert os.path.isfile(mirrored(".screenplay", "a-ok.md"))
+    # A flagged book leaves nothing behind: no JSON, no work folder, no sidecars; only its path and the reason.
     jsons = os.listdir(os.path.join(state, "json"))
     assert not any("flag" in j for j in jsons) and any("a-ok" in j for j in jsons), jsons
     assert not os.path.exists(os.path.join(state, "cache", "build-cbz-summary", "b-flag.cbz"))
     assert os.path.isdir(os.path.join(state, "cache", "build-cbz-summary", "a-ok.cbz"))
+    assert not os.path.exists(mirrored(".magiv", "b-flag.json"))
     assert os.listdir(os.path.join(state, "books")) == [], os.listdir(os.path.join(state, "books"))
-    args = [json.loads(line) for line in open(os.environ["ARGS_LOG"])]
-    assert all("--write-comicinfo" in x and "--content-check" in x for x in args), args
+    assert all("--write-comicinfo" in x and "--content-check" in x and "--magi-only" not in x for x in args_log())
 
     out = io.StringIO()
     sys.stdout, saved = out, sys.stdout
     batch.main(["--config", config("report"), "--status"])
     sys.stdout = saved
     assert "flagged" in out.getvalue() and "content check: FLAGGED (unclear)" in out.getvalue(), out.getvalue()
+    assert "detector crashed" in out.getvalue() and "not yet uploaded" in out.getvalue(), out.getvalue()
 
-    # Too little memory: no book is started.
-    n = len(open(os.environ["ARGS_LOG"]).readlines())
-    assert batch.main(["--config", config("report", min_free=10 ** 9)]) == batch.EXIT_LOW_MEMORY
-    assert len(open(os.environ["ARGS_LOG"]).readlines()) == n
+    # Too little memory, or GPU memory for the magiv stage: no book is started.
+    n = len(args_log())
+    assert batch.main(["--config", config("report", min_free=10 ** 9), "--stage", "magiv"]) == batch.EXIT_LOW_MEMORY
+    real_gpu, batch.gpu_free_gib = batch.gpu_free_gib, lambda: 1.0
+    assert batch.main(["--config", config("report", min_gpu=2), "--stage", "magiv"]) == batch.EXIT_LOW_MEMORY
+    assert batch.main(["--config", config("report", min_gpu=2)]) == 0  # the other stage ignores it
+    batch.gpu_free_gib = real_gpu
+    assert len(args_log()) == n
+    assert batch.gpu_free_gib(os.path.join(tmp, "no-drm")) == float("inf")
 
-    # Write mode: reported books are done again and written back, keeping their mode; a book
-    # changed on the source meanwhile is left alone and retried; --limit stops early.
-    os.rename(os.path.join(lib, "Manga", "z-lowmem.cbz"), os.path.join(lib, "Manga", "y-later.cbz"))
-    assert batch.main(["--config", config("write"), "--limit", "1"]) == 0
+    # --sync with sidecars = "write": the dry run's files go up; a new folder takes the book
+    # folder's mode, a file the book's.
+    assert batch.main(["--config", config("report", sidecars="write"), "--sync"]) == 0
+    assert dot_dirs(lib) == ["Manga/.magiv", "Manga/.screenplay", "Manga/sub/.magiv", "Manga/sub/.screenplay"], dot_dirs(lib)
+    assert stat.S_IMODE(os.stat(os.path.join(manga, ".magiv")).st_mode) == 0o770
+    assert stat.S_IMODE(os.stat(os.path.join(manga, ".magiv", "a-ok.json")).st_mode) == 0o640
+    assert open(os.path.join(manga, ".screenplay", "a-ok.md")).read() == "# a-ok.cbz"
+    assert sorted(os.listdir(os.path.join(manga, ".magiv"))) == ["a-ok.json", "c-broken.json", "d-conflict.json"]
+    assert not [f for _, _, fs in os.walk(lib) for f in fs if f.endswith(".cbz-summary-batch")]
+    assert batch.open_db(state).execute("SELECT count(*) FROM books WHERE unsynced = 1").fetchone()[0] == 0
+
+    # Write mode, the mirror lost: the library's .magiv files come back for the screenplay stage
+    # (the fake fails without one). Reported books are done again and written back, keeping their
+    # mode; a book changed on the source meanwhile is left alone and retried; --limit stops early.
+    shutil.rmtree(os.path.join(state, "mirror"))
+    os.rename(os.path.join(manga, "z-lowmem.cbz"), os.path.join(manga, "y-later.cbz"))
+    make_book(os.path.join(manga, "m-flag.cbz"))
+    cfg = config("write", sidecars="write")
+    assert batch.main(["--config", cfg, "--limit", "1"]) == 0
     assert statuses()["a-ok.cbz"][0] == "done" and statuses()["d-conflict.cbz"][0] == "reported"
-    target = os.path.join(lib, "Manga", "a-ok.cbz")
+    target = os.path.join(manga, "a-ok.cbz")
     assert "<Characters>Ann</Characters>" in info(target) and "<Tags>Busty</Tags>" in info(target)
     assert stat.S_IMODE(os.stat(target).st_mode) == 0o640
-    assert not [f for f in os.listdir(os.path.join(lib, "Manga")) if f.endswith(".cbz-summary-batch")]
-    assert batch.main(["--config", config("write")]) == 0
+    assert not [f for f in os.listdir(manga) if f.endswith(".cbz-summary-batch")]
+    assert batch.main(["--config", cfg, "--discover"]) == 0
+    assert batch.main(["--config", cfg, "--stage", "magiv"]) == 0
+    mg = statuses("magiv")
+    assert mg["z-lowmem.cbz"] == ("missing", 0) and statuses()["z-lowmem.cbz"][0] == "missing", mg
+    assert mg["m-flag.cbz"] == ("done", 0) and mg["y-later.cbz"] == ("done", 0), mg
+    assert os.path.isfile(os.path.join(manga, ".magiv", "m-flag.json"))  # uploaded at once
+    assert batch.main(["--config", cfg]) == 0
     st = statuses()
     assert st["d-conflict.cbz"] == ("failed", 3), st
-    conflicted = open(os.path.join(lib, "Manga", "d-conflict.cbz"), "rb").read()
+    conflicted = open(os.path.join(manga, "d-conflict.cbz"), "rb").read()
     assert conflicted.endswith(b"edited elsewhere") and b"Ann" not in conflicted
-    assert st["k ok's (1).cbz"][0] == "done" and "Ann" in info(os.path.join(lib, "Manga", "sub", "k ok's (1).cbz"))
-    assert st["z-lowmem.cbz"] == ("missing", 0), st  # gone from the source
-    batch.main(["--config", config("write"), "--discover"])
-    assert statuses()["y-later.cbz"] == ("pending", 0)
+    assert st["k ok's (1).cbz"][0] == "done" and "Ann" in info(os.path.join(manga, "sub", "k ok's (1).cbz"))
+    assert st["y-later.cbz"][0] == "done" and os.path.isfile(os.path.join(manga, ".screenplay", "y-later.json"))
+    # Flagged after its Magiv3 sidecar was uploaded: the library's copy goes too.
+    assert st["m-flag.cbz"][0] == "flagged" and not os.path.exists(os.path.join(manga, ".magiv", "m-flag.json"))
+
+    # The library moved: the queue follows.
+    total = batch.open_db(state).execute("SELECT count(*) FROM books").fetchone()[0]
+    assert batch.main(["--config", cfg, "--move-root", manga, lib + "/Moved"]) == 0
+    db = batch.open_db(state)
+    assert db.execute("SELECT count(*) FROM books WHERE path LIKE ?", (lib + "/Moved/%",)).fetchone()[0] == total
+    assert db.execute("SELECT path FROM books WHERE path LIKE '%k ok%'").fetchone()[0] == lib + "/Moved/sub/k ok's (1).cbz"
     shutil.rmtree(tmp)
-    print("ok")
 
 
+def test_old_queue_upgrades():
+    """A queue from before the stages gains the magiv columns; flagged books are skipped there."""
+    tmp = tempfile.mkdtemp(prefix="cbz-summary-batch-test-")
+    db = sqlite3.connect(os.path.join(tmp, "state.db"))
+    db.executescript(batch.SCHEMA)
+    db.executemany("INSERT INTO books (path, status) VALUES (?, ?)",
+                   [("/l/a.cbz", "flagged"), ("/l/b.cbz", "reported"), ("/l/c.cbz", "pending")])
+    db.commit()
+    db.close()
+    got = dict(batch.open_db(tmp).execute("SELECT path, magiv FROM books"))
+    assert got == {"/l/a.cbz": "skipped", "/l/b.cbz": "pending", "/l/c.cbz": "pending"}, got
+    batch.open_db(tmp)  # again: nothing to add
+    shutil.rmtree(tmp)
+
+
+test_old_queue_upgrades()
 main()
+print("ok")
