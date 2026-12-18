@@ -19,5 +19,12 @@ in
         [ "@hermesProjectsRoot@" "@scopeRule@" ]
         [ hermesProjectsRoot config.services.hermes-build-team.scopeRule ]
         (builtins.readFile ./main.SOUL.md);
+
+    # How to turn an open-ended request into a brief Tom approves with "go"
+    # (the SOUL's "open problem" paragraph points here). Without it, Hermes
+    # answered such requests with a design and a list of questions, and
+    # never reached a plan. Declared, so every rebuild restores this copy.
+    hermesHomeFiles."skills/productivity/problem-intake/SKILL.md" =
+      ../../../../skills/problem-intake/SKILL.md;
   };
 }
