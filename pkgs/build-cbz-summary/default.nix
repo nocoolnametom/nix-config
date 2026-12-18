@@ -39,7 +39,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "build-cbz-summary";
-  version = "0.4.1";
+  version = "0.4.2";
 
   src = lib.fileset.toSource {
     root = ./.;

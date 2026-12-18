@@ -14,7 +14,7 @@ The vocabulary is a JSON file kept outside this package (its path comes from the
        "removable": false,      # optional, default false; true: --remove-tags may remove it
        "add": true,             # optional, default true; false: judged, but never added (for
                                 # tags that claim an absence: a scene the screenplay missed
-                                # must not make a book "without sex")
+                                # must not make a book "without cooking")
        "detect": "double-page"  # optional: found from the pages themselves, not by the model
                                 # ("double-page": a page wider than it is tall, a spread)
        "field": "Tags"          # optional, "Tags" (default) or "Genre": where an added tag goes
@@ -23,7 +23,7 @@ The vocabulary is a JSON file kept outside this package (its path comes from the
    "remove_from_tags_only": ["<value dropped from Tags, kept in Genre>", ...],   # optional
    "pending_removal": {"<value>": "<why it may go>", ...}}           # optional: kept for now
 
-Names match without regard to case, spaces, hyphens or underscores ("X-ray" = "X Ray").
+Names match without regard to case, spaces, hyphens or underscores ("Sci-fi" = "Sci Fi").
 A value that is neither a tag, an alias nor in "remove" is unknown: it is kept as it is
 and reported, never dropped. Existing values stay in the field they are in (only their
 spelling changes); "field" decides only where added tags go.
@@ -32,12 +32,14 @@ The model reads the book's screenplay in page chunks, with the synopsis, the cas
 descriptions of every suggestable tag, and answers per chunk:
   present       tags these pages show, "certain" or "likely", with pages and evidence
   contradicted  tags the book already has whose description these pages rule out (a tag
-                for books without sex, on pages that show sex); a tag a chunk merely does
-                not show is not contradicted
+                for books without cooking, on pages that show cooking); a tag a chunk merely
+                does not show is not contradicted
+The config's [tags] prompt_rules (a list of lines) are added to the model's rules, for
+guidance that depends on the vocabulary.
 plan() turns that and the book's current values into the new Tags and Genre.
 
-Only "removable" tags are ever removed: give it to tags that judge the whole book (one for
-books without sex, one for consensual-only stories), not to details such as an outfit, which
+Only "removable" tags are ever removed: give it to tags that judge the whole book (such as
+one for books without cooking), not to details such as an outfit, which
 the model can talk itself out of. "excludes" pairs guard those removals:
 if the model contradicts both of a pair on one book, neither is removed; a tag found
 "certain" removes the book's tag it excludes (with removal on); and a found tag is not added
@@ -291,7 +293,8 @@ TASK: Reply with this JSON only:
  "contradicted": [{{"tag": "<one of the book's tags>", "pages": "<pages>", "evidence": "<one sentence: what on those pages the tag's description rules out>"}}]}}
 Rules:
 - "present": every tag from the TAG LIST these pages show, the book's own tags included. "certain" when the screenplay states it plainly, "likely" when it only suggests it. Judge only from the screenplay and the synopsis, not from the title.
-- "contradicted": only a tag the book already has whose description these pages plainly rule out, such as a tag for books without sex on pages that show sex. A tag these pages simply do not show is not contradicted: leave it out. Leave out tags that are not in the TAG LIST.
+- A tag is for what the pages show happening or being. Something a character only thinks about, fantasizes about, wishes for, fears or jokes about does not count.
+{rules}- "contradicted": only a tag the book already has whose description these pages plainly rule out, such as a tag for books without cooking on pages that show cooking. A tag these pages simply do not show is not contradicted: leave it out. Leave out tags that are not in the TAG LIST.
 - Empty lists are fine."""
 
 
@@ -346,9 +349,11 @@ def _merge_item(store, name, item):
         old["pages"] = ", ".join(p for p in (old["pages"], pages) if p)
 
 
-def find(vocab, existing, synopsis, cast, named, render, call, chunk_chars=CHUNK_CHARS):
+def find(vocab, existing, synopsis, cast, named, render, call, chunk_chars=CHUNK_CHARS, rules=()):
     """Ask the model, chunk by chunk, which tags the book shows and which of its existing
-    (canonical) tags it contradicts. call(prompt, what) returns the parsed JSON answer."""
+    (canonical) tags it contradicts. call(prompt, what) returns the parsed JSON answer.
+    rules: extra rule lines for the prompt (the config's [tags] prompt_rules)."""
+    extra = "".join(f"- {r.strip()}\n" for r in rules if str(r).strip())
     allowed = {k: n for k, n in vocab["lookup"].items() if asked(vocab["tags"][n])}
     judged = [t for t in existing if asked(vocab["tags"][t])]
     present, contradicted = {}, {}
@@ -359,7 +364,7 @@ def find(vocab, existing, synopsis, cast, named, render, call, chunk_chars=CHUNK
         prompt = TAG_PROMPT.format(unit=unit, synopsis=synopsis or "(none)", cast=cast or "unknown",
                                    part=part, first=group[0][0].get("page"), last=group[-1][0].get("page"),
                                    text="".join(t for _, t in group), tag_list=tag_list(vocab),
-                                   existing=", ".join(judged) or "none")
+                                   existing=", ".join(judged) or "none", rules=extra)
         data = call(prompt, f"tags {k + 1}/{len(groups)}")
         for item in data.get("present") or []:
             name = allowed.get(key(item.get("tag"))) if isinstance(item, dict) else None

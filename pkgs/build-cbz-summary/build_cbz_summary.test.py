@@ -115,7 +115,8 @@ def main():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     cfg = os.path.join(tmp, "test.toml")
     with open(cfg, "w") as f:
-        f.write(f'[llm]\nurl = "http://127.0.0.1:{srv.server_port}/v1"\nmodel = "fake-vision"\n')
+        f.write(f'[llm]\nurl = "http://127.0.0.1:{srv.server_port}/v1"\nmodel = "fake-vision"\n'
+                '[magi]\nsound_effects = "Bonk, Fwoosh"\n')
 
     book = os.path.join(tmp, "Tea Time 01.cbz")
     with zipfile.ZipFile(book, "w") as z:
@@ -148,6 +149,7 @@ def main():
     assert all(c["model"] == "fake-vision" for c in CALLS)
     first = page_calls[0]["messages"][-1]["content"][0]["text"]
     assert "PEOPLE <letter>=<ID>" in first and "red boxes with letters are people" in first
+    assert "words\n  like Bonk, Fwoosh go in" in first, first  # [magi] sound_effects
     assert '"Here you go, Bob!"' in page_calls[0]["messages"][-1]["content"][1]["text"]  # Magi OCR hint
 
     # The work folder is kept: a second run reads no pages again, and --summary-only redoes only the summary.
@@ -184,7 +186,7 @@ def main():
             "Glasses": {"description": "wears glasses", "aliases": ["Spectacles"]},
             "Comedy": {"description": "played for laughs", "field": "Genre"}}}, f)
     with open(cfg, "a") as f:
-        f.write(f'[tags]\nvocabulary = "{vocab}"\n')
+        f.write(f'[tags]\nvocabulary = "{vocab}"\nprompt_rules = ["Count tea only when it is drunk."]\n')
     with zipfile.ZipFile(book) as z:
         xml = z.read("ComicInfo.xml").decode()
     xml = xml.replace("<Notes>", "<Tags>Spectacles, No Cooking, Misc, Mystery</Tags><Genre>comedy</Genre><Notes>")
@@ -203,6 +205,7 @@ def main():
     tag_calls = [c for c in CALLS[n:] if c["messages"][-1]["content"].startswith("You tag a manga")]
     assert len(CALLS) - n == 1 and len(tag_calls) == 1, CALLS[n:]
     assert "The book already has these tags: Glasses, No Cooking, Comedy" in tag_calls[0]["messages"][-1]["content"]
+    assert "\n- Count tea only when it is drunk.\n- \"contradicted\"" in tag_calls[0]["messages"][-1]["content"]
     assert open(book, "rb").read() == before and os.path.exists(os.path.join(work, "tags.json"))
     build_cbz_summary.main(["-i", book, "--config", cfg, "--tags-only", "--remove-tags", "--dry-run"])
     assert open(book, "rb").read() == before and len(CALLS) - n == 1  # answer reused
@@ -217,6 +220,16 @@ def main():
     # Rewriting the summary keeps the tag record in Notes.
     build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only"])
     assert "| tags vocab 7: added Green Tea, Tea; removed No Cooking, Misc" in info(), info()
+    # The content check refuses to run, rather than pass, without [check] prompt in the config.
+    before, n = open(book, "rb").read(), len(CALLS)
+    try:
+        build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--content-check"])
+        raise AssertionError("the content check ran without a prompt")
+    except SystemExit as e:
+        assert "[check] prompt" in str(e.code), e.code
+    assert open(book, "rb").read() == before and len(CALLS) == n
+    with open(cfg, "a") as f:
+        f.write('[check]\nprompt = "Check it for one thing only: whether anyone is under 18."\n')
     # The content check: a flagged book gets nothing written (exit 3); the answer is kept and
     # reused for the same summary. With --share free-slot every request first asks /health.
     CHECK.update(minor="unclear", reason="a character's age is not given")

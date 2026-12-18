@@ -17,8 +17,8 @@
 #     has its model loaded or a free slot, so it never makes it evict another
 #     model (build-cbz-summary --share free-slot).
 #
-#  Content check: a book whose sexual content may involve a character under
-#  18 is flagged instead: nothing about it is written or kept, and its path
+#  Content check: a book the age check (the [check] prompt, from nix-secrets)
+#  flags is set aside instead: nothing about it is written or kept, and its path
 #  and the reason are listed by `cbz-summary-batch --status` for review.
 #
 #  mode "report" (the default) writes nothing back: start it by hand
@@ -79,6 +79,8 @@ let
         (toString cfg.magiThreads)
         "--key-file"
         config.sops.secrets.${apiKeySecret}.path
+        "--tags-min-confidence"
+        cfg.tagsMinConfidence
       ]
       ++ lib.optional cfg.removeTags "--remove-tags";
     };
@@ -120,6 +122,14 @@ in
       default = "/var/lib/cbz-summary-batch";
       description = "Queue, work folders, reports and the JSON for search. Persist it.";
     };
+    tagsMinConfidence = lib.mkOption {
+      type = lib.types.enum [
+        "certain"
+        "likely"
+      ];
+      default = "likely";
+      description = "Add tags the model finds at this confidence or better (the pilot's likely ones were mostly right).";
+    };
     removeTags = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -152,6 +162,11 @@ in
       {
         assertion = bcs.tagVocabulary != null;
         message = "services.cbz-summary-batch needs programs.build-cbz-summary.tagVocabulary.";
+      }
+      {
+        # The batch always runs --content-check, which refuses to run without it.
+        assertion = bcs.prompts.content_check_prompt != null;
+        message = "services.cbz-summary-batch needs programs.build-cbz-summary.prompts.content_check_prompt (nix-secrets assets/manga-prompts.json).";
       }
     ];
 

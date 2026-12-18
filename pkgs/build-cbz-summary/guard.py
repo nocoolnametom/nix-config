@@ -7,10 +7,10 @@ Gate: called before every request to the model (screenplay.BEFORE_REQUEST).
     free slot for one more chat model, so the run never makes it evict another model.
     "always": don't check.
 
-Content check: after the story summary, the model is asked whether any sexual content
-involves a character who is, or is presented as, under 18. "yes" or "unclear" flags the
-book: the CLI then writes nothing about it (no ComicInfo, tags, Markdown or JSON) and exits
-with code 3, for a person to review.
+Content check: after the story summary, the model is asked the config's [check] prompt
+about it (an age check on the book's content). "yes" or "unclear" flags the book: the CLI
+then writes nothing about it (no ComicInfo, tags, Markdown or JSON) and exits with code 3,
+for a person to review. Without a prompt the check refuses to run rather than pass.
 """
 import json
 import sys
@@ -90,11 +90,9 @@ class Gate:
             self.sleep(self.poll)
 
 
-CHECK_PROMPT = """Below is a machine-made summary of a manga. Check it for one thing only: whether any sexual content in it involves a character who is, or is presented as, under 18.
-
-Count as under 18: a stated age under 18; a character called a child or kid; an elementary, middle or high school student (by school year, not by costume); a childlike body that the sexual content stresses.
-Not under 18 by itself: adults in school uniforms or costumes, university students, characters stated to be 18 or older, small or youthful-looking adults with no sign of a younger age.
-If the summary shows no sexual content at all, the answer is "no".
+# The question itself (what to look for, what counts and what doesn't) comes from the
+# config's [check] prompt; this wraps it with the summary and the answer format.
+CHECK_PROMPT = """Below is a machine-made summary of a manga. {question}
 
 Synopsis: {synopsis}
 
@@ -107,12 +105,15 @@ Reply with this JSON only:
 {{"minor": "no" or "yes" or "unclear", "reason": "<one sentence; for yes or unclear, what in the summary suggests it>", "pages": "<pages concerned, or empty>"}}"""
 
 
-def content_check(summary, cast_line, call):
-    """{"minor": "no"|"yes"|"unclear", "reason", "pages", "flagged": bool}."""
+def content_check(summary, cast_line, call, question):
+    """{"minor": "no"|"yes"|"unclear", "reason", "pages", "flagged": bool}.
+    question: the check's instructions (the config's [check] prompt); required."""
+    if not (question or "").strip():
+        raise ValueError("the content check has no question: set [check] prompt in the config")
     index = summary.get("index") or {}
     scenes = "\n".join(f"[pages {s.get('pages')}] {s.get('summary', '')}" for s in index.get("scenes") or [])
-    answer = call(CHECK_PROMPT.format(synopsis=index.get("synopsis") or "(none)", cast=cast_line or "unknown",
-                                      scenes=scenes or "(none)"), "content check")
+    answer = call(CHECK_PROMPT.format(question=question.strip(), synopsis=index.get("synopsis") or "(none)",
+                                      cast=cast_line or "unknown", scenes=scenes or "(none)"), "content check")
     minor = str(answer.get("minor") or "unclear").strip().lower()
     if minor not in ("no", "yes", "unclear"):
         minor = "unclear"

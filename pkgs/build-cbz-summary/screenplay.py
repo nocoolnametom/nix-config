@@ -396,15 +396,18 @@ def magi_hint(rec):
     return "\n".join(out)
 
 
+# Example sound-effect words for the detector rules; build-cbz-summary sets it from the
+# config's [magi] sound_effects, to name the ones its books use most.
+SOUND_EFFECTS = "Whap, Ba-dump, Twitch, Splash, Creak, Thud, Rustle"
+
 MAGI_RULES = """The page images carry marks from a manga detector:
 red boxes with letters are people, blue T-numbers are text regions in reading
 order, each listed below with the detector's OCR text. Use them as hints:
 - Every T-number that is spoken dialogue, a thought, narration or a caption
   becomes a dialogue line carrying its T-number, so nothing is missed.
 - SOUND EFFECTS ARE NEVER DIALOGUE, even when they have a T-number: words
-  like Squish, Suck, Gush, Thrust, Jiggle, Whap, Ba-dump, Twitch, Splash,
-  Rub, Creak go in the panel's sound effects, with no speaker. Credits are
-  ignored.
+  like {sound_effects} go in the panel's sound effects, with no speaker.
+  Credits are ignored.
 - The OCR text can contain misreadings or invented words: write what the
   image actually shows, not the OCR text.
 - Decide every speaker yourself from the balloon tails and the conversation.
@@ -484,7 +487,7 @@ def window_messages(cast, story, last_panel, batch, compact=False):
         f"Transcribe these {len(batch)} page(s), labels in order: {labels}.",
         COMPACT_SCHEMA if compact else PAGE_SCHEMA])}]
     if any(b.get("magi") for b in batch):
-        content[0]["text"] += "\n\n" + MAGI_RULES
+        content[0]["text"] += "\n\n" + MAGI_RULES.replace("{sound_effects}", SOUND_EFFECTS)
     for b in batch:
         txt = f"Page {b['label']}:"
         if b.get("magi"):
@@ -773,6 +776,40 @@ def _json_call(args, prompt, max_tokens, what):
     raise RuntimeError(f"{what} failed")
 
 
+ID_RE = re.compile(r"\bC\d+\b")
+
+REWRITE_PROMPT = """Text from a manga plot summary:
+
+{text}
+
+It calls some people by IDs ({ids}), which mean nothing to a reader. What each one looks like or does:
+{who}
+
+TASK: Return the same text with every ID replaced by a short description of that person, such as
+"the bunny girl" or "the customer", using the same description each time. Change nothing else.
+Reply with this JSON only: {{"text": "..."}}"""
+
+
+def scrub_ids(text, cast_named, call):
+    """Replace leftover appearance IDs in reader-facing text with descriptions (one model call).
+
+    The prompts already forbid IDs, but the model sometimes keeps them for unnamed people.
+    A rewrite that is empty or still has IDs is not used; the text is kept with a warning.
+    Returns (text, seconds).
+    """
+    ids = sorted(set(ID_RE.findall(text or "")), key=lambda i: int(i[1:]))
+    if not ids:
+        return text, 0.0
+    who = "\n".join(f"{i}: " + ("; ".join(b for b in ((cast_named.get(i) or {}).get(k) for k in ("role", "look")) if b)
+                                 or "no description") for i in ids)
+    data, dt = call(REWRITE_PROMPT.format(text=text, ids=", ".join(ids), who=who), 2000, "ID rewrite")
+    new = data.get("text") if isinstance(data, dict) else None
+    if isinstance(new, str) and new.strip() and not ID_RE.search(new):
+        return new.strip(), dt
+    print(f"  warning: IDs {', '.join(ids)} left in the summary text", file=sys.stderr)
+    return text, dt
+
+
 def name_ids(text, cast_named):
     """Replace appearance IDs (C1, C2...) in free text with resolved names."""
     return re.sub(r"\bC\d+\b", lambda m: (cast_named.get(m.group(0)) or {}).get("name") or m.group(0), text or "")
@@ -826,6 +863,15 @@ def summarize(args, named, cast_named):
     index, dt = _json_call(args, INDEX_PROMPT.format(unit=unit, cast=cast_line(cast_named),
                                                      chapters="; ".join(heads) or "none", scenes=account),
                            4000, "index")
+    # Synopsis and chapter summaries are shown to readers (ComicInfo): no IDs there.
+    def call(prompt, max_tokens, what):
+        return _json_call(args, prompt, max_tokens, what)
+    index["synopsis"], extra = scrub_ids(index.get("synopsis"), cast_named, call)
+    dt += extra
+    for ch in index.get("chapters") or []:
+        if isinstance(ch, dict) and ch.get("summary"):
+            ch["summary"], extra = scrub_ids(ch["summary"], cast_named, call)
+            dt += extra
     index["scenes"] = scenes
     return index, round(seconds + dt, 1)
 

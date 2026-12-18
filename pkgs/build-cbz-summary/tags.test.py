@@ -106,7 +106,7 @@ assert "Tags value kept, waiting for a decision: big sale" in tags.report(p), ta
 must_fail(dict(VOCAB, remove_from_tags_only=["spectacles"]), "remove_from_tags_only: 'spectacles' is also")
 
 # Excluding pairs. The model contradicting both sides of one (it did, on a real book: a tag
-# for books without sex and one for books with it) removes neither, and says so.
+# for books without something and one for books with it) removes neither, and says so.
 both = {"contradicted": {"Cooking": {"evidence": "x"}, "No Cooking": {"evidence": "y"}}}
 p = tags.plan(v, {"Tags": ["No Cooking", "Cooking"]}, both, remove_contradicted=True)
 assert p["removed"] == [] and p["conflicts"] == ["Cooking and No Cooking are both contradicted"], p

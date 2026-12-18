@@ -33,8 +33,8 @@ vocabulary and summary are unchanged (--retag asks again).
 
 On shared machines (see guard.py): --share free-slot waits before each request until the
 model server has room for this model without evicting another; --min-free-memory GiB stops
-the run (exit 75, resumable) when this machine runs low. --content-check asks the model
-whether any sexual content involves a character presented as under 18; if so, or unclear,
+the run (exit 75, resumable) when this machine runs low. --content-check asks the model the
+config's [check] prompt (an age check) about the summary; if it flags the book, or is unsure,
 nothing about the book is written and the run exits with code 3.
 
 Work files (Magi's output, pages read so far, the model's answers) go in a work folder
@@ -58,9 +58,14 @@ Settings come from /etc/build-cbz-summary/config.toml, then
   revision = "<commit>"                    # the snapshot in hf_hub_cache
   hf_hub_cache = "/var/lib/.../hf/hub"     # loaded offline from here
   threads = 16
+  sound_effects = "Whap, Creak, ..."       # example SFX words for the detector rules
   [tags]
   vocabulary = "/path/to/tag-vocabulary.json"
   chunk_chars = 60000                      # screenplay text per tagging call
+  prompt_rules = ["...", ...]              # extra rule lines for the tagging prompt
+  [check]
+  content = false                          # same as --content-check
+  prompt = "..."                           # the content check's question (required for it)
 """
 import argparse
 import datetime
@@ -81,7 +86,7 @@ import guard  # noqa: E402
 import screenplay  # noqa: E402
 import tags  # noqa: E402
 
-VERSION = "0.4.1"
+VERSION = "0.4.2"
 
 # Overridable so tests never read the host's config.
 SYSTEM_CONFIG = os.environ.get("BUILD_CBZ_SUMMARY_SYSTEM_CONFIG", "/etc/build-cbz-summary/config.toml")
@@ -187,7 +192,7 @@ def parse_args(argv):
     sh.add_argument("--min-free-memory", type=float, metavar="GIB",
                     help="stop (exit 75, resumable) when this machine has less memory available")
     sh.add_argument("--content-check", action="store_true",
-                    help="flag books whose sexual content may involve a character under 18: write nothing, exit 3")
+                    help="run the [check] prompt's age check: a flagged book gets nothing written, exit 3")
 
     ap.add_argument("--config", action="append", default=[], help="extra config file (TOML), may repeat")
     return ap.parse_args(argv)
@@ -345,9 +350,12 @@ def check_content(a, cfg, work, summary):
         with open(path) as f:
             result = json.load(f)
     if not result or result.get("summary_sha") != sha:
+        question = cfg["check"].get("prompt") or ""
+        if not question.strip():
+            raise SystemExit("the content check needs [check] prompt in the config; refusing to skip it")
         args = llm_args(a, cfg)
         result = guard.content_check(summary, screenplay.cast_line(screenplay.named_cast(summary.get("cast") or {})),
-                                     json_caller(args, CHECK_SYSTEM))
+                                     json_caller(args, CHECK_SYSTEM), question)
         result.update(summary_sha=sha, model=args.model, date=datetime.date.today().isoformat())
         with open(path, "w") as f:
             json.dump(result, f, indent=1)
@@ -384,7 +392,8 @@ def run_tags(a, cfg, work, summary, named):
         found = tags.find(vocab, existing, index.get("synopsis"),
                           screenplay.cast_line(screenplay.named_cast(summary.get("cast") or {})), named,
                           screenplay.render, json_caller(args),
-                          chunk_chars=int(cfg["tags"].get("chunk_chars", tags.CHUNK_CHARS)))
+                          chunk_chars=int(cfg["tags"].get("chunk_chars", tags.CHUNK_CHARS)),
+                          rules=cfg["tags"].get("prompt_rules") or ())
         found.update(vocabulary=path, vocabulary_version=vocab["version"], vocabulary_sha=vocab["sha"],
                      summary_sha=summary_sha, model=args.model, date=datetime.date.today().isoformat())
         with open(cache, "w") as f:
@@ -465,6 +474,8 @@ def main(argv=None):
         if gate:
             gate.check_memory()
         magi_path = None if a.summary_only else run_magi(a, cfg, work)
+        if cfg["magi"].get("sound_effects"):
+            screenplay.SOUND_EFFECTS = cfg["magi"]["sound_effects"]
         screenplay.main(screenplay_argv(a, cfg, work, magi_path))
 
     with open(os.path.join(work, "summary.json")) as f:

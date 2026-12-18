@@ -10,6 +10,9 @@ let
   cfg = config.programs.build-cbz-summary;
   # The tag vocabulary is private data, kept with the other private inputs.
   secretsVocabulary = "${inputs.nix-secrets}/assets/manga-tag-vocabulary.json";
+  # Prompt wording specific to the library (sound effects, tagging rules, the
+  # content check's question) is private data too.
+  secretsPrompts = "${inputs.nix-secrets}/assets/manga-prompts.json";
   keySecret = "homelab/lemonade/api-key";
   # Magiv3's pinned snapshot, as my-sd-models (nix/manga-models.nix) has hosts
   # download it into Lemonade's Hugging Face cache.
@@ -77,6 +80,34 @@ in
         for --suggest-tags and --write-tags. null: pass --vocabulary.
       '';
     };
+    prompts = lib.mkOption {
+      type = lib.types.submodule {
+        options = {
+          sound_effects = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            description = "Example sound-effect words for the detector rules ([magi] sound_effects).";
+          };
+          tag_prompt_rules = lib.mkOption {
+            type = lib.types.listOf lib.types.str;
+            default = [ ];
+            description = "Extra rule lines for the tagging prompt ([tags] prompt_rules).";
+          };
+          content_check_prompt = lib.mkOption {
+            type = lib.types.nullOr lib.types.str;
+            default = null;
+            description = "The content check's question ([check] prompt); --content-check refuses to run without it.";
+          };
+        };
+      };
+      default =
+        if builtins.pathExists secretsPrompts then
+          builtins.removeAttrs (lib.importJSON secretsPrompts) [ "_comment" ]
+        else
+          { };
+      defaultText = lib.literalExpression ''lib.importJSON "''${inputs.nix-secrets}/assets/manga-prompts.json" if it exists, else { }'';
+      description = "Prompt wording specific to the library, kept with the private inputs.";
+    };
   };
 
   config = {
@@ -95,10 +126,18 @@ in
               inherit (magiv3) repo revision;
               hf_hub_cache = cfg.hfHubCache;
               threads = cfg.magiThreads;
+            }
+            // lib.optionalAttrs (cfg.prompts.sound_effects != null) {
+              inherit (cfg.prompts) sound_effects;
             };
+            tags =
+              lib.optionalAttrs (cfg.tagVocabulary != null) { vocabulary = cfg.tagVocabulary; }
+              // lib.optionalAttrs (cfg.prompts.tag_prompt_rules != [ ]) {
+                prompt_rules = cfg.prompts.tag_prompt_rules;
+              };
           }
-          // lib.optionalAttrs (cfg.tagVocabulary != null) {
-            tags.vocabulary = cfg.tagVocabulary;
+          // lib.optionalAttrs (cfg.prompts.content_check_prompt != null) {
+            check.prompt = cfg.prompts.content_check_prompt;
           }
         );
   };
