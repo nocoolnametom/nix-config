@@ -245,6 +245,53 @@ let
       exit "$status"
     '';
   };
+
+  # Replaces nix-amd-ai's lemond-sync-models, which decides what to pull by
+  # matching `lemonade list --downloaded` against the declared names. The list
+  # drops the user. prefix (and runs long names into the next column), so no
+  # user.* model ever matched and each was pulled again, re-hashing its files
+  # (~160 GB on bill) on every switch. Same comparison as lemonade-check: the
+  # API, prefix stripped. Pulls only; this module never prunes.
+  lemondSyncModels = pkgs.writeShellApplication {
+    name = "lemond-sync-models";
+    runtimeInputs = [
+      (pkgs.lemonade.override { withDesktopApp = false; })
+      pkgs.curl
+      pkgs.jq
+    ];
+    text = ''
+      declared=(${lib.escapeShellArgs config.hardware.amd-npu.lemonade.models})
+
+      downloaded() {
+        curl -fsS --max-time 60 -H "Authorization: Bearer ''${LEMONADE_API_KEY:-}" \
+          "http://127.0.0.1:${port}/api/v1/models?show_all=true" \
+          | jq -r '.data[] | select(.downloaded) | .id | sub("^user\\."; "")'
+      }
+
+      # Unit ordering only guarantees lemond's process started, not that its
+      # port answers.
+      reached=false
+      for _ in $(seq 60); do
+        if have=$(downloaded 2>/dev/null); then
+          reached=true
+          break
+        fi
+        sleep 2
+      done
+      if [ "$reached" = false ]; then
+        echo "lemond unreachable after 120s; leaving models alone" >&2
+        exit 1
+      fi
+
+      for model in "''${declared[@]}"; do
+        if grep -qxF "''${model#user.}" <<<"$have"; then
+          continue
+        fi
+        echo "pulling $model"
+        lemonade pull "$model" || echo "failed to pull $model" >&2
+      done
+    '';
+  };
 in
 {
   # recipeOptions are keyed by model name (builtin.<id> or user.<id>): a key
@@ -329,6 +376,7 @@ in
   sops.templates."lemonade-model-sync.env".restartUnits = [ "lemond-models.service" ];
   systemd.services.lemond-models.serviceConfig.EnvironmentFile =
     config.sops.templates."lemonade-model-sync.env".path;
+  systemd.services.lemond-models.serviceConfig.ExecStart = lib.mkForce (lib.getExe lemondSyncModels);
 
   # Moonshine is a Lemonade-downloaded backend, not a nix-amd-ai package.
   # Reconcile it separately from model weights, which `lemonade pull` does not
@@ -407,9 +455,10 @@ in
   };
 
   # Extra files for models Lemonade downloads itself (`revision = "lemonade"`).
-  # lemond-models re-pulls every model at boot and on each switch, and a pull
-  # moves a model to the repo's newest commit, deleting the old folder and
-  # whatever was fetched into it. So run after every lemond-models, and put
+  # lemond-models runs at boot and on each switch and pulls any declared model
+  # Lemonade lacks; a pull moves a model to the repo's newest commit, deleting
+  # the old folder and whatever was fetched into it. So run after every
+  # lemond-models, and put
   # the files in the folder its registry names. hf skips files already there.
   systemd.services.lemonade-follow-snapshots = lib.mkIf (followSnapshots != [ ]) {
     description = "Download extra files beside models Lemonade has pulled";
