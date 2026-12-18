@@ -22,6 +22,11 @@ up, and never reaching a plan. A brief is the plan.
 
 ## Before writing it
 
+Check whether this problem is already in hand: `hermes kanban list` and
+your recent sessions. If cards for it exist, the brief says so and
+builds on them (or says what to change in them) instead of planning the
+same job again.
+
 Do the read-only homework you can do yourself (repos, configs, your own
 host's state) so the brief names real paths, services and limits. Don't
 ask Tom for anything you can look up, and don't ask what nobody knows
@@ -53,6 +58,14 @@ Rules that hold the brief together:
 - Judgements that belong to Tom (what to delete, what's acceptable,
   anything one-way) stay his. The deliverable helps him make them fast;
   it doesn't make them.
+- A default is always the reversible choice. No default deletes,
+  overwrites, prunes by age or widens access: "go" on the brief must not
+  destroy anything Tom didn't name. A one-way step appears only as
+  something Tom triggers later, from a list he approves, dry run first.
+- The brief serves the goal Tom stated. If you won't do part of it, say
+  which part in a line and brief the rest; don't swap in a different job
+  that defeats the goal (for "remove the bad ones", deleting everything
+  older than a day removes the good ones too).
 - If Tom pushes on part of the brief (access, a tool, a path), answer in
   a line whether the plan needs it, and keep your default unless he
   changes it. Don't re-investigate a point the plan doesn't depend on.
