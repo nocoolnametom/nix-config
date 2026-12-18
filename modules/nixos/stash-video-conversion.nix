@@ -526,6 +526,37 @@ in
       description = "Number of videos to request per GraphQL query page";
     };
 
+    memoryHigh = mkOption {
+      type = nullOr str;
+      default = null;
+      description = ''
+        MemoryHigh for the convert service (one-shot; encode-heavy only).
+        The kernel starts reclaiming memory aggressively past this point.
+        Null keeps the unit unlimited (the pre-2026-12-18 behaviour).
+      '';
+    };
+
+    memoryMax = mkOption {
+      type = nullOr str;
+      default = null;
+      description = ''
+        MemoryMax for the convert service (one-shot). Excess memory kills
+        the unit; the launcher timer resumes the cycle later. Null keeps the
+        unit unlimited (the pre-2026-12-18 behaviour).
+      '';
+    };
+
+    sharedLockPath = mkOption {
+      type = nullOr str;
+      default = null;
+      description = ''
+        Path to a shared flock file, created on boot with mode 0666. At most
+        one transcode across all pipelines using this path runs at a time;
+        a cycle found while the lock is held aborts and resumes on the retry
+        timer. Null disables the shared lock.
+      '';
+    };
+
     user = mkOption {
       type = str;
       default = "stash-video-conversion";
@@ -565,7 +596,8 @@ in
       "d ${cfg.stateDirectory}/quarantine 0755 ${cfg.user} ${cfg.group} -"
       "d ${cfg.stateDirectory}/pending 0755 ${cfg.user} ${cfg.group} -"
       "d ${originsDir}/finished 0755 ${cfg.user} ${cfg.group} -"
-    ];
+    ]
+    ++ lib.optional (cfg.sharedLockPath != null) "f ${cfg.sharedLockPath} 0666 - - -";
 
     # Fetch service: Query GraphQL and download video
     systemd.services.stash-video-fetch = {
@@ -615,6 +647,9 @@ in
         ORIGINS_DIR = originsDir;
         PRESET_FILE = cfg.handbrakePresetJsonFilePath;
         PRESET_NAME = cfg.handbrakePreset;
+      }
+      // lib.optionalAttrs (cfg.sharedLockPath != null) {
+        SHARED_LOCK_PATH = cfg.sharedLockPath;
       };
 
       serviceConfig = {
@@ -623,6 +658,11 @@ in
         Group = cfg.group;
         ExecStart = lib.getExe convertScript;
         EnvironmentFile = mkIf (cfg.environmentFile != null) cfg.environmentFile;
+        # Sacrificial crasher: the kernel kills this encode-heavy unit rather
+        # than ComfyUI/sshd/Stash when memory runs short; the launcher timer
+        # resumes later. Null leaves the unit unlimited.
+        MemoryMax = cfg.memoryMax;
+        MemoryHigh = cfg.memoryHigh;
         # Start upload service after successful completion (+ prefix runs as root)
         ExecStartPost = "+${pkgs.systemd}/bin/systemctl start --no-block stash-video-upload.service";
       };

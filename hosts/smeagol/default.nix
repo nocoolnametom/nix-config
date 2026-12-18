@@ -149,6 +149,21 @@ in
   systemd.services.nzbget-to-management.serviceConfig.OOMScoreAdjust = 500;
   systemd.services.stash-video-convert.serviceConfig.OOMScoreAdjust = 500;
 
+  # 2026-12-18: the 08:05 boot hung (see journal). Two encodes ran at once
+  # (~24.8 GB and ~12.1 GB RSS) plus ComfyUI (~30 GB) with swap near empty,
+  # and the machine stalled in reclaim instead of killing the encode. Cap
+  # each transcoder unit at 26 GB (observed max single-encode RSS 24.8 GB,
+  # ~30 GB of ComfyUI render headroom retained) and serialise the two
+  # pipelines through one shared lock, so an encode and a ComfyUI render
+  # can never reach capacity together. Both units carry OOMScoreAdjust=500
+  # (set above), so when memory does run short the kernel kills the encodes.
+  services.nzbget-to-management.memoryHigh = "22G";
+  services.nzbget-to-management.memoryMax = "26G";
+  services.nzbget-to-management.sharedLockPath = "/var/lib/video-transcode.lock";
+  services.stash-video-conversion.memoryHigh = "22G";
+  services.stash-video-conversion.memoryMax = "26G";
+  services.stash-video-conversion.sharedLockPath = "/var/lib/video-transcode.lock";
+
   users.groups.media = { };
   users.users."${configVars.username}".extraGroups = [
     config.services.stash.group

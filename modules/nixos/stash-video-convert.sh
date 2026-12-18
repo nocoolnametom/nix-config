@@ -128,6 +128,18 @@ if [[ ${#FILES[@]} -eq 0 ]]; then
 	exit 0
 fi
 
+# Serialise against any other pipeline using the same shared lock: when it
+# is held, abort this cycle (nothing is marked failed; the launcher timer
+# resumes the cycle later).
+SHARED_LOCK_PATH=${SHARED_LOCK_PATH:-}
+if [[ -n $SHARED_LOCK_PATH ]]; then
+	exec 201>"$SHARED_LOCK_PATH"
+	if ! flock -n 201; then
+		echo "[WARN] Another transcoding pipeline holds the shared lock ($SHARED_LOCK_PATH); aborting this cycle" >&2
+		exit 1
+	fi
+fi
+
 # Clear empty flag if it exists
 rm -f "$EMPTY_FLAG"
 
@@ -273,6 +285,15 @@ for input_file in "${FILES[@]}"; do
 			rm -f "$CURRENT_VIDEO_ID"
 		fi
 	else
+		code=$?
+		# Killed by the kernel OOM killer: transient by definition. Keep the
+		# input (and its sidecar) in place for a later retry instead of
+		# discarding the work and marking the video failed.
+		if [[ $code -eq 137 ]]; then
+			echo "[WARN] HandBrake killed by the kernel OOM killer (exit 137); keeping $input_file for a later retry" >&2
+			rm -f "$output_file"
+			continue
+		fi
 		echo "[ERROR] Conversion failed for $filename"
 		rm -f "$output_file" "$input_file"
 		echo "$VIDEO_ID" >>"$FAILED_IDS"
