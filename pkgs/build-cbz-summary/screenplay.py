@@ -347,6 +347,12 @@ def magi_lines(rec):
     return out
 
 
+def _box(b):
+    """Corners in order: Magi sometimes returns a box with x1 > x2 or y1 > y2."""
+    x1, y1, x2, y2 = b
+    return min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)
+
+
 def annotate(im, rec):
     """Draw Magi's people (lettered red boxes) and text regions (blue T-numbers) on the page."""
     d = rec["detections"]
@@ -360,13 +366,13 @@ def annotate(im, rec):
     lw = max(2, int(h * 0.002))
     for L, js in magi_people(rec).items():
         for j in js:
-            x1, y1, x2, y2 = d["characters"][j]
+            x1, y1, x2, y2 = _box(d["characters"][j])
             draw.rectangle([x1, y1, x2, y2], outline=(230, 20, 20), width=lw)
             tx, ty = x1 + lw, y1 + lw
             draw.rectangle([tx, ty, tx + size * 1.2, ty + size * 1.25], fill=(230, 20, 20))
             draw.text((tx + size * 0.2, ty), L, fill=(255, 255, 255), font=font)
     for ln in magi_lines(rec):
-        x1, y1, x2, y2 = ln["box"]
+        x1, y1, x2, y2 = _box(ln["box"])
         draw.rectangle([x1, y1, x2, y2], outline=(30, 90, 230), width=max(1, lw // 2))
         tag = ln["t"]
         tw = size * 0.62 * len(tag) + 4

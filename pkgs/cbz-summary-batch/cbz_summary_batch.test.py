@@ -43,6 +43,7 @@ if "flag" in name:
     print("content check: FLAGGED (unclear): an age is not given pp. 3", file=sys.stderr)
     sys.exit(3)
 if "broken" in name:
+    print("    ^^^^^^^^", file=sys.stderr)
     print("model unreachable", file=sys.stderr)
     sys.exit(1)
 if "lowmem" in name:
@@ -125,6 +126,8 @@ def main():
     assert st["a-ok.cbz"] == ("reported", 0) and st["k ok's (1).cbz"] == ("reported", 0), st
     assert st["b-flag.cbz"] == ("flagged", 0) and st["c-broken.cbz"] == ("failed", 3), st
     assert st["d-conflict.cbz"] == ("reported", 0), st  # nothing to copy back in report mode
+    note = batch.open_db(state).execute("SELECT note FROM books WHERE path LIKE '%c-broken.cbz'").fetchone()[0]
+    assert note.startswith("build-cbz-summary exit 1: model unreachable\n"), note
     assert st["z-lowmem.cbz"] == ("pending", 0), st
     for n in names:
         if n != "d-conflict.cbz":

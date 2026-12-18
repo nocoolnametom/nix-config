@@ -7,7 +7,9 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from screenplay import cluster_names, name_key, parse_compact, resolve_names  # noqa: E402
+from PIL import Image  # noqa: E402
+
+from screenplay import annotate, cluster_names, name_key, parse_compact, resolve_names  # noqa: E402
 
 # ---------- compact answer parser ----------
 ans = """```
@@ -95,4 +97,12 @@ assert assigned == {"C1": "HANAKO", "C2": "TARO"}, assigned
 # A real self-introduction (the speaker is the person named) keeps its weight.
 assigned, _ = resolve_names([{"page": "01", "name_evidence": [ev("self_intro", "HITAKE", "C1", "C1")]}])
 assert assigned == {"C1": "HITAKE"}, assigned
+
+# ---------- annotate ----------
+# Magi sometimes returns boxes with their corners swapped; drawing must not fail.
+rec = {"detections": {"characters": [[80, 90, 20, 10]], "character_cluster_labels": [0],
+                      "texts": [[50, 60, 10, 70]], "is_essential_text": [True]},
+       "ocr": {"ocr_texts": ["HI"]}}
+im = annotate(Image.new("RGB", (100, 100), "white"), rec)
+assert im.getpixel((20, 50)) != (255, 255, 255), "person box not drawn"
 print("ok")

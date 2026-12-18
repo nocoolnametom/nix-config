@@ -209,7 +209,8 @@ def process(db, remote, cfg, path):
                 os.remove(jpath)
             return "flagged", why
         if r.returncode:
-            return "error", f"build-cbz-summary exit {r.returncode}: {r.stderr.strip()[-500:]}"
+            last = (r.stderr.strip().splitlines() or [""])[-1]
+            return "error", f"build-cbz-summary exit {r.returncode}: {last}\n{r.stderr.strip()[-500:]}"
         after = comicinfo(local)
         old, new = fields(before), fields(after)
         changes = {k: [old.get(k, ""), v] for k, v in new.items() if old.get(k, "") != v}

@@ -81,7 +81,7 @@ import guard  # noqa: E402
 import screenplay  # noqa: E402
 import tags  # noqa: E402
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 
 # Overridable so tests never read the host's config.
 SYSTEM_CONFIG = os.environ.get("BUILD_CBZ_SUMMARY_SYSTEM_CONFIG", "/etc/build-cbz-summary/config.toml")
