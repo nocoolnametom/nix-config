@@ -35,6 +35,8 @@ from pathlib import PurePosixPath
 
 from PIL import Image, ImageDraw, ImageFont
 
+import sidecar
+
 IMG_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"}
 
 SYSTEM = """You transcribe manga/comics into a detailed screenplay for a search index.
@@ -926,6 +928,14 @@ def render_summary(index, cast_named, lines=None):
     return "\n".join(out)
 
 
+def markdown(named, summary):
+    """screenplay.md of a finished run (the pages, then the story summary), as write_summary makes it."""
+    md = render(named)
+    if summary.get("index") and not summary.get("index_error"):
+        md += "\n" + render_summary(summary["index"], named_cast(summary.get("cast") or {}), line_counts(named))
+    return md
+
+
 def write_summary(args, named, cast_named, summary):
     """Add the story summary to summary.json and to the end of screenplay.md."""
     cast_named = named_cast(cast_named)
@@ -978,7 +988,7 @@ def main(argv=None):
         return summary_only(args)
     os.makedirs(args.out, exist_ok=True)
 
-    magi = {str(r["page"]): r for r in json.load(open(args.magi))} if args.magi else {}
+    magi = {str(r["page"]): r for r in sidecar.magi_pages(json.load(open(args.magi)))} if args.magi else {}
     zf = zipfile.ZipFile(args.cbz)
     names = list_pages(zf)
     if args.limit:

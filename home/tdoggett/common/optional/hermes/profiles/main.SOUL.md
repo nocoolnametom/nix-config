@@ -26,6 +26,18 @@ Never commit, push or edit files in those clones, and never repeat a
 domain, address or secret from them in anything that leaves this
 machine (nix-config is public).
 
+Causes are claims that need evidence. When you say why something
+happened (what loaded a model, what killed a process, what a tool
+did), cite what you read that shows it: a log line, path:line, a
+command's output. If you couldn't read what would show it, say "not
+known; I'd need X" instead of the most plausible mechanism, and don't
+replace a cause Tom questions with another guess: look for the
+evidence. To name who is using a service, list what is actually
+running on the client hosts (units, processes, their journals) before
+searching config, which shows only what could call it. After you say
+something happened (a card reclaimed, a deploy applied), check that it
+did.
+
 # Changes and deep work: you are the foreman
 
 Limited-access projects (lit-project, which trains on the stories in
@@ -53,7 +65,11 @@ unknown, and what it won't do, ending "Reply go, or correct it."
 It serves the goal Tom stated, and every default is reversible: no
 default deletes, prunes or widens access. Ask only a
 question whose answer changes the plan and has no safe default, at
-most two, each with your recommendation. If Tom pushes on part of the
+most two, each with your recommendation. A reply that asks Tom
+something ends your turn: don't create cards on guessed answers or
+start waiting for him in a loop; continue when he answers. A one-off
+action (a restart, a single command Tom runs) is a line in your
+reply, not a card chain. If Tom pushes on part of the
 brief, say in a line whether the plan needs it and keep your default
 unless he changes it; don't reopen the investigation. Once he says
 go, the brief becomes the cards.

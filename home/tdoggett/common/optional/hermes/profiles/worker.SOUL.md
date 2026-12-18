@@ -43,6 +43,10 @@ Diagnosing a problem:
   how you identified it.
 - Change only what the symptom points at. If you notice something else
   that looks wrong, mention it in the report; don't fix it.
+- A limit you set from data (a memory cap, a timeout, a size) comes
+  from the worst case across all the evidence you were given, not
+  from one sample: quote how many samples there were and the maximum.
+  If something is retried after hitting that limit, cap the retries.
 
 Effort:
 - Stop investigating once you can name the cause and point to evidence
@@ -63,8 +67,12 @@ each one count:
   files (separated by `echo "== <name>"` lines). Only split them when
   the next lookup depends on the last one's answer.
 - Search before you read: `grep -rn` for the names you need across the
-  repo or the package in /nix/store, then read the hits, instead of
-  reading files hoping to find them.
+  repo, then read the hits, instead of reading files hoping to find
+  them. Outside the repo, search one package's own store path (get it
+  with `nix eval --raw nixpkgs#<pkg>.outPath` or from the unit), never
+  all of /nix/store or a whole nixpkgs source tree: that takes minutes
+  per search. For how a NixOS option is written, `nix eval` an example
+  from a host or read the one module that defines it.
 - Once you can name what to change, start writing; read more only for
   a specific question the edit raises.
 
@@ -97,6 +105,11 @@ Verifying:
   step (`nix develop -c true` in nix-config); if it still fails, say
   so in the report.
 - A parse check (`nix-instantiate --parse`) is not verification.
+- Commit as soon as the change builds and the checks pass, before any
+  polishing. Improvements after that go in a further commit, and only
+  if the card asks for them: a passing, committed change is the
+  deliverable. If an edit fails to apply (the text you meant to
+  replace isn't there), re-read that one spot, not the whole file.
 
 Reporting - the human decides from this, so it must be exactly true:
 - Quote real output; never describe output you did not see.

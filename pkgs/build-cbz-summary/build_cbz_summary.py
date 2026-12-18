@@ -3,7 +3,7 @@
   build-cbz-summary -i BOOK.cbz [-o BOOK.md] [--cast CAST.md] [--summary SUMMARY.md] [--json BOOK.json]
 
 Steps:
-  1. Magiv3 (magi.py, on the CPU) finds the people, text regions and their text on every page.
+  1. Magiv3 (magi.py, on the CPU or a GPU: --device) finds the people, text regions and their text on every page.
   2. A vision LLM (screenplay.py, an OpenAI-style chat API) reads the pages two at a time,
      with those marks drawn on, and writes each panel: setting, what happens, every line of
      dialogue with its speaker, sound effects, and evidence for character names.
@@ -43,6 +43,15 @@ moving the book keeps it), kept after the run unless --clean. A run that stops p
 resumes from there when started again; --fresh starts over. --summary-only rewrites just the
 summary. manga-photo (pkgs/manga-photo) finds this folder from the book and reads magi.json
 and the screenplay from it, so keep it (no --clean) for books you mean to render.
+
+--sidecars keeps the expensive output beside the book, where it travels with the library
+(see sidecar.py): .magiv/BOOK.json (Magiv3's marks; reused instead of running the detector
+while it is for the same pages and Magiv3 revision) and .screenplay/BOOK.json (pages, cast,
+summary, tag answers and content check; it restores a missing work folder, so --tags-only,
+--comicinfo-only and --summary-only need no earlier run here) with a readable
+.screenplay/BOOK.md (--no-sidecar-markdown skips it). --magi-only runs just the detector:
+with --sidecars, a first pass over a library can do Magiv3 on a GPU and a second the model.
+A book the content check flags loses its sidecar files. manga-photo reads them too.
 
 Settings come from /etc/build-cbz-summary/config.toml, then
 ~/.config/build-cbz-summary/config.toml, then each --config FILE, then the flags:
@@ -84,9 +93,10 @@ sys.path.insert(0, HERE)
 import comicinfo  # noqa: E402
 import guard  # noqa: E402
 import screenplay  # noqa: E402
+import sidecar  # noqa: E402
 import tags  # noqa: E402
 
-VERSION = "0.4.2"
+VERSION = "0.6.0"
 
 # Overridable so tests never read the host's config.
 SYSTEM_CONFIG = os.environ.get("BUILD_CBZ_SUMMARY_SYSTEM_CONFIG", "/etc/build-cbz-summary/config.toml")
@@ -134,6 +144,11 @@ def parse_args(argv):
     io_.add_argument("--cast", help="also write the cast list (Markdown) here")
     io_.add_argument("--summary", help="also write the story summary alone (Markdown) here")
     io_.add_argument("--json", help="also write pages, cast and summary as one JSON document here")
+    io_.add_argument("--sidecars", action="store_true",
+                     help="keep Magiv3's output and the finished screenplay beside the book, in .magiv/ and "
+                          ".screenplay/, and reuse them (see sidecar.py)")
+    io_.add_argument("--no-sidecar-markdown", action="store_true",
+                     help="with --sidecars, skip the readable .screenplay/BOOK.md")
     io_.add_argument("--work", help="work folder (default: ~/.cache/build-cbz-summary/<book>-<hash>)")
     io_.add_argument("--fresh", action="store_true", help="discard earlier work for this book and start over")
     io_.add_argument("--clean", action="store_true",
@@ -182,8 +197,12 @@ def parse_args(argv):
     magi = ap.add_argument_group("Magiv3 detector")
     magi.add_argument("--magi", help="use this Magiv3 output (JSON) instead of running the detector")
     magi.add_argument("--no-magi", action="store_true", help="read the pages unmarked (faster, less accurate)")
+    magi.add_argument("--magi-only", action="store_true",
+                      help="only run Magiv3 (with --sidecars: write .magiv/BOOK.json) and stop")
     magi.add_argument("--threads", type=int, help="CPU threads for the detector")
-    magi.add_argument("--device", default="cpu", help="torch device for the detector (default cpu)")
+    magi.add_argument("--device", default="cpu",
+                      help="where the detector runs: cpu (default), gpu (NVIDIA or AMD: torch calls both "
+                           "cuda), or a torch device name")
 
     sh = ap.add_argument_group("shared machines")
     sh.add_argument("--share", choices=["always", "free-slot"],
@@ -205,9 +224,17 @@ def run_magi(a, cfg, work):
     if a.magi:
         return a.magi
     out = os.path.join(work, "magi.json")
+    m = cfg["magi"]
+    side = sidecar.paths(a.input)["magiv"]
+    if a.sidecars and not a.fresh:
+        doc = sidecar.load(side, sidecar.MAGIV_FORMAT, a.book_key, revision=m.get("revision"))
+        if doc:
+            with open(out, "w") as f:
+                json.dump(doc["pages"], f)
+            print(f"magi: using {side}", file=sys.stderr)
+            return out
     # Always through detect: it keeps the pages already in magi.json and reads only missing
     # ones (a --limit run leaves some), loading the model only if there are any.
-    m = cfg["magi"]
     if not (m.get("repo") and m.get("revision")):
         raise SystemExit("no Magiv3 model configured ([magi] repo and revision): set them, or use --no-magi")
     if m.get("hf_hub_cache"):
@@ -220,6 +247,15 @@ def run_magi(a, cfg, work):
     except OSError as e:
         raise SystemExit(f"Magiv3 could not load {m['repo']}@{m['revision']} from "
                          f"{os.environ.get('HF_HUB_CACHE')}: {e}\n(or run with --no-magi)")
+    if a.sidecars and not a.limit:
+        with open(out) as f:
+            pages = json.load(f)
+        sidecar.write(side, json.dumps({"format": sidecar.MAGIV_FORMAT, "book_key": a.book_key,
+                                        "repo": m["repo"], "revision": m["revision"],
+                                        "tool": f"build-cbz-summary {VERSION}",
+                                        "date": datetime.date.today().isoformat(), "pages": pages},
+                                       ensure_ascii=False))
+        print(f"wrote {side}", file=sys.stderr)
     return out
 
 
@@ -362,6 +398,8 @@ def check_content(a, cfg, work, summary):
     if result["flagged"]:
         print(f"content check: FLAGGED ({result['minor']}): {result['reason']} pp. {result['pages']}; "
               "nothing was written about this book", file=sys.stderr)
+        if a.sidecars:
+            sidecar.remove(a.input)
         raise SystemExit(guard.EXIT_FLAGGED)
     print("content check: ok", file=sys.stderr)
 
@@ -454,6 +492,63 @@ def update_comicinfo(a, cfg, summary, named, change=None):
         print(f"ComicInfo.xml {verb} {field}:\n  - {old!r}\n  + {new!r}", file=sys.stderr)
 
 
+def _cached(work, name):
+    path = os.path.join(work, name)
+    if os.path.exists(path):
+        with open(path) as f:
+            return json.load(f)
+    return None
+
+
+def restore_screenplay(a, work):
+    """Rebuild the work folder from the book's .screenplay file (when the cache is gone), byte for
+    byte, so the cached tag answers and content check in it still apply. True if it did."""
+    path = sidecar.paths(a.input)["screenplay"]
+    doc = sidecar.load(path, sidecar.SCREENPLAY_FORMAT, a.book_key)
+    if not doc:
+        return False
+    summary = {k: v for k, v in doc.items() if k != "pages" and k not in sidecar.SCREENPLAY_META}
+    summary["cast"] = doc.get("raw_cast") or {}
+    named = doc["pages"]
+    with open(os.path.join(work, "pages.jsonl"), "w") as f:
+        for p in named:
+            f.write(json.dumps(p, ensure_ascii=False) + "\n")
+    with open(os.path.join(work, "summary.json"), "w") as f:
+        json.dump(summary, f, indent=2, ensure_ascii=False)
+    with open(os.path.join(work, "screenplay.md"), "w") as f:
+        f.write(screenplay.markdown(named, summary))
+    for name, key in (("content-check.json", "content_check"), ("tags.json", "tag_answers")):
+        if doc.get(key):
+            with open(os.path.join(work, name), "w") as f:
+                json.dump(doc[key], f, indent=1)
+    print(f"restored the work folder from {path}", file=sys.stderr)
+    return True
+
+
+def save_screenplay(a, cfg, work, summary, named, read_pages):
+    """Write .screenplay/BOOK.json (the --json document plus what made it and the cached
+    answers) and, unless --no-sidecar-markdown, .screenplay/BOOK.md."""
+    p = sidecar.paths(a.input)
+    if read_pages:
+        magiv = None if a.no_magi else {"revision": None if a.magi else cfg["magi"].get("revision"),
+                                        "file": a.magi or os.path.relpath(p["magiv"], os.path.dirname(p["screenplay"]))}
+    else:
+        old = sidecar.load(p["screenplay"], sidecar.SCREENPLAY_FORMAT, a.book_key)
+        magiv = old.get("magiv") if old else None
+    doc = dict(summary, cast=screenplay.named_cast(summary.get("cast") or {}), pages=named)
+    doc.update(format=sidecar.SCREENPLAY_FORMAT, book_key=a.book_key, tool=f"build-cbz-summary {VERSION}",
+               date=datetime.date.today().isoformat(), magiv=magiv, raw_cast=summary.get("cast") or {},
+               content_check=_cached(work, "content-check.json"), tag_answers=_cached(work, "tags.json"))
+    sidecar.write(p["screenplay"], json.dumps(doc, indent=1, ensure_ascii=False))
+    if a.no_sidecar_markdown:
+        if os.path.exists(p["markdown"]):
+            os.remove(p["markdown"])
+    else:
+        with open(os.path.join(work, "screenplay.md")) as f:
+            sidecar.write(p["markdown"], f.read())
+    print(f"wrote {p['screenplay']}", file=sys.stderr)
+
+
 def main(argv=None):
     a = parse_args(argv)
     if not os.path.isfile(a.input):
@@ -464,13 +559,23 @@ def main(argv=None):
         shutil.rmtree(work)
     os.makedirs(work, exist_ok=True)
     print(f"work folder: {work}", file=sys.stderr)
+    a.book_key = book_key(a.input) if a.sidecars else None
+    restored = (a.sidecars and not a.fresh and not a.magi_only
+                and not os.path.exists(os.path.join(work, "summary.json")) and restore_screenplay(a, work))
 
     for flag in ("summary_only", "comicinfo_only", "tags_only"):
         if getattr(a, flag) and not os.path.exists(os.path.join(work, "summary.json")):
             raise SystemExit(f"--{flag.replace('_', '-')} needs a finished run in {work}")
     gate = set_gate(a, cfg)
+    if a.magi_only:
+        if gate:
+            gate.check_memory()
+        run_magi(a, cfg, work)
+        return
     reuse = a.comicinfo_only or a.tags_only
-    if not reuse:
+    # A restored screenplay is finished: only --summary-only redoes part of it.
+    read_pages = not reuse and not a.summary_only and not restored
+    if not reuse and not (restored and not a.summary_only):
         if gate:
             gate.check_memory()
         magi_path = None if a.summary_only else run_magi(a, cfg, work)
@@ -511,6 +616,8 @@ def main(argv=None):
         print("ComicInfo.xml: tags already up to date", file=sys.stderr)
     elif write_info or a.write_tags:
         update_comicinfo(a, cfg, summary if write_info else None, named, change if a.write_tags else None)
+    if a.sidecars and not a.limit and not summary.get("index_error"):
+        save_screenplay(a, cfg, work, summary, named, read_pages)
     if summary.get("index_error"):
         print(f"warning: the story summary failed ({summary['index_error']}); "
               "rerun with --summary-only to retry it", file=sys.stderr)

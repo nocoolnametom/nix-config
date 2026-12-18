@@ -21,10 +21,12 @@ frames with the original balloons on top. Output in OUT:
 Reruns resume: a panel with prompt.json and its renders on disk is not asked or rendered
 again (delete its folder to redo it).
 
-Inputs: build-cbz-summary's work folder for the book, which holds both of the files below
-(found the way build-cbz-summary names it: ~/.cache/build-cbz-summary/<book>-<hash of its
-pages>, so the same book is found wherever it lives; --work names another). --magi and --screenplay override it:
---magi is Magiv3's output for the book (a JSON list with, per page, "page" and
+Inputs: the files build-cbz-summary --sidecars keeps beside the book (.magiv/BOOK.json and
+.screenplay/BOOK.json, used when they are for this book's pages), else its work folder for the
+book, which holds both (found the way build-cbz-summary names it:
+~/.cache/build-cbz-summary/<book>-<hash of its pages>, so the same book is found wherever it
+lives; --work names another, and skips the sidecars). --magi and --screenplay override both:
+--magi is Magiv3's output for the book (a .magiv file, or a JSON list with, per page, "page" and
 "detections" {"panels", "texts"} boxes and optional "ocr" {"bboxes"}). --screenplay is a
 screenplay folder (summary.json with "cast" {id: {"name", "look"}}, and pages.jsonl with
 per-page "panels"[]."characters"), or the single file build-cbz-summary --json writes; it
@@ -348,20 +350,51 @@ def page_label(name):
     return PurePosixPath(name).name.split(".")[0]
 
 
-def summary_work_folder(cbz):
-    """build-cbz-summary's default work folder for this book (same rule as its default_work):
-    keyed on the pages' names, sizes and CRCs, so a rewritten ComicInfo.xml or a moved file
-    keeps it."""
+def book_key(cbz):
+    """build-cbz-summary's key for the book's pages (same rule as its book_key): their names,
+    sizes and CRCs, so a rewritten ComicInfo.xml or a moved file keeps it."""
     with zipfile.ZipFile(cbz) as zf:
         parts = [f"{n}|{zf.getinfo(n).file_size}|{zf.getinfo(n).CRC}" for n in list_pages(zf)]
-    key = hashlib.sha1("\n".join(parts).encode()).hexdigest()[:10]
+    return hashlib.sha1("\n".join(parts).encode()).hexdigest()[:10]
+
+
+def summary_work_folder(cbz):
+    """build-cbz-summary's default work folder for this book (same rule as its default_work)."""
     stem = os.path.splitext(os.path.basename(cbz))[0]
     base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
-    return os.path.join(base, "build-cbz-summary", f"{stem}-{key}")
+    return os.path.join(base, "build-cbz-summary", f"{stem}-{book_key(cbz)}")
+
+
+# build-cbz-summary --sidecars keeps its output beside the book (pkgs/build-cbz-summary/sidecar.py;
+# keep these in step, a test checks): .magiv/BOOK.json and .screenplay/BOOK.json.
+MAGIV_FORMAT = "build-cbz-summary/magiv 1"
+SCREENPLAY_FORMAT = "build-cbz-summary/screenplay 1"
+
+
+def sidecar_paths(cbz):
+    folder = os.path.dirname(os.path.abspath(cbz))
+    stem = os.path.splitext(os.path.basename(cbz))[0]
+    return {"magiv": os.path.join(folder, ".magiv", stem + ".json"),
+            "screenplay": os.path.join(folder, ".screenplay", stem + ".json")}
+
+
+def sidecar_for(path, fmt, key):
+    """path if it is a build-cbz-summary sidecar in this format for these pages, else None."""
+    try:
+        with open(path) as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return path if isinstance(doc, dict) and doc.get("format") == fmt and doc.get("book_key") == key else None
 
 
 def find_inputs(a):
-    """Fill a.magi and a.screenplay from build-cbz-summary's work folder where not given."""
+    """Fill a.magi and a.screenplay where not given: from the sidecar files beside the book
+    (build-cbz-summary --sidecars), else from build-cbz-summary's work folder."""
+    if not (a.magi and a.screenplay) and not a.work:
+        key, side = book_key(a.cbz), sidecar_paths(a.cbz)
+        a.magi = a.magi or sidecar_for(side["magiv"], MAGIV_FORMAT, key)
+        a.screenplay = a.screenplay or sidecar_for(side["screenplay"], SCREENPLAY_FORMAT, key)
     work = a.work or summary_work_folder(a.cbz)
     if not a.magi:
         if not os.path.exists(os.path.join(work, "magi.json")):
@@ -791,7 +824,9 @@ class Run:
         a = self.args
         looks, on_page = load_screenplay(a.screenplay)
         with open(a.magi) as f:
-            magi = {str(r["page"]): r for r in json.load(f)}
+            doc = json.load(f)
+            # A .magiv sidecar wraps the page records in a document; magi.json is the bare list.
+            magi = {str(r["page"]): r for r in (doc["pages"] if isinstance(doc, dict) else doc)}
         zf = zipfile.ZipFile(a.cbz)
         names = {page_label(n): n for n in list_pages(zf)}
         if a.pages == "all":
@@ -860,7 +895,8 @@ def parse_args(argv):
     ap.add_argument("cbz", nargs="?", help="the book (CBZ)")
     ap.add_argument("-o", "--out", help="output folder")
     ap.add_argument("--work", help="build-cbz-summary's work folder for the book (default: found from the book's path)")
-    ap.add_argument("--magi", help="Magiv3 output for the book (JSON); default: the work folder's magi.json")
+    ap.add_argument("--magi", help="Magiv3 output for the book (JSON); default: .magiv/BOOK.json beside the "
+                                   "book, else the work folder's magi.json")
     ap.add_argument("--screenplay", help="screenplay folder or build-cbz-summary --json file, for each character's "
                                          "look; default: the work folder")
     ap.add_argument("--pages", default="all", help='comma-separated page labels, or "all" (default)')
