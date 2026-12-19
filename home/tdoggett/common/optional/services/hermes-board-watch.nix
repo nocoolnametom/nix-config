@@ -21,7 +21,9 @@
 #
 #     The "events" check (built-in, always on) pages the card-level events
 #     Hermes itself does not page: it runs `hermes kanban list --json` and
-#     reports one line per card whose status is blocked or review
+#     reports one line per card whose status is blocked or review; a blocked
+#     review with an active follow-up chain is reported as the chain (with
+#     per-card statuses) instead of as "stuck waiting on Tom"
 #     (a task that blocks or asks for review only appends an event to its
 #     own board; there is no ntfy/notification path for it upstream), so a
 #     stuck or review-pending card reaches the phone via the same findings
@@ -224,6 +226,25 @@ let
           echo "hermes kanban show $id failed" >&2
           exit 2
         }
+        # A review that already got a follow-up chain (a "Follow-up chain
+        # created" comment) is NOT stuck waiting on Tom: it is reported as the
+        # chain, with each chain card's status and the superseded old test/PR.
+        # A needs-tom block (no chain comment) keeps the "asks" line below.
+        chain=$(jq -r '
+          ([.events[]? | select(.kind == "commented") | .payload.body // "" | scan("Follow-up chain created: ([^.]+)")] | flatten | last // empty)
+        ' <<<"$card")
+        if [ -n "$chain" ]; then
+          chain_status=""
+          for c in $(echo "$chain" | sed -E 's/->/ /g; s/^ +| +$//g' | tr ' ' '\n'); do
+            sc=$(hermes kanban show "$c" --json 2>/dev/null | jq -r '.task.status // "unknown"' || true)
+            chain_status="$chain_status $c:${"sc:-unknown"}"
+          done
+          jq -r --arg id "$id" --arg chain "$chain" --arg chain_status "$chain_status" '
+            .task as $t
+            | "blocked \($id) \($t.assignee // "-") \($t.title) -- follow-up chain \($chain) --\($chain_status) -- old test/PR superseded; do not run it"
+          ' <<<"$card"
+          continue
+        fi
         jq -r --arg id "$id" '
           .task as $t
           | ([.events[]? | select(.kind == "blocked")] | last | .payload.reason // "") as $why
