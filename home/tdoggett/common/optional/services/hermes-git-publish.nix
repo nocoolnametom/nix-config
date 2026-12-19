@@ -511,7 +511,11 @@ let
           case $line in
             "worktree "*) wt=''${line#worktree } ;;
             "branch refs/heads/$2")
-              [ -d "$wt" ] && { echo "$wt"; return; }
+              # A worktree whose .git file went missing (PR #38's, 2026-12-19)
+              # makes every git command in it fall through to the main clone
+              # on main; git knows the link, so restore it.
+              [ -d "$wt" ] && [ ! -e "$wt/.git" ] && git -C "$1" worktree repair "$wt" >&2
+              [ -e "$wt/.git" ] && { echo "$wt"; return; }
               ;;
           esac
         done < <(git -C "$1" worktree list --porcelain 2>/dev/null || true)
