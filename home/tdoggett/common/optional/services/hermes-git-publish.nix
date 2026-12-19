@@ -19,7 +19,9 @@
 #    - pushes them without --force (a branch that diverged on GitHub is
 #      refused) using a one-hour token of the GitHub App
 #      (configVars.github.app, key in sops), never the user's own keys;
-#    - opens a pull request, or reports the open one for that branch.
+#    - opens a pull request, or reports the open one for that branch, and
+#      (copilotReview) asks Copilot to review a new one with the owner's
+#      token (hermes-copilot-review.sh).
 #
 #  With --test-host (the `git_test_deploy` tool) it instead pushes the branch
 #  to `testing-<host>` for comin to apply with `nixos-rebuild test`: only for
@@ -69,6 +71,18 @@ let
     worker.home
   ]
   ++ lib.optional systemMode osConfig.services.hermes-system.projects.root;
+
+  # Requests Copilot's review of a new pull request with the owner's token
+  # (copilotReview); the App's own request is silently ignored by GitHub.
+  copilotReview = pkgs.writeShellApplication {
+    name = "hermes-copilot-review";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.curl
+      pkgs.jq
+    ];
+    text = builtins.readFile ./hermes-copilot-review.sh;
+  };
 
   publish = pkgs.writeShellApplication {
     name = "hermes-git-publish";
@@ -362,6 +376,9 @@ let
         || fail "pushed $branch, but opening the pull request failed: $(jq -r '.message // .' <<<"$response" 2>/dev/null | head -3)"
       track "$(jq -r .number <<<"$response")" "$(jq -r .html_url <<<"$response")"
       assign_pr "$(jq -r .number <<<"$response")"
+      ${lib.optionalString cfg.copilotReview.enable ''
+        note="$note $(${lib.getExe copilotReview} ${lib.escapeShellArg cfg.copilotReview.tokenFile} "$slug" "$(jq -r .number <<<"$response")")"
+      ''}
       echo "$pushed and opened $(jq -r .html_url <<<"$response").$note${lib.optionalString cfg.prWatch.enable " Review comments (from ${lib.concatStringsSep ", " cfg.prWatch.reviewers}) come back to the board as a follow-up card about ${toString cfg.prWatch.quietMinutes} minutes after the last push; nothing to wait for here."}"
     '';
   };
@@ -808,6 +825,30 @@ in
         description = "The watch script.";
       };
     };
+    copilotReview = {
+      enable = lib.mkEnableOption ''
+        asking GitHub Copilot to review each pull request git_publish opens.
+        The request uses the repository owner's own token (`tokenSecret`),
+        because GitHub silently ignores one from the App, and the owner's
+        "request Copilot review" ruleset skips App-opened pull requests.
+        Best effort: a failed request never fails the publish; the review
+        effort follows the owner's Copilot settings'';
+      tokenSecret = lib.mkOption {
+        type = lib.types.str;
+        default = "homelab/hermes/github-copilot-review-token";
+        description = "sops key holding the owner's GitHub token (fine-grained, Pull requests: read and write on `repos`).";
+      };
+      tokenFile = lib.mkOption {
+        type = lib.types.str;
+        default =
+          if systemMode then
+            osConfig.sops.secrets.${cfg.copilotReview.tokenSecret}.path
+          else
+            config.sops.secrets.${cfg.copilotReview.tokenSecret}.path;
+        defaultText = lib.literalExpression "the decrypted tokenSecret (the system's copy when services.hermes-system is on)";
+        description = "Path of the token at run time.";
+      };
+    };
     assignees = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -862,7 +903,12 @@ in
 
   config = lib.mkIf cfg.enable {
     # In system mode hermes-system.nix decrypts the key for the service user.
-    sops.secrets = lib.mkIf (!systemMode) { ${cfg.appKeySecret} = { }; };
+    sops.secrets = lib.mkIf (!systemMode) (
+      {
+        ${cfg.appKeySecret} = { };
+      }
+      // lib.optionalAttrs cfg.copilotReview.enable { ${cfg.copilotReview.tokenSecret} = { }; }
+    );
 
     services.hermes-agent.hermesHomeFiles = lib.mkMerge (
       map (

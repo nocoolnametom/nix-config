@@ -672,6 +672,10 @@ in
           // lib.optionalAttrs (cfg.github.appId != null) {
             ${cfg.github.appKeySecret}.owner = user;
           }
+          # git_publish's Copilot review request (hermes-git-publish.nix).
+          // lib.optionalAttrs (hmUser.services.hermes-git-publish.copilotReview.enable or false) {
+            ${hmUser.services.hermes-git-publish.copilotReview.tokenSecret}.owner = user;
+          }
           // lib.mapAttrs' (_: secret: lib.nameValuePair secret { owner = user; }) cfg.github.deployKeys;
         sops.templates = lib.mapAttrs' (
           kind: name:

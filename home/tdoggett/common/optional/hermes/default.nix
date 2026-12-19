@@ -485,6 +485,9 @@ in
       "feanor"
       "smeagol"
     ];
+    # Copilot reviews each new PR, requested with Tom's own token (the App's
+    # request is ignored; see hermes-copilot-review.sh).
+    copilotReview.enable = true;
   };
 
   # Outside liveness for the gateway and the board, and a daily backup of
