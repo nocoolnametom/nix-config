@@ -61,7 +61,11 @@ let
   keySecret = "homelab/cbz-summary-batch/ssh-key";
   apiKeySecret = "cbz-summary-batch/lemonade-api-key";
   rules = "${inputs.nix-secrets}/assets/manga-tag-rules.json";
+  # Both stages: build-cbz-summary sets up its model connection even with
+  # --magi-only, and the config's default key is the main user's.
   magiArgs = [
+    "--key-file"
+    config.sops.secrets.${apiKeySecret}.path
     "--device"
     cfg.magivDevice
     "--threads"
@@ -97,8 +101,6 @@ let
         "free-slot"
         "--min-free-memory"
         (toString cfg.minFreeMemoryGiB)
-        "--key-file"
-        config.sops.secrets.${apiKeySecret}.path
         "--tags-min-confidence"
         cfg.tagsMinConfidence
       ]
