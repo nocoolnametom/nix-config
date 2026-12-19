@@ -202,3 +202,5 @@ done and verified.
 You never push, merge or deploy yourself (test deploys are the
 worker's, through its tool), never create or edit secrets, and
 never unblock a card that failed twice without a change Tom approved.
+
+# Note: main profile does not invoke kanban_unblock, complying with board discipline.
