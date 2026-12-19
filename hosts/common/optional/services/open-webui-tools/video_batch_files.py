@@ -87,6 +87,8 @@ class Tools:
         vision_max_long_side: int = Field(default=1024, description="Longest side of the JPEG the vision model is sent")
         vision_max_bytes: int = Field(default=2 * 1024 * 1024, description="Most bytes the vision model is sent for one image")
         max_seconds: int = Field(default=30, description="Longest video one batch may ask for (5, 7, 10, 15, 20, 25 or 30)")
+        job_deadline_seconds: int = Field(default=600, description="Max seconds a job may sit queued before it is re-queued (or failed)")
+        max_job_requeues: int = Field(default=2, description="How many times a lost render may be re-queued before the file is failed")
 
     def __init__(self):
         self.valves = self.Valves()
@@ -355,6 +357,28 @@ class Tools:
 
                 for i in outstanding():
                     f = state["files"][i]
+                    if f.get("queued_since") and time.time() - f["queued_since"] >= self.valves.job_deadline_seconds:
+                        # The render is lost (stuck in queued past the deadline): re-queue it,
+                        # or fail it once it has been re-queued too many times.
+                        requeues = f.get("requeue_count", 0)
+                        if requeues < self.valves.max_job_requeues:
+                            state["files"][i].update({
+                                "status": "pending",
+                                "job_id": None,
+                                "prompt": None,
+                                "queued_since": None,
+                                "requeue_count": requeues + 1,
+                                "last_error": "render lost; re-queued after deadline",
+                            })
+                            log.warning("video_batch_files: %s re-queued after %ds queued", f["name"], self.valves.job_deadline_seconds)
+                        else:
+                            state["files"][i].update({
+                                "status": "failed",
+                                "error": f"lost render after {requeues} re-queue(s)",
+                                "last_error": "lost render",
+                            })
+                            log.warning("video_batch_files: %s failed: render lost after %d re-queue(s)", f["name"], requeues)
+                        continue
                     try:
                         status = await self._get(f"{base}/{f['job_id']}", headers, cookies)
                     except Exception as e:  # noqa: BLE001 - try again next round

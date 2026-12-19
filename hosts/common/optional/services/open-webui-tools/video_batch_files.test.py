@@ -449,5 +449,36 @@ class ToolTest(unittest.TestCase):
         self.assertEqual(state["owner_id"], "u1")
 
 
+
+    def test_lost_job_does_not_stall_batch(self):
+        self.fake.add_file("lost", "lost.png", created_at=1_700_000_100)
+        self.fake.add_file("ok", "ok.png", created_at=1_700_000_200)
+        state = self._state_for(["lost", "ok"])
+
+        tools = self._make_tools(in_flight=2)
+        orig_post = tools._post
+
+        async def lost_post(base, headers, cookies, model, prompt, seconds, data_uri, ctype, filename):
+            if filename == "lost.png":
+                job_id = f"job-{self.post_count}"
+                self.post_count += 1
+                self.fake_jobs[job_id] = {"rounds_left": 10**9}
+                return {"id": job_id}
+            return await orig_post(base, headers, cookies, model, prompt, seconds, data_uri, ctype, filename)
+
+        tools._post = lost_post
+        tools.valves.job_deadline_seconds = 0.01
+        tools.valves.max_job_requeues = 2
+
+        self._run_batch(tools, state)
+
+        f_lost, f_ok = state["files"]
+        self.assertEqual(f_ok["status"], "done", "the healthy file completes despite the lost render")
+        self.assertEqual(f_lost["status"], "failed")
+        self.assertIn("lost render", f_lost["error"])
+        # 1 initial + 2 re-queues
+        self.assertEqual(self.post_count, 1 + 3, "lost job re-posted per the deadline policy")
+
+
 if __name__ == "__main__":
     unittest.main()
