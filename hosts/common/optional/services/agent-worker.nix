@@ -358,6 +358,27 @@ in
     # host pulls; it has no network). A link, so an edit inside the box
     # doesn't survive the next switch.
     systemd.tmpfiles.settings."10-agent-worker-git" = {
+      # The shell's starting directory for Hermes profiles on the ssh backend
+      # (their terminal.cwd). Hermes's ssh backend always starts there, never
+      # in a card's workspace, so it is empty on purpose: a relative path
+      # fails instead of landing in some clone that happens to sit beside it
+      # (2026-12-19: cards started in this home edited a stale clone in it).
+      "${cfg.home}/no-card-workspace".d = {
+        user = cfg.user;
+        group = cfg.user;
+        mode = "0755";
+      };
+      "${cfg.home}/no-card-workspace/README"."L+".argument = toString (
+        pkgs.writeText "agent-worker-no-card-workspace-README" ''
+          This directory is empty on purpose. It is not your workspace.
+
+          Your card's workspace is the path on the card's `workspace:` line
+          (for example /var/lib/hermes-projects/nix-config/.worktrees/t_<card>).
+          Use absolute paths under it for every read, edit and command,
+          e.g. `git -C <workspace> status` and patch paths starting with
+          <workspace>/. Relative paths resolve here and will not find the repo.
+        ''
+      );
       "${cfg.home}/.config".d = {
         user = cfg.user;
         group = cfg.user;

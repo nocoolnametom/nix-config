@@ -62,12 +62,15 @@ in
             ssh_host = "127.0.0.1";
             ssh_user = osConfig.services.agent-worker.user;
             ssh_key = agentWorkerKey;
-            # No `cwd` on purpose. Hermes's kanban dispatcher sets TERMINAL_CWD
-            # to the card's worktree, but an explicit terminal.cwd here would
-            # override it: until 2026-12-19 it pointed at a shared clone in
-            # the worker's home, so every card's relative paths (patch,
-            # write_file, terminal) landed in that one clone, not the card's
-            # worktree. Without a card the ssh backend starts in `~`.
+            # Hermes's ssh backend always starts in terminal.cwd: the
+            # dispatcher's per-card TERMINAL_CWD is dropped by the
+            # one-gateway runtime and never reaches ssh sessions. Until
+            # 2026-12-19 this pointed at a shared clone, so every card's
+            # relative paths landed in that one clone; unset, it fell back to
+            # `~`, where `nix-config/...` still found that clone. An empty
+            # directory makes a relative path fail instead, and its README
+            # says to use the card's workspace by absolute path.
+            cwd = "${osConfig.services.agent-worker.home}/no-card-workspace";
           };
           approvals.mode = "off";
           memory.provider = if hindsightEnabled then "hindsight" else "";
