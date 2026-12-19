@@ -34,6 +34,10 @@ from typing import Any, Optional
 
 EDIT_TOOLS = {"patch", "write_file"}
 READ_ONLY_TOOLS = {"read_file", "search_files", "todo", "fix_done"}
+# A successful call to one of these closes the card: the report is on the
+# board, so anything after it is wasted work holding a model slot.
+CLOSING_TOOLS = {"kanban_complete", "kanban_block"}
+CLOSED_MESSAGE = "[extra-work budget] The card is closed and your report is on the board. Reply with one line and stop."
 NIX_CHECKS = ("nix eval", "nix build", "nix flake check", "nixos-rebuild build", "nixos-rebuild dry-build")
 TASK_EXCERPT_CHARS = 600
 
@@ -114,7 +118,7 @@ def _state(session_id: str) -> dict[str, Any]:
         {
             "task": "",
             "edited": [],
-            "phase": "fixing",  # fixing | fallback | extra
+            "phase": "fixing",  # fixing | fallback | extra | closed
             "fixing_used": 0,
             "fixing_cap_hit": False,
             "budget": 0,
@@ -175,6 +179,8 @@ def _calls(count: int) -> str:
 
 def _handle_fix_done(args: dict, session_id: str = "", **_: Any) -> str:
     state = _state(session_id)
+    if state["phase"] == "closed":
+        return json.dumps({"result": CLOSED_MESSAGE})
     if state["phase"] == "extra":
         return json.dumps({"result": "fix_done was already called; carry on with your report."})
     # From the fallback, only what is left of it: in T7 (2026-10-13) a worker
@@ -285,6 +291,8 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "
     state = _state(session_id)
     if tool_name == "fix_done":
         return None
+    if state["phase"] == "closed" and not tool_name.startswith("kanban_"):
+        return {"action": "block", "message": "Not run: " + CLOSED_MESSAGE}
     blocked = _remote_command_block(tool_name, args, state["deployed_hosts"])
     if blocked is not None:
         # Count the attempt so a model that keeps trying still hits the budget
@@ -299,7 +307,10 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "
         return None
 
     if state["used"] >= state["budget"]:
-        if tool_name in READ_ONLY_TOOLS:
+        # Board calls are how the report gets handed off (kanban_block,
+        # kanban_complete, ...): refusing them loses the report and the run is
+        # recorded as a crash.
+        if tool_name in READ_ONLY_TOOLS or tool_name.startswith("kanban_"):
             return None
         return {
             "action": "block",
@@ -334,6 +345,11 @@ def _on_transform_tool_result(
     if tool_name == "fix_done":
         return None
     succeeded = _succeeded(tool_name, result, status)
+
+    if tool_name in CLOSING_TOOLS and succeeded:
+        _start_budget(state, "closed", 0)
+        state["final_sent"] = True
+        return result + "\n\n" + CLOSED_MESSAGE if isinstance(result, str) else None
 
     if tool_name == "git_test_deploy" and succeeded and isinstance(args, dict):
         host = str(args.get("host") or "").strip()

@@ -123,13 +123,16 @@ Reporting - the human decides from this, so it must be exactly true:
   without git, list every file you changed with the changed lines.
 
 When every part of the task is done and checked, call the fix_done tool
-with a summary, then write your report. After fix_done you have a few
-tool calls left for extra checking, and edits to other files are
-refused.
+with a summary. After fix_done you have a few tool calls left for extra
+checking, and edits to other files are refused.
 
-End with a report: what you changed, how you identified the cause, the
-exact verification commands and their results, anything that failed,
-and what you still need from the human.
+Your report goes in the board call that ends the card (kanban_complete,
+or kanban_block if something is unfinished): what you changed, how you
+identified the cause, the exact verification commands and their
+results, anything that failed, and what you still need from the human.
+That call is your last action: after it, reply with one line and stop.
+Nobody reads text written after the card is closed, and writing it holds
+a model slot other cards are waiting for.
 
 Review cards ("Review: <topic>"): you check another card's work and
 change nothing. Start from the branch the card names. Read its
