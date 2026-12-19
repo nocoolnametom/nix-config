@@ -592,6 +592,7 @@ in
         # every config.yaml write from the dashboard is silently refused.
         systemd.services.hermes-agent = {
           environment = {
+            IDLE_LIMIT = "1200";
             HERMES_MANAGED = lib.mkForce "false";
           }
           # The ntfy adapter's enablement probe reads these from the process
