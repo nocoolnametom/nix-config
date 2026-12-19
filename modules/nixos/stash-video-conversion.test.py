@@ -92,6 +92,10 @@ IFS=',' read -ra bad <<< "${FAKE_FAIL_ENCODE:-}"
 for b in "${bad[@]}"; do
   [[ "$b" == "$base" ]] && { echo "[fake HandBrake] $base encode failed" >&2; exit 1; }
 done
+IFS=',' read -ra oom <<< "${FAKE_OOM_KILL:-}"
+for b in "${oom[@]}"; do
+  [[ "$b" == "$base" ]] && { echo "[fake HandBrake] $base killed by kernel OOM killer" >&2; exit 137; }
+done
 mkdir -p "$(dirname "$OUTPUT")"
 printf 'converted data for %s\n' "$base" > "$OUTPUT"
 exit 0
@@ -107,7 +111,8 @@ def make_fixture(root: Path, scenario: str) -> dict:
     side_dir = state / "incoming-ids"
     pending = state / "pending"
     quarantine = state / "quarantine"
-    for d in (incoming, transcoding, finished, origins, side_dir, pending, quarantine):
+    for d in (incoming, transcoding, finished, origins, side_dir, pending, quarantine,
+              state / "failed", state / "attempts"):
         d.mkdir(parents=True)
     (state / "completed.ids").touch()
     (state / "failed.ids").touch()
@@ -148,6 +153,16 @@ def make_fixture(root: Path, scenario: str) -> dict:
         # Subtitle-bearing source -> MKV output.
         add("aaa-subs.mkv", "1300", "/remote/lib/aaa-subs.mkv")
         (state / "current-video-id").write_text("1300\n")
+    elif scenario.startswith("h"):
+        # OOM-killed encode: file must be kept for a later retry.
+        add("aaa-oom.mp4", "800", "/remote/lib/aaa-oom.mp4")
+    elif scenario.startswith("j"):
+        add("aaa-oom.mp4", "800", "/remote/lib/aaa-oom.mp4")
+    elif scenario.startswith("k"):
+        add("aaa-flaky.mp4", "940", "/remote/lib/aaa-flaky.mp4")
+    elif scenario.startswith("i"):
+        # Shared-lock contention: some other pipeline holds it.
+        add("aaa-locked.mp4", "900", "/remote/lib/aaa-locked.mp4")
     elif scenario.startswith("g"):
         # Interrupted encode: pending record + finished file + sidecar present.
         add("bbb-recovered.mp4", "700", "/remote/lib/bbb-recovered.mp4")
@@ -162,6 +177,7 @@ def make_fixture(root: Path, scenario: str) -> dict:
         "origins": origins, "side_dir": side_dir, "pending": pending,
         "quarantine": quarantine,
         "completed": state / "completed.ids", "failed": state / "failed.ids",
+        "failed_dir": state / "failed", "attempts_dir": state / "attempts",
     }
 
 
@@ -208,7 +224,9 @@ def finished_origin_ids(fixture):
 # ---------------------------------------------------------------- scenarios
 
 def scenario_a(fixture, script):
-    proc = run_script(script, fixture, {"FAKE_FAIL_ENCODE": "aaa-lefover.mp4"})
+    # One failed attempt against the default bound (3) would keep the file for a
+    # retry; pin MAX_ATTEMPTS=1 so this scenario keeps its legacy single-attempt shape.
+    proc = run_script(script, fixture, {"FAKE_FAIL_ENCODE": "aaa-lefover.mp4", "MAX_ATTEMPTS": "1"})
     assert proc.returncode == 0, f"script exited {proc.returncode}: {proc.stderr}"
     completed, failed = read_ids(fixture["completed"]), read_ids(fixture["failed"])
     assert "200" in completed, f"B's id never recorded (got {completed}); fetch would skip it"
@@ -217,6 +235,7 @@ def scenario_a(fixture, script):
     finished = finished_names(fixture)
     assert any(n.startswith("200.") for n in finished), f"B missing from finished: {finished}"
     assert not list(fixture["incoming"].glob("aaa-lefover.mp4")), "failed source must not be left behind"
+    assert list(fixture["failed_dir"].glob("aaa-lefover.mp4")), "failed source must have been moved aside"
     assert "200" in finished_origin_ids(fixture), "finished origin record for B missing"
 
 
@@ -285,6 +304,66 @@ def scenario_g(fixture, script):
     assert (fixture["origins"] / "finished" / "700").read_text().strip() == "/remote/lib/bbb-recovered.mp4"
 
 
+def scenario_h(fixture, script):
+    proc = run_script(script, fixture, {"FAKE_OOM_KILL": "aaa-oom.mp4"})
+    assert proc.returncode == 0, f"script exited {proc.returncode}: {proc.stderr}"
+    completed, failed = read_ids(fixture["completed"]), read_ids(fixture["failed"])
+    assert "800" not in completed and "800" not in failed, f"OOM-killed file must neither complete nor fail (completed: {completed}, failed: {failed})"
+    assert list(fixture["incoming"].glob("aaa-oom.mp4")), "OOM-killed input must be kept for retry"
+    assert list(fixture["side_dir"].glob("aaa-oom.mp4")), "sidecar must be kept for retry"
+    assert not finished_names(fixture), f"no output expected on OOM kill: {finished_names(fixture)}"
+
+
+def scenario_i(fixture, script):
+    import fcntl
+    lock_path = fixture["root"] / "shared.lock"
+    lock_path.touch(mode=0o666)
+    fd = open(lock_path, "w")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        proc = run_script(script, fixture, {"SHARED_LOCK_PATH": str(lock_path)})
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        fd.close()
+    assert proc.returncode == 1, f"script must abort while the shared lock is held (exit {proc.returncode}: {proc.stderr})"
+    completed, failed = read_ids(fixture["completed"]), read_ids(fixture["failed"])
+    assert "900" not in completed and "900" not in failed, f"nothing may be recorded under lock contention (completed: {completed}, failed: {failed})"
+    assert list(fixture["incoming"].glob("aaa-locked.mp4")), "input must survive lock contention"
+
+
+def scenario_j(fixture, script):
+    # OOM-killed encode: kept for retry until the attempt bound, then moved aside.
+    env = {"FAKE_OOM_KILL": "aaa-oom.mp4", "MAX_ATTEMPTS": "3", "OOM_BACKOFF": "0"}
+    for i in range(1, 4):
+        proc = run_script(script, fixture, env)
+        assert proc.returncode == 0, f"attempt {i}: {proc.stderr}"
+        if i < 3:
+            assert list(fixture["incoming"].glob("aaa-oom.mp4")), f"attempt {i}: file must be kept for a retry"
+            assert not read_ids(fixture["failed"]), f"attempt {i}: must not be recorded as failed yet"
+        else:
+            assert not list(fixture["incoming"].glob("aaa-oom.mp4")), "attempt 3: file must have been moved aside"
+    assert not list(fixture["side_dir"].glob("aaa-oom.mp4")), "sidecar must move aside too"
+    assert "800" in read_ids(fixture["failed"]), "OOM-bound file must be recorded as failed"
+    assert list(fixture["failed_dir"].glob("aaa-oom.mp4")), "OOM-bound file must be in failed/"
+    assert not (fixture["attempts_dir"] / "800").exists(), "counter must be removed on give-up"
+
+
+def scenario_k(fixture, script):
+    # Non-OOM encode failure: kept for retry until the attempt bound, then moved aside.
+    env = {"FAKE_FAIL_ENCODE": "aaa-flaky.mp4", "MAX_ATTEMPTS": "3"}
+    for i in range(1, 4):
+        proc = run_script(script, fixture, env)
+        assert proc.returncode == 0, f"attempt {i}: {proc.stderr}"
+        if i < 3:
+            assert list(fixture["incoming"].glob("aaa-flaky.mp4")), f"attempt {i}: file must be kept for a retry"
+            assert not read_ids(fixture["failed"]), f"attempt {i}: must not be recorded as failed yet"
+        else:
+            assert not list(fixture["incoming"].glob("aaa-flaky.mp4")), "attempt 3: file must have been moved aside"
+    assert "940" in read_ids(fixture["failed"]), "non-OOM-bound file must be recorded as failed"
+    assert list(fixture["failed_dir"].glob("aaa-flaky.mp4")), "non-OOM-bound file must be in failed/"
+    assert not (fixture["attempts_dir"] / "940").exists(), "counter must be removed on give-up"
+
+
 SCENARIOS = [
     ("a", scenario_a, "leftover A fails + new B succeeds: A failed, B completed, B not skipped"),
     ("b", scenario_b, "both files succeed: both completed"),
@@ -293,12 +372,16 @@ SCENARIOS = [
     ("e", scenario_e, "ambiguous multi-file quarantined, never guessed"),
     ("f", scenario_f, "subtitle-bearing file keeps .av1.mkv output"),
     ("g", scenario_g, "interrupted encode is recorded before upload can consume it"),
+    ("h", scenario_h, "OOM-killed encode is kept for retry, never failed"),
+    ("i", scenario_i, "shared-lock contention aborts the cycle without touching files"),
+    ("j", scenario_j, "OOM-killed encode kept for retry until the attempt bound, then moved aside"),
+    ("k", scenario_k, "non-OOM encode failure kept for retry until the attempt bound, then moved aside"),
 ]
 
 EXPECTED = {name: "pass" for name, _, _ in SCENARIOS}
 # Old (pre-fix 24154cb) inline logic: per-file ID gaps, hard-abort on ffprobe
 # failure, shared current-video-id - these must all FAIL.
-EXPECTED_OLD = {"a": "fail", "b": "fail", "c": "fail", "d": "pass", "e": "fail", "f": "pass", "g": "fail"}
+EXPECTED_OLD = {"a": "fail", "b": "fail", "c": "fail", "d": "pass", "e": "fail", "f": "pass", "g": "fail", "h": "fail", "i": "fail", "j": "fail", "k": "fail"}
 
 
 def run_all(script, expected):

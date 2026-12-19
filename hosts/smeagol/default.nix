@@ -149,6 +149,80 @@ in
   systemd.services.nzbget-to-management.serviceConfig.OOMScoreAdjust = 500;
   systemd.services.stash-video-convert.serviceConfig.OOMScoreAdjust = 500;
 
+  # 2026-12-18: the 08:05 boot hung (see journal). Two encodes ran at once
+  # (~24.8 GB and ~12.1 GB RSS) plus ComfyUI (~26 GB observed resident) with
+  # swap near empty, and the machine stalled in reclaim instead of killing
+  # the encode. Cap each transcoder unit and serialise the two pipelines
+  # through one shared lock, so an encode can never reach capacity together
+  # with ComfyUI. Both units carry OOMScoreAdjust=500 (set above), so when
+  # memory does run short the kernel kills the encodes.
+  #
+  # MemoryMax comes from the largest observed HandBrake OOM kill, not the
+  # most recent one. Every kill in the evidence (anon-rss, kB):
+  #
+  #   2026-12-14T08:24:20  1061053  21,496,856 kB   20.39 GiB
+  #   2026-12-14T12:57:58  1253178  22,694,464 kB   21.65 GiB
+  #   2026-12-14T13:02:14  1255075  23,364,484 kB   22.26 GiB
+  #   2026-12-14T13:48:19  1271595  25,185,096 kB   24.07 GiB
+  #   2026-12-14T13:55:03  1273216  23,416,428 kB   22.29 GiB
+  #   2026-12-14T21:15:38  1566817   6,792,456 kB    6.48 GiB
+  #   2026-12-14T21:30:19  1579725   9,554,172 kB    9.12 GiB
+  #   2026-12-14T21:34:52  1582827   8,387,376 kB    8.02 GiB
+  #   2026-12-14T21:42:06  1583607   8,312,568 kB    7.93 GiB
+  #   2026-12-14T21:45:41  1586222   7,436,264 kB    7.10 GiB
+  #   2026-12-14T21:48:30  1589161   8,259,280 kB    7.88 GiB
+  #   2026-12-15T01:24:09  1643802  20,545,408 kB   19.57 GiB
+  #   2026-12-15T07:13:06  1717807  19,751,532 kB   18.83 GiB
+  #   2026-12-15T07:18:35  1719348  19,928,520 kB   19.02 GiB
+  #   2026-12-15T07:42:02  1734920  27,634,108 kB   26.40 GiB
+  #   2026-12-16T08:29:39  1966697  29,432,784 kB   28.07 GiB
+  #   2026-12-16T08:40:45  2033506  28,575,816 kB   27.24 GiB
+  #   2026-12-16T17:04:24  2091884  26,003,960 kB   24.81 GiB
+  #   2026-12-16T19:33:55  59499     24,605,444 kB   23.46 GiB
+  #   2026-12-16T19:40:34  130735   18,039,328 kB   17.21 GiB
+  #   2026-12-16T19:54:52  132901   28,056,436 kB   26.73 GiB
+  #   2026-12-16T20:11:00  142051   17,554,576 kB   16.77 GiB
+  #   2026-12-16T20:44:40  149332   11,052,040 kB   10.54 GiB
+  #   2026-12-16T20:44:47  154365   20,030,104 kB   19.18 GiB
+  #   2026-12-16T21:35:39  162597   11,167,668 kB   10.66 GiB
+  #   2026-12-16T21:44:25  178028   13,853,848 kB   13.24 GiB
+  #   2026-12-16T22:03:05  186898    7,705,948 kB    7.38 GiB
+  #   2026-12-17T07:32:16  410931   10,519,528 kB   10.04 GiB
+  #   2026-12-17T07:43:51  419983   29,281,556 kB   27.92 GiB
+  #   2026-12-17T07:51:39  422897   24,629,016 kB   23.50 GiB
+  #   2026-12-18T08:05:23  697926   24,802,104 kB   23.68 GiB
+  #
+  # The largest is 28.07 GiB (Dec 16, 08:29:39, pid 1966697); second is
+  # 27.92 GiB (Dec 17, 07:43:51, pid 419983). 26G was below both — with the
+  # cap, those files would be killed on every pass. MemoryHigh=28G keeps the soft cap just below the largest kill (28.07GiB,
+  # gentle reclaim under the cap); MemoryMax=29G gives ~0.93 GiB of headroom
+  # over the largest kill.
+  #
+  # Fit against the 57.9 GiB (62 GB) of memory with the pipelines serialised
+  # by the shared lock (at most one encode at a time):
+  #
+  #   encode cap       29G (29 GiB)
+  #   ComfyUI python3 pid 112731 peak rss (kernel task table, 4 KiB pages;
+  #     4,966,345 on 12-16T19:33:55; 4,502,111 on 19:40:34; 4,158,222 on
+  #     19:54:52; 4,358,337 on 20:11:00; 6,411,105 on 20:44:40 (peak); 6,411,034
+  #     on 20:44:47/21:35:39/21:44:25/22:03:05; 5,728,780 on 12-17T07:32:16;
+  #     5,563,599 on 07:43:51/07:51:39; 5,663,485 on 12-18T08:05:23) -> 24.46 GiB
+  #   rest of system   Whisparr ~0.16 GiB + invokeai-web ~1.07 GiB + nix ~0.9 GiB +
+  #                    ffmpeg workers ~0.25 GiB + slabs/shmem/pagetables ~1 GiB +
+  #                    misc ~0.5 GiB  ~= 3.9 GiB
+  #   total            29 + 24.46 + 3.9 = 57.4 GiB  <= 57.9 GiB (headroom ~0.5 GiB)
+  #
+  # The rss column is 4 KiB pages, not kB: the earlier "5.4 GiB" figure was
+  # the column read as kB (5,663,485 bytes), and 5.4 GiB would leave the
+  # fit at ~36 GiB — but with the real peak of 24.46 GiB (Dec 16, pid 6,411,105
+  # pages) the fit above is what closes the gap.
+  services.nzbget-to-management.memoryHigh = "28G";
+  services.nzbget-to-management.memoryMax = "29G";
+  services.nzbget-to-management.sharedLockPath = "/var/lib/video-transcode.lock";
+  services.stash-video-conversion.memoryHigh = "28G";
+  services.stash-video-conversion.memoryMax = "29G";
+  services.stash-video-conversion.sharedLockPath = "/var/lib/video-transcode.lock";
+
   users.groups.media = { };
   users.users."${configVars.username}".extraGroups = [
     config.services.stash.group

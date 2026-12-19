@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Regression test for the nzbget transcoding daemon script.
+
+Runs the standalone script (modules/nixos/nzbget-to-management.sh) against a
+fixture input root, with fake HandBrakeCLI/inotifywait on PATH.
+
+Usage:
+    python3 nzbget-to-management.test.py
+
+Offline: temp dirs only; nothing touches a real pipeline.
+
+Exit 0 = every scenario passes. Exit 1 otherwise.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+SCRIPT = REPO / "modules" / "nixos" / "nzbget-to-management.sh"
+FAKE_BASH = shutil.which("bash") or "/bin/sh"
+
+FAKE_HANDBRAKE_TEMPLATE = r"""#!__BASH__
+# Fake HandBrakeCLI: exits non-zero when the -i basename is in FAKE_FAIL_ENCODE;
+# exits 137 when it is in FAKE_OOM_KILL; otherwise writes the -o output.
+INPUT=""; OUTPUT=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -i) INPUT="$2"; shift 2;;
+    -o) OUTPUT="$2"; shift 2;;
+    *) shift;;
+  esac
+done
+base=$(basename "$INPUT")
+IFS=',' read -ra bad <<< "${FAKE_FAIL_ENCODE:-}"
+for b in "${bad[@]}"; do
+  [[ "$b" == "$base" ]] && { echo "[fake HandBrake] $base encode failed" >&2; exit 1; }
+done
+IFS=',' read -ra oom <<< "${FAKE_OOM_KILL:-}"
+for b in "${oom[@]}"; do
+  [[ "$b" == "$base" ]] && { echo "[fake HandBrake] $base killed by kernel OOM killer" >&2; exit 137; }
+done
+mkdir -p "$(dirname "$OUTPUT")"
+printf 'converted data for %s\n' "$base" > "$OUTPUT"
+exit 0
+"""
+
+
+def make_fixture(root: Path) -> dict:
+    input_root = root / "input"
+    transcode = root / "transcode"
+    final = root / "finished"
+    for d in (input_root, transcode, final):
+        d.mkdir(parents=True)
+    return {
+        "root": root, "input": input_root, "transcode": transcode,
+        "final": final, "registry": root / "transcoded.log",
+    }
+
+
+def add_video(fixture: dict, filename: str, content: bytes = b"a video"):
+    (fixture["input"] / filename).write_bytes(content)
+
+
+def make_fake_bin(root: Path) -> Path:
+    fake_bin = root / "fakebin"
+    fake_bin.mkdir(exist_ok=True)
+    (fake_bin / "HandBrakeCLI").write_text(FAKE_HANDBRAKE_TEMPLATE.replace("__BASH__", FAKE_BASH))
+    (fake_bin / "HandBrakeCLI").chmod(0o755)
+    return fake_bin
+
+
+def run_daemon(script: Path, fixture: dict, extra_env: dict):
+    env = dict(os.environ)
+    env["PATH"] = f"{make_fake_bin(fixture['root'])}:{os.environ['PATH']}"
+    env["INPUT_ROOT"] = str(fixture["input"])
+    env["TRANSCODE_DIR"] = str(fixture["transcode"])
+    env["FINAL_DIR"] = str(fixture["final"])
+    env["PRESET_FILE"] = str(fixture["root"] / "preset.json")
+    env["PRESET_NAME"] = "TestPreset"
+    env["REGISTRY_FILE"] = str(fixture["registry"])
+    env["MAX_PASSES"] = "1"
+    # Never spin the daemon in tests: every file pays a stability wait of
+    # ~5 seconds, so the test keeps runs short with a zero backoff.
+    env.setdefault("OOM_BACKOFF", "0")
+    env.setdefault("MAX_ATTEMPTS", "3")
+    env["MAX_ATTEMPTS"] = env.get("MAX_ATTEMPTS", "3")
+    env.update(extra_env)
+    return subprocess.run(
+        ["bash", str(script)], env=env, capture_output=True, text=True, timeout=120,
+    )
+
+
+def attempts_file(fixture: dict, basename: str) -> Path:
+    return fixture["transcode"] / f"{Path(basename).stem}.attempts"
+
+
+def lock_file(fixture: dict, basename: str) -> Path:
+    return fixture["transcode"] / f"{Path(basename).stem}.inprogress"
+
+
+def failed_file(fixture: dict, basename: str) -> Path:
+    return fixture["transcode"] / "failed" / basename
+
+
+def test_given_up_after_n_failures():
+    """(a) A file killed N times is moved aside/logged and not retried later."""
+    with tempfile.TemporaryDirectory() as td:
+        fixture = make_fixture(Path(td))
+        add_video(fixture, "aaa-bad.mp4")
+        env = {"FAKE_FAIL_ENCODE": "aaa-bad.mp4", "MAX_ATTEMPTS": "3"}
+        for i in range(1, 4):
+            proc = run_daemon(SCRIPT, fixture, env)
+            assert proc.returncode == 0, f"attempt {i}: {proc.stderr}"
+            if i < 3:
+                assert list(fixture["input"].glob("aaa-bad.mp4")), f"attempt {i}: file must be kept for retry"
+                assert attempts_file(fixture, "aaa-bad.mp4").exists(), f"attempt {i}: counter must exist"
+                assert int(attempts_file(fixture, "aaa-bad.mp4").read_text().strip()) == i
+            else:
+                assert not list(fixture["input"].glob("aaa-bad.mp4")), "attempt 3: file must move aside"
+        assert "Giving up on" in proc.stderr, f"give-up must be logged: {proc.stderr!r}"
+        assert not attempts_file(fixture, "aaa-bad.mp4").exists(), "counter must be removed on give-up"
+        assert failed_file(fixture, "aaa-bad.mp4").exists(), "file must be in the failed dir"
+        # The next pass must find nothing to do: do not retry.
+        proc = run_daemon(SCRIPT, fixture, env)
+        assert proc.returncode == 0
+        assert "No videos to process" in proc.stdout
+
+
+def test_stale_inprogress_lock_removed():
+    """(b) A stale .inprogress lock is removed on startup, so the file is retried."""
+    with tempfile.TemporaryDirectory() as td:
+        fixture = make_fixture(Path(td))
+        add_video(fixture, "bbb-locked.mkv")
+        # Simulate a daemon that was hard-killed between touch and cleanup:
+        # the lock is left behind while the input is still present.
+        lock_file(fixture, "bbb-locked.mkv").write_text("")
+        proc = run_daemon(SCRIPT, fixture, {})
+        assert proc.returncode == 0, proc.stderr
+        assert not lock_file(fixture, "bbb-locked.mkv").exists(), "stale lock must be removed at startup"
+        assert list(fixture["final"].glob("bbb-locked.webm")), "the file must be retried and completed"
+        # The registry must record the transcoded input.
+        registry = fixture["registry"].read_text() if fixture["registry"].exists() else ""
+        assert "bbb-locked.mkv" in registry
+
+
+def test_oom_backoff_and_bound():
+    """(c) OOM-killed attempts count towards the bound and back off."""
+    with tempfile.TemporaryDirectory() as td:
+        fixture = make_fixture(Path(td))
+        add_video(fixture, "ccc-oom.mp4")
+        env = {"FAKE_OOM_KILL": "ccc-oom.mp4", "MAX_ATTEMPTS": "2", "OOM_BACKOFF": "0"}
+        proc = run_daemon(SCRIPT, fixture, env)
+        assert proc.returncode == 0, proc.stderr
+        assert list(fixture["input"].glob("ccc-oom.mp4")), "attempt 1 must keep the file for retry"
+        assert attempts_file(fixture, "ccc-oom.mp4").exists(), "attempt 1 must keep the counter"
+        proc = run_daemon(SCRIPT, fixture, env)
+        assert proc.returncode == 0, proc.stderr
+        assert not list(fixture["input"].glob("ccc-oom.mp4")), "after the bound the file must be moved aside"
+        assert failed_file(fixture, "ccc-oom.mp4").exists()
+        assert not attempts_file(fixture, "ccc-oom.mp4").exists()
+
+
+def main():
+    tests = [
+        ("a: file killed N times moved aside/logged, not retried", test_given_up_after_n_failures),
+        ("b: stale .inprogress removed on startup, file retried", test_stale_inprogress_lock_removed),
+        ("c: OOM-killed attempts count and back off", test_oom_backoff_and_bound),
+    ]
+    ok = True
+    for desc, fn in tests:
+        try:
+            fn()
+            print(f"  scenario {desc}: pass [OK]")
+        except AssertionError as e:
+            ok = False
+            print(f"  scenario {desc}: FAIL -- {e}")
+        except Exception as e:
+            ok = False
+            print(f"  scenario {desc}: ERROR -- {type(e).__name__}: {e}")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
