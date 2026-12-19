@@ -305,6 +305,18 @@ class BuildCbzSummaryTest(unittest.TestCase):
             for n in names:
                 self.assertEqual(mp.page_label(n), bcs.screenplay.page_label(n))
 
+    def test_same_sidecars(self):
+        path = os.path.join(HERE, "..", "build-cbz-summary", "build_cbz_summary.py")
+        spec = importlib.util.spec_from_file_location("bcs", path)
+        bcs = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bcs)
+        with tempfile.TemporaryDirectory() as d:
+            cbz, _ = make_book(d)
+            self.assertEqual(mp.book_key(cbz), bcs.book_key(cbz))
+            theirs = bcs.sidecar.paths(cbz)
+            self.assertEqual(mp.sidecar_paths(cbz), {k: theirs[k] for k in ("magiv", "screenplay")})
+            self.assertEqual((mp.MAGIV_FORMAT, mp.SCREENPLAY_FORMAT), (bcs.sidecar.MAGIV_FORMAT, bcs.sidecar.SCREENPLAY_FORMAT))
+
 
 class RunTest(unittest.TestCase):
     def setUp(self):
@@ -351,6 +363,32 @@ class RunTest(unittest.TestCase):
         text = self.fakes.chat_calls[0]["messages"][0]["content"][-1]["text"]
         self.assertIn("- C2: very tall, full plate armour", text)
         self.assertIn("- Ed: short, blond braid", text)
+
+    def write_sidecars(self, key):
+        side = mp.sidecar_paths(self.cbz)
+        os.makedirs(os.path.dirname(side["magiv"]))
+        os.makedirs(os.path.dirname(side["screenplay"]))
+        with open(self.magi) as f:
+            pages = json.load(f)
+        with open(side["magiv"], "w") as f:
+            json.dump({"format": mp.MAGIV_FORMAT, "book_key": key, "pages": pages}, f)
+        with open(side["screenplay"], "w") as f:
+            json.dump(dict(SUMMARY, pages=PAGES, format=mp.SCREENPLAY_FORMAT, book_key=key), f)
+        os.remove(self.magi)
+
+    def test_inputs_found_in_sidecars_beside_the_book(self):
+        self.write_sidecars(mp.book_key(self.cbz))
+        err = self.run_tool("--pages", "001", "--panels", "1", magi=False)
+        self.assertIn(".magiv", err)
+        text = self.fakes.chat_calls[0]["messages"][0]["content"][-1]["text"]
+        self.assertIn("- C2: very tall, full plate armour", text)
+        self.assertIn("- Ed: short, blond braid", text)
+
+    def test_sidecars_for_other_pages_are_ignored(self):
+        self.write_sidecars("0000000000")
+        with self.assertRaises(SystemExit) as cm:
+            self.run_tool(magi=False)
+        self.assertIn("Run build-cbz-summary -i", str(cm.exception))
 
     def test_no_magi_output_says_how_to_make_it(self):
         with self.assertRaises(SystemExit) as cm:

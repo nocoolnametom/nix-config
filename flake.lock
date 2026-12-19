@@ -993,10 +993,10 @@
         ]
       },
       "locked": {
-        "lastModified": 1797516909,
-        "narHash": "sha256-mQEokClRXC8EK21BShGzjd56NPDvZc+KbgMlFaOfckw=",
+        "lastModified": 1797699138,
+        "narHash": "sha256-yzZKdH/EZM/17vqKhRSYpWnDhqCHS7IbmLT042yy95I=",
         "ref": "main",
-        "rev": "09c0fc8fef75c5f0c52b77f2d6d3f542cd672d30",
+        "rev": "3e4b0a35f37a1b05e1bcf61f56097ce549b00ec7",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@github.com/nocoolnametom/my-sd-models.git"
@@ -1132,10 +1132,10 @@
     },
     "nix-secrets": {
       "locked": {
-        "lastModified": 1797546063,
-        "narHash": "sha256-EBx1ugtb+eyXu6gWC9Z5ON4XPDM9BJqxpRbEDwP4qW8=",
+        "lastModified": 1797691429,
+        "narHash": "sha256-w+Jtzw4BqRl37ZEKiimkPC/WuRCUWDaZ5ZBARAYUH0E=",
         "ref": "main",
-        "rev": "e92a7495fd2f4900cae07fd23d702c2cbeb8fe20",
+        "rev": "05afb330b9d16c9066fbbee5fd5698c26f850668",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@github.com/nocoolnametom/nix-secrets.git"
@@ -1202,22 +1202,6 @@
       "original": {
         "owner": "nixos",
         "ref": "nixpkgs-unstable",
-        "repo": "nixpkgs",
-        "type": "github"
-      }
-    },
-    "nixpkgs-2411": {
-      "locked": {
-        "lastModified": 1751274312,
-        "narHash": "sha256-/bVBlRpECLVzjV19t5KMdMFWSwKLtb5RyXdjz3LJT+g=",
-        "owner": "NixOS",
-        "repo": "nixpkgs",
-        "rev": "50ab793786d9de88ee30ec4e4c24fb4236fc2674",
-        "type": "github"
-      },
-      "original": {
-        "owner": "NixOS",
-        "ref": "nixos-24.11",
         "repo": "nixpkgs",
         "type": "github"
       }
@@ -1658,7 +1642,6 @@
         "nixified-ai": "nixified-ai",
         "nixos-avf": "nixos-avf",
         "nixpkgs": "nixpkgs_7",
-        "nixpkgs-2411": "nixpkgs-2411",
         "nixpkgs-master": "nixpkgs-master",
         "nixpkgs-old": "nixpkgs-old",
         "nixpkgs-stable": "nixpkgs-stable",

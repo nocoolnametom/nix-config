@@ -33,10 +33,7 @@ rec {
   journalofdiscourses = pkgs.callPackage ./journalofdiscourses { };
   image-prompt-loop = pkgs.callPackage ./image-prompt-loop { };
   manga-photo = pkgs.callPackage ./manga-photo { };
-  build-cbz-summary = pkgs.callPackage ./build-cbz-summary {
-    magiPython3Packages =
-      (import inputs.nixpkgs-2411 { system = pkgs.stdenv.hostPlatform.system; }).python3Packages;
-  };
+  build-cbz-summary = pkgs.callPackage ./build-cbz-summary { };
   amazon-orders-mcp = pkgs.callPackage ./amazon-orders-mcp { };
   proton-mail-mcp = pkgs.callPackage ./proton-mail-mcp { };
   ynab-mcp-server = pkgs.callPackage ./ynab-mcp-server { };

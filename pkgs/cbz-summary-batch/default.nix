@@ -6,7 +6,8 @@
   openssh,
 }:
 
-# Runs build-cbz-summary (and normalize-cbz-tags) over a CBZ library on another host,
+# Runs build-cbz-summary (and normalize-cbz-tags) over a CBZ library on another host, in two
+# stages (Magiv3, then the screenplay; sidecar files kept beside each book),
 # one book at a time over SSH, with a queue that survives restarts. Report mode records
 # what would change; write mode copies each book back only if it is unchanged meanwhile.
 # See the top of cbz_summary_batch.py; the NixOS service is
@@ -17,7 +18,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "cbz-summary-batch";
-  version = "0.1.0";
+  version = "0.2.0";
 
   src = lib.fileset.toSource {
     root = ./.;

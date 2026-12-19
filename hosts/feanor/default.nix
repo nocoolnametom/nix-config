@@ -87,7 +87,7 @@ in
     "hosts/common/optional/homelab-status-page.nix"
     "hosts/common/optional/services/homelab-beszel-agent.nix"
     "hosts/common/optional/services/agent-target.nix" # SSH account for the homelab's agents
-    "hosts/common/optional/services/cbz-summary-batch-target.nix" # SSH account for barliman's CBZ batch; off until its key exists
+    "hosts/common/optional/services/cbz-summary-batch-target.nix" # SSH account for bill's CBZ batch
     "hosts/common/optional/services/kanidm.nix"
     "hosts/common/optional/services/docker.nix"
     "hosts/common/optional/services/docker/podfetch.nix"
@@ -518,6 +518,6 @@ in
   # so nothing syncs until the owner moves it in.
   services.agent-target.writablePaths = [ "/silmaril/syncthing/agent-inbox" ];
 
-  # The account barliman's cbz-summary-batch copies library books through.
+  # The account bill's cbz-summary-batch copies library books and sidecars through.
   services.cbz-summary-batch-target.enable = true;
 }

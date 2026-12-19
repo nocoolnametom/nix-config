@@ -72,7 +72,6 @@ in
     "hosts/common/optional/image-prompt-loop.nix" # ComfyUI/InvokeAI prompt refinement with vision models
     "hosts/common/optional/manga-photo.nix" # manga pages rebuilt as photorealistic comics on ComfyUI
     "hosts/common/optional/build-cbz-summary.nix" # CBZ comics into searchable screenplays (Magiv3 + bill's vision model)
-    "hosts/common/optional/services/cbz-summary-batch.nix" # build-cbz-summary over feanor's library; off until its SSH key exists
     # "hosts/common/optional/inkling-2-mini.nix" # TODO: Re-enable once nixpkgs catches up to llama.cpp b12600+ and strata 0.2.20+
 
     #################### Users to Create ####################
@@ -285,6 +284,11 @@ in
     "estel"
   ];
   services.agent-worker.targetKeySecret = "homelab/agent-worker/ssh-key";
+  # The worker can't download, and a card branch older than main pins a
+  # nix-secrets revision the store doesn't have, so `make check-*` failed in
+  # it. The Makefile and nix-config-eval-all take the input from this clone
+  # instead (hermes-projects-sync keeps it fast-forwarded to origin/main).
+  services.agent-worker.sessionVariables.NIX_SECRETS_PATH = "${config.services.hermes-system.projects.root}/nix-secrets";
   # Hermes as the system `hermes` service instead of a user service in my
   # account (PLAN.md, Phase 6). State moved once with
   # `sudo hermes-migrate-to-system` (see the module's header); setting this
@@ -305,6 +309,12 @@ in
     journalAccess = true;
     # Released cards start on their own, one at a time, when the board is idle.
     autoDispatch.enable = true;
+    # A blocked card resumes on its own once Tom (or Claude acting for him)
+    # answers it with a comment.
+    autoDispatch.resumeOnCommentFrom = [
+      "tom"
+      "claude"
+    ];
     # The Index 01 ring profile's own .env (home/tdoggett/common/optional/hermes/profiles/ring.nix)
     profileEnvTemplates.ring = "hermes-ring.env";
     # The Proton inbox profile's .env (home/tdoggett/common/optional/hermes/profiles/mail.nix; only once
@@ -439,10 +449,6 @@ in
 
   services.openssh.openFirewall = true;
   services.fail2ban.enable = true;
-
-  # build-cbz-summary over feanor's manga library (cbz-summary-batch.nix):
-  # report mode, 50 books per hand-started run, until the reports look right.
-  services.cbz-summary-batch.enable = true;
 
   # Homelab Beszel monitoring - filesystems and GPU auto-detected
   # services.homelab-beszel-agent = { };

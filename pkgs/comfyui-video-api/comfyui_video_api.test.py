@@ -47,6 +47,7 @@ class FakeComfy:
         self.prompts = {}  # id -> {"graph", "done", "error"}
         self.uploads = []
         self.other_work = False  # a queue entry from some other client
+        self.frees = []  # bodies of /free calls
         fake = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -87,6 +88,11 @@ class FakeComfy:
                 if self.path == "/upload/image":
                     fake.uploads.append(body)
                     return self.reply({"name": f"upload-{len(fake.uploads)}.png", "subfolder": ""})
+                if self.path == "/free":
+                    fake.frees.append(json.loads(body))
+                    self.send_response(200)  # ComfyUI answers with an empty body
+                    self.send_header("Content-Length", "0")
+                    return self.end_headers()
                 if self.path == "/prompt":
                     pid = f"p{len(fake.prompts) + 1}-{id(fake)}"
                     fake.prompts[pid] = {"graph": json.loads(body)["prompt"], "done": False, "error": None}
@@ -144,7 +150,9 @@ class Planning(unittest.TestCase):
         self.assertEqual(rule, {"loras": {"high": "behind.safetensors"}, "strength": 0.5})
 
 
-class Queue(unittest.TestCase):
+class Servers(unittest.TestCase):
+    """Two fake ComfyUI servers, a fake ffmpeg and an empty state directory."""
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         bin_dir = os.path.join(self.tmp.name, "bin")
@@ -155,7 +163,7 @@ class Queue(unittest.TestCase):
         self.old_path = os.environ["PATH"]
         os.environ["PATH"] = bin_dir + os.pathsep + self.old_path
         self.fast, self.slow = FakeComfy(), FakeComfy()
-        self.config = {"comfyuiUrls": [self.fast.url, self.slow.url], "models": {"wan": CHAIN_MODEL},
+        self.config = {"comfyuiUrls": [self.fast.url, self.slow.url], "overflowUrls": [], "models": {"wan": CHAIN_MODEL},
                        "stateDir": os.path.join(self.tmp.name, "state")}
         self.store = api.Store(self.config["stateDir"])
         self.scheduler = api.Scheduler(self.config, self.store)
@@ -171,6 +179,8 @@ class Queue(unittest.TestCase):
                                 {"model": "wan", "prompt": prompt, "seconds": str(seconds)},
                                 {"input_reference": (PNG, "image/png")})
 
+
+class Queue(Servers):
     def test_chain_runs_segment_after_segment_and_joins_them(self):
         job = self.submit("Office.\n[1] he takes her from behind\n[2] he stops and holds still", 10)
         self.assertEqual(job["seconds"], "10")
@@ -261,6 +271,63 @@ class Queue(unittest.TestCase):
         self.config["keepHours"] = 0
         self.scheduler.cleanup()
         self.assertIsNone(self.store.get(job["id"]))
+
+
+class Overflow(Servers):
+    """The second server ("slow") only helps out when work has waited too long."""
+
+    def setUp(self):
+        super().setUp()
+        self.config.update(comfyuiUrls=[self.fast.url], overflowUrls=[self.slow.url], overflowAfterMinutes=30)
+        self.scheduler = api.Scheduler(self.config, self.store)
+
+    def wait_minutes(self, job, minutes):
+        job = self.store.get(job["id"])
+        for segment in job["segments"]:
+            if "readySince" in segment:
+                segment["readySince"] -= 60 * minutes
+        self.store.save(job)
+
+    def test_overflow_waits_until_work_has_waited_long_enough(self):
+        self.submit("waves", 5)
+        second = self.submit("sits", 5)
+        self.scheduler.tick()
+        self.assertEqual(len(self.fast.running()), 1)
+        self.assertEqual(self.slow.running(), [])  # the second job has only just arrived
+        self.wait_minutes(second, 29)
+        self.scheduler.tick()
+        self.assertEqual(self.slow.running(), [])
+        self.wait_minutes(second, 2)
+        self.scheduler.tick()
+        self.assertEqual(self.store.get(second["id"])["segments"][0]["server"], self.slow.url)
+
+    def test_overflow_carries_on_a_chain_it_started(self):
+        self.submit("waves", 5)
+        chain = self.submit("sits", 10)
+        self.wait_minutes(chain, 31)
+        self.scheduler.tick()
+        self.slow.finish_all()
+        self.scheduler.tick()  # its second part is fresh, but the slow server has the chain
+        segments = self.store.get(chain["id"])["segments"]
+        self.assertEqual((segments[1]["status"], segments[1]["server"]), ("running", self.slow.url))
+
+    def test_idle_overflow_server_unloads_its_models(self):
+        self.scheduler.tick()  # at start, in case it still holds them from before a restart
+        self.assertEqual(self.slow.frees, [{"unload_models": True, "free_memory": True}])
+        self.scheduler.tick()
+        self.assertEqual(len(self.slow.frees), 1)
+        self.submit("waves", 5)
+        job = self.submit("sits", 5)
+        self.wait_minutes(job, 31)
+        self.scheduler.tick()
+        self.assertEqual(len(self.slow.frees), 1)  # not while it works
+        self.slow.finish_all()
+        self.scheduler.tick()
+        self.assertEqual(self.store.get(job["id"])["status"], "completed")
+        self.assertEqual(len(self.slow.frees), 2)
+        self.fast.finish_all()
+        self.scheduler.tick()
+        self.assertEqual(len(self.fast.frees), 0)  # the main server keeps its models
 
 
 if __name__ == "__main__":

@@ -202,13 +202,32 @@ let
   # so four sessions at this window fit together. Keep the two in step.
   inklingContextLength = 131072;
 
-  # The worker profile's model: the "hermes" role, the same pinned Inkling as
-  # every other profile. The -hermes models have no output cap.
-  workerModel = {
+  # barliman's pinned Inkling (the "hermes" role) as a profile model. The
+  # -hermes models have no output cap. The lab profile runs on it (its data
+  # is the limited-access stories, which gpt-oss tends to refuse), and the
+  # worker falls back to it (worker.nix fallback_providers).
+  inklingModel = {
     provider = "lemonade-local";
     default = hostPrimaryLLMs.hermes or hermesModel;
     context_length = inklingContextLength;
   };
+  # Window bill serves gpt-oss-120b with, per request (hosts/bill/default.nix,
+  # recipeOptions: two slots sharing twice this); keep the two equal.
+  billWorkerContextLength = 131072;
+  # The worker profile's model, which runs every Implement / Review / Test and
+  # PR card: bill's "worker" role (gpt-oss-120b, ~5B active, 25-50 tok/s), else
+  # Inkling. From 2026-12-11 to 2026-12-19 the worker shared barliman's Inkling
+  # with main chat, vision and titles: with two cards and a chat running it fell
+  # to 0.2-12 tok/s while bill sat idle.
+  workerModel =
+    if billPrimaryLLMs != null && billPrimaryLLMs ? worker then
+      {
+        provider = "lemonade-local";
+        default = viaBill billPrimaryLLMs.worker;
+        context_length = billWorkerContextLength;
+      }
+    else
+      inklingModel;
 
   # Hermes's config.yaml has two layers:
   #
@@ -393,6 +412,7 @@ in
       billContextLength
       inklingContextLength
       workerModel
+      inklingModel
       hermesDefaultConfig
       ;
   };
@@ -485,6 +505,9 @@ in
       "feanor"
       "smeagol"
     ];
+    # Copilot reviews each new PR, requested with Tom's own token (the App's
+    # request is ignored; see hermes-copilot-review.sh).
+    copilotReview.enable = true;
   };
 
   # Outside liveness for the gateway and the board, and a daily backup of

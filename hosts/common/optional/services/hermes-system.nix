@@ -82,6 +82,26 @@ let
   worker = config.services.agent-worker;
   hasWorker = config.services ? agent-worker && worker.enable;
 
+  # Card scratch workspaces under projects.root instead of Hermes's home:
+  # Hermes chmods its home 0700 on every start, so agent-worker (the
+  # workers' shell) can't write a card's default scratch dir there and falls
+  # back to its own $HOME, which concurrent cards share. Set for every
+  # process that creates or resolves workspaces (gateway, dashboard, board
+  # advance, the `hermes` CLI). Older cards keep their old paths, which
+  # Hermes still accepts.
+  scratchEnv = lib.optionalAttrs (cfg.projects.repos != { }) {
+    HERMES_KANBAN_WORKSPACES_ROOT = "${cfg.projects.root}/.kanban-workspaces";
+  };
+  boardResume = pkgs.writeShellApplication {
+    name = "hermes-board-resume";
+    runtimeInputs = [
+      pkgs.jq
+      svc.package
+    ];
+    text = builtins.readFile ./hermes-board-resume.sh;
+  };
+  scratchEnvArgs = lib.concatStringsSep " " (lib.mapAttrsToList (n: v: "${n}=${v}") scratchEnv);
+
   # The user's sops templates, rendered again by the system's sops-nix for
   # the service user. Both sops-nix modules derive a placeholder from the
   # secret's name alone, so the template text carries over unchanged as long
@@ -171,6 +191,50 @@ let
     }
   );
 
+  # The build team's shells (agent-worker) can't download, so a flake's
+  # inputs must already be in the store; the system keeps only its own
+  # lock's (agent-worker.nix, system.extraDependencies). A card branch older
+  # than main pins older revisions (2026-12-19: nix-secrets, every
+  # `make check-*` on a PR follow-up failed). This fetches each clone's and
+  # worktree's locked inputs as the service user, who has network and the
+  # private repos' deploy keys. Only flake.nix and flake.lock are copied (no
+  # input of this flake is a relative path). A lock done in the last 6 hours
+  # is skipped; the nightly GC may delete what isn't the system's, so after
+  # that it is fetched again. A lock that can't be fetched (a revision gone
+  # from GitHub, a stale narHash in an abandoned card's worktree) is logged
+  # and retried after the same 6 hours, without failing the unit.
+  worktreeInputs = pkgs.writeShellApplication {
+    name = "hermes-worktree-inputs";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.findutils
+      pkgs.git
+      pkgs.openssh
+      config.nix.package
+    ];
+    text = ''
+      done_dir=${cfg.stateDir}/.cache/hermes-worktree-inputs
+      mkdir -p "$done_dir"
+      find "$done_dir" -type f -mmin +360 -delete
+      shopt -s nullglob
+      for lock in ${cfg.projects.root}/*/flake.lock ${cfg.projects.root}/*/.worktrees/*/flake.lock; do
+        dir=''${lock%/flake.lock}
+        [ -f "$dir/flake.nix" ] || continue
+        sum=$(cat "$dir/flake.nix" "$lock" | sha256sum | cut -d' ' -f1)
+        [ -e "$done_dir/$sum" ] && continue
+        tmp=$(mktemp -d)
+        cp "$dir/flake.nix" "$lock" "$tmp/"
+        if out=$(nix flake archive --no-write-lock-file "path:$tmp" 2>&1); then
+          echo "hermes-worktree-inputs: $dir: inputs in the store"
+        else
+          echo "hermes-worktree-inputs: $dir: could not fetch its inputs: $(tail -n 3 <<<"$out")" >&2
+        fi
+        touch "$done_dir/$sum"
+        rm -rf "$tmp"
+      done
+    '';
+  };
+
   projectsSync = pkgs.writeShellApplication {
     name = "hermes-projects-sync";
     runtimeInputs = [
@@ -249,7 +313,7 @@ let
       exec ${hermesShared} "$@"
     fi
     cd ${svc.stateDir}/workspace 2>/dev/null || cd /
-    exec /run/wrappers/bin/sudo -u ${user} env HOME=${cfg.stateDir} HERMES_HOME=${hermesHome} \
+    exec /run/wrappers/bin/sudo -u ${user} env HOME=${cfg.stateDir} HERMES_HOME=${hermesHome} ${scratchEnvArgs} \
       ${hermesShared} "$@"
   '';
 
@@ -430,6 +494,19 @@ in
         default = "3min";
         description = "How often the board advance checks for an idle board (systemd time span).";
       };
+      resumeOnCommentFrom = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "alice" ];
+        description = ''
+          Comment authors (`hermes kanban comment --author`) whose answer
+          resumes a blocked card: when the newest comment since the card
+          blocked is by one of them, the board advance unblocks it and the
+          card runs again with the comment in view, without anyone having to
+          unblock it by hand. A later comment by Hermes itself keeps the card
+          blocked. Empty: blocked cards wait for `hermes kanban unblock`.
+        '';
+      };
     };
 
     github = {
@@ -594,6 +671,7 @@ in
           environment = {
             HERMES_MANAGED = lib.mkForce "false";
           }
+          // scratchEnv
           # The ntfy adapter's enablement probe reads these from the process
           # environment, not only from .env.
           // lib.filterAttrs (name: _: lib.hasPrefix "NTFY_" name) hm.environment;
@@ -602,7 +680,10 @@ in
           restartTriggers = builtins.attrValues hindsightFiles;
         };
         systemd.services.hermes-backend = lib.mkIf (svc.backend.mode != "none") {
-          environment.HERMES_MANAGED = lib.mkForce "false";
+          environment = {
+            HERMES_MANAGED = lib.mkForce "false";
+          }
+          // scratchEnv;
           # Start after the gateway, stop before it and restart with it: the
           # dashboard starts a stray gateway of its own whenever it runs while
           # the unit's is down (see extraArgs above).
@@ -634,6 +715,10 @@ in
           )
           // lib.optionalAttrs (cfg.github.appId != null) {
             ${cfg.github.appKeySecret}.owner = user;
+          }
+          # git_publish's Copilot review request (hermes-git-publish.nix).
+          // lib.optionalAttrs (hmUser.services.hermes-git-publish.copilotReview.enable or false) {
+            ${hmUser.services.hermes-git-publish.copilotReview.tokenSecret}.owner = user;
           }
           // lib.mapAttrs' (_: secret: lib.nameValuePair secret { owner = user; }) cfg.github.deployKeys;
         sops.templates = lib.mapAttrs' (
@@ -797,7 +882,8 @@ in
           environment = {
             HOME = cfg.stateDir;
             HERMES_HOME = hermesHome;
-          };
+          }
+          // scratchEnv;
           path = [
             pkgs.jq
             svc.package
@@ -822,6 +908,11 @@ in
                 echo "reclaimed $id (run $run: worker_lost)"
               fi
             done
+
+            # Blocked cards a person has answered go back to ready, so the
+            # dispatch below can start them. Its failure must not stop dispatch.
+            ${lib.getExe boardResume} ${lib.escapeShellArgs cfg.autoDispatch.resumeOnCommentFrom} \
+              || echo "board-advance: resuming answered cards failed" >&2
 
             # Every time, even with the board full or nothing ready: dispatch is
             # also what notices a "running" card whose worker died (crashed,
@@ -916,7 +1007,12 @@ in
         ]
         ++ lib.optional hasWorker worker.user;
 
-        systemd.tmpfiles.rules = [ "d ${cfg.projects.root} 2770 ${user} ${cfg.projects.group} - -" ];
+        systemd.tmpfiles.rules = [
+          "d ${cfg.projects.root} 2770 ${user} ${cfg.projects.group} - -"
+          # scratchEnv's root: setgid, so each card's dir is group-writable
+          # by agent-worker.
+          "d ${scratchEnv.HERMES_KANBAN_WORKSPACES_ROOT} 2770 ${user} ${cfg.projects.group} - -"
+        ];
 
         # Upstream's units run with ProtectSystem=strict (only stateDir is
         # writable), but the dispatcher, in the gateway or started from a chat
@@ -961,6 +1057,30 @@ in
           timerConfig = {
             OnActiveSec = "5min";
             OnUnitActiveSec = "15min";
+          };
+        };
+
+        # See worktreeInputs above. Often, so a new card's worktree has its
+        # inputs before the card's first `make check-*`.
+        systemd.services.hermes-worktree-inputs = {
+          description = "Fetch the flake inputs Hermes's clones and card worktrees pin, for the offline build team";
+          wants = [ "network-online.target" ];
+          after = [ "network-online.target" ];
+          environment.HOME = cfg.stateDir;
+          serviceConfig = {
+            Type = "oneshot";
+            User = user;
+            Group = cfg.projects.group;
+            UMask = "0007";
+            ExecStart = lib.getExe worktreeInputs;
+          };
+        };
+        systemd.timers.hermes-worktree-inputs = {
+          description = "Fetch the flake inputs Hermes's card worktrees pin";
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnActiveSec = "2min";
+            OnUnitActiveSec = "3min";
           };
         };
       })

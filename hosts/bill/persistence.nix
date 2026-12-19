@@ -131,7 +131,14 @@
       "/var/lib/nixpkgs-downgrade-guard"
       "/var/lib/stable-diffusion"
       "/var/lib/systemd"
-    ];
+    ]
+    # cbz-summary-batch: queue, sidecar mirror, work folders, reports, JSON for search
+    ++ lib.optional config.services.cbz-summary-batch.enable {
+      directory = "/var/lib/cbz-summary-batch";
+      user = "cbz-summary-batch";
+      group = "cbz-summary-batch";
+      mode = "0750";
+    };
     files = [
       "/etc/machine-id"
       {

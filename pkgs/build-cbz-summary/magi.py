@@ -21,6 +21,12 @@ import zipfile
 from screenplay import list_pages, page_label
 
 
+def torch_device(device):
+    """torch's name for a device: "gpu" is torch's "cuda", which is also what its ROCm (AMD)
+    builds call the GPU; anything else ("cpu", "cuda:1") is passed as given."""
+    return "cuda" if device == "gpu" else device
+
+
 def _plain(o):
     return o.tolist() if hasattr(o, "tolist") else str(o)
 
@@ -54,6 +60,10 @@ def detect(cbz, out, repo, revision, threads=16, device="cpu", limit=None):
         from transformers import AutoModelForCausalLM, AutoProcessor
 
         torch.set_num_threads(threads)
+        device = torch_device(device)
+        if device.startswith("cuda") and not torch.cuda.is_available():
+            raise SystemExit(f"Magiv3: no GPU for --device {device}: this torch build has no GPU support "
+                             "(nixpkgs rocmSupport or cudaSupport) or sees no GPU")
         dtype = torch.float32 if device == "cpu" else torch.float16
         t0 = time.time()
         model = AutoModelForCausalLM.from_pretrained(

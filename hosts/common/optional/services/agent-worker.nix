@@ -201,6 +201,20 @@ in
       '';
     };
 
+    sessionVariables = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      example = {
+        NIX_SECRETS_PATH = "/var/lib/projects/nix-secrets";
+      };
+      description = ''
+        Environment variables sshd sets in every session of the worker (its
+        `SetEnv`), which is every shell the agent runs. For settings the
+        worker's own commands read, e.g. NIX_SECRETS_PATH for the flake's
+        checks (Makefile). Values may not contain whitespace or quotes.
+      '';
+    };
+
     dispatcherKeys = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -386,11 +400,16 @@ in
       "${cfg.user}@::1"
     ];
     # A Match block runs to the end of the file, so keep it last.
-    services.openssh.extraConfig = lib.mkIf (cfg.taskEnvVar != null) (
-      lib.mkAfter ''
-        Match User ${cfg.user}
-          AcceptEnv ${cfg.taskEnvVar}
-      ''
+    services.openssh.extraConfig = lib.mkIf (cfg.taskEnvVar != null || cfg.sessionVariables != { }) (
+      lib.mkAfter (
+        "Match User ${cfg.user}\n"
+        + lib.optionalString (cfg.taskEnvVar != null) "  AcceptEnv ${cfg.taskEnvVar}\n"
+        + lib.optionalString (cfg.sessionVariables != { }) (
+          "  SetEnv "
+          + lib.concatStringsSep " " (lib.mapAttrsToList (n: v: "${n}=${v}") cfg.sessionVariables)
+          + "\n"
+        )
+      )
     );
 
     # The worker evaluates this flake but can't download (see the header), so
@@ -414,6 +433,12 @@ in
     # a firewall reload replaces the rules instead of stacking copies. ip46tables is defined
     # by the NixOS firewall script and applies each rule to IPv4 and IPv6.
     assertions = [
+      {
+        assertion = lib.all (v: builtins.match ".*[[:space:]\"'].*" v == null) (
+          lib.attrValues cfg.sessionVariables
+        );
+        message = "services.agent-worker.sessionVariables: values may not contain whitespace or quotes (they go into sshd's SetEnv line).";
+      }
       {
         assertion = config.networking.firewall.enable && !config.networking.nftables.enable;
         message = "services.agent-worker blocks the worker's network with iptables rules; it needs networking.firewall with the iptables backend.";

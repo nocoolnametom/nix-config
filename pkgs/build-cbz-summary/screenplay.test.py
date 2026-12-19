@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from PIL import Image  # noqa: E402
 
-from screenplay import annotate, cluster_names, name_key, parse_compact, resolve_names  # noqa: E402
+from screenplay import annotate, cluster_names, name_key, page_label, parse_compact, resolve_names, scrub_ids  # noqa: E402
 
 # ---------- compact answer parser ----------
 ans = """```
@@ -105,4 +105,27 @@ rec = {"detections": {"characters": [[80, 90, 20, 10]], "character_cluster_label
        "ocr": {"ocr_texts": ["HI"]}}
 im = annotate(Image.new("RGB", (100, 100), "white"), rec)
 assert im.getpixel((20, 50)) != (255, 255, 255), "person box not drawn"
+
+# ---------- scrub_ids ----------
+# A synopsis must not show appearance IDs to readers; one rewrite call replaces them.
+cast = {"C1": {"look": "short orange hair, bunny suit"}, "C2": {"name": "KASE", "role": "customer"}}
+asked = []
+def fake(answer):
+    def call(prompt, max_tokens, what):
+        asked.append(prompt)
+        return answer, 1.5
+    return call
+text, dt = scrub_ids("C1 serves KASE a drink.", cast, fake({"text": "The bunny girl serves KASE a drink."}))
+assert text == "The bunny girl serves KASE a drink." and dt == 1.5, (text, dt)
+assert "C1: short orange hair, bunny suit" in asked[0], asked[0]
+# No IDs: no call.
+asked.clear()
+assert scrub_ids("KASE drinks.", cast, fake({"text": "x"})) == ("KASE drinks.", 0.0) and not asked
+# A rewrite that still has IDs, or is empty, is not used.
+assert scrub_ids("C1 waves.", cast, fake({"text": "C1 waves happily."}))[0] == "C1 waves."
+assert scrub_ids("C1 waves.", cast, fake({"text": ""}))[0] == "C1 waves."
+# Page labels keep dots before the extension: every page of "Vol 1.1 - NNN.png" is its own page.
+assert page_label("[A] Vol 1.1 - 002 (x3200) [B].png") == "[A] Vol 1.1 - 002 (x3200) [B]"
+assert page_label("ch1/001.png") == "001" and page_label("x/a.b.webp") == "a.b"
+assert len({page_label(f"Vol 1.1 - {k:03d}.png") for k in range(1, 4)}) == 3
 print("ok")

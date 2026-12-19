@@ -40,14 +40,23 @@ let
       gnugrep
     ];
     text = ''
+      # NIX_SECRETS_PATH (set for the sandboxed agent-worker, which can't
+      # download): take the nix-secrets input from that local checkout instead
+      # of the locked revision, which an older branch may pin to a revision
+      # the store doesn't have.
+      override=()
+      if [ -n "''${NIX_SECRETS_PATH:-}" ]; then
+        override=(--override-input nix-secrets "path:$NIX_SECRETS_PATH")
+      fi
+
       # Discover host names from the flake. `attrNames` is lazy on values so
       # this doesn't actually evaluate any machine config — just lists keys.
       mapfile -t NIXOS_HOSTS < <(
-        nix eval --raw --apply 'cs: builtins.concatStringsSep "\n" (builtins.attrNames cs)' \
+        nix eval "''${override[@]}" --raw --apply 'cs: builtins.concatStringsSep "\n" (builtins.attrNames cs)' \
           .#nixosConfigurations 2>/dev/null || true
       )
       mapfile -t DARWIN_HOSTS < <(
-        nix eval --raw --apply 'cs: builtins.concatStringsSep "\n" (builtins.attrNames cs)' \
+        nix eval "''${override[@]}" --raw --apply 'cs: builtins.concatStringsSep "\n" (builtins.attrNames cs)' \
           .#darwinConfigurations 2>/dev/null || true
       )
 
@@ -70,8 +79,9 @@ let
 
       # Lines nix prints that are not about the configuration: unknown nix.conf
       # settings, and contention between the parallel evals below (shared flake
-      # fetch lock and eval-cache SQLite database).
-      noise='^warning: unknown setting|^waiting for another Nix process to finish|^error \(ignored\): SQLite database .* is busy'
+      # fetch lock and eval-cache SQLite database), and the note on the lock
+      # file that NIX_SECRETS_PATH's override prints.
+      noise='^warning: unknown setting|^waiting for another Nix process to finish|^error \(ignored\): SQLite database .* is busy|^warning: not writing modified lock file|^• Updated input|^    .(git|path)[+:]|^  → .'
 
       tmp=$(mktemp -d)
       trap 'rm -rf "$tmp"' EXIT INT TERM
@@ -87,7 +97,7 @@ let
           safe="''${label//\//_}"
           start=$(date +%s)
           # stdout (the drvPath) is discarded; stderr holds warnings or the error.
-          if nix eval "$attr" --apply 'drv: drv.drvPath' >/dev/null 2>"$tmp/$safe.stderr"; then
+          if nix eval "''${override[@]}" "$attr" --apply 'drv: drv.drvPath' >/dev/null 2>"$tmp/$safe.stderr"; then
             end=$(date +%s)
             printf '  %-4s  %-30s  (%ds)\n' OK "$label" "$((end-start))"
             printf 'PASS\t%s\n' "$label" >> "$tmp/summary"

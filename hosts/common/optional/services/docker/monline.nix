@@ -23,7 +23,7 @@ let
   gid = "1000";
 in
 {
-  imports = [ inputs.arion.nixosModules.arion ];
+  imports = [ ./arion.nix ];
 
   options.services.monline = {
     stateDir = lib.mkOption {

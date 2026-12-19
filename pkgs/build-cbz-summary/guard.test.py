@@ -83,10 +83,18 @@ def answer(reply):
     return call
 
 
-ok = guard.content_check(summary, "ANN (host)", answer({"minor": "no", "reason": "adults"}))
+ok = guard.content_check(summary, "ANN (host)", answer({"minor": "no", "reason": "adults"}), "Check one thing: whether anyone is under 18.")
 assert ok == {"minor": "no", "reason": "adults", "pages": "", "flagged": False}, ok
 assert "Synopsis: Two adults share tea." in seen[0] and "[pages 1-3] Tea." in seen[0] and "ANN (host)" in seen[0]
 for reply in ({"minor": "yes", "reason": "x", "pages": "4"}, {"minor": "Unclear"}, {"minor": "maybe"}, {}):
-    r = guard.content_check(summary, "", answer(reply))
+    r = guard.content_check(summary, "", answer(reply), "Check one thing: whether anyone is under 18.")
     assert r["flagged"] and r["minor"] in ("yes", "unclear"), (reply, r)
+assert "Check one thing: whether anyone is under 18." in seen[0]
+# Without its question (the config's [check] prompt) the check refuses to run, never passes.
+for q in ("", "  ", None):
+    try:
+        guard.content_check(summary, "", answer({"minor": "no"}), q)
+        raise AssertionError("content check ran without a question")
+    except ValueError:
+        pass
 print("ok")

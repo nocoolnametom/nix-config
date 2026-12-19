@@ -62,6 +62,7 @@
     "hosts/common/optional/services/comfyui-rocm.nix" # ComfyUI render worker for smeagol's video API
     "hosts/common/optional/services/openssh.nix"
     "hosts/common/optional/services/agent-target.nix" # SSH account for the homelab's agents (training jobs)
+    "hosts/common/optional/services/cbz-summary-batch.nix" # build-cbz-summary over feanor's manga library (Magiv3 on the GPU)
     "hosts/common/optional/services/systemd-failure-pushover.nix"
     "hosts/common/optional/amd-unified-memory.nix" # GPU memory limit (option set below)
     "hosts/common/optional/amdgpu_top.nix"
@@ -177,7 +178,13 @@
   # home/tdoggett/common/optional/hermes (billContextLength); keep the two equal.
   hardware.amd-npu.lemonade.recipeOptions = {
     "builtin.Qwen3.5-122B-A10B-MTP-GGUF".ctx_size = 131072;
-    "builtin.gpt-oss-120b-mxfp-GGUF".ctx_size = 131072;
+    # Hermes's worker model (billWorkerContextLength): two cards at once,
+    # each up to 131072, sharing one cache (Lemonade's default is one
+    # request at a time, so the second card would wait for the first).
+    "builtin.gpt-oss-120b-mxfp-GGUF" = {
+      ctx_size = 262144;
+      llamacpp_args = "--flash-attn on --parallel 2 --kv-unified";
+    };
     # Qwen4-35B-A3B: native 1M context, but 256K is a good default.
     # With 168 GiB GPU memory and ~60 GB for Q8_0 weights, 256K context
     # (~5.4 GB cache) leaves plenty of room. Can expand on-demand for
@@ -247,6 +254,15 @@
   # models while loaded.
   services.comfyui-rocm.enable = true;
   services.systemd-failure-alert.additional-services = [ "comfyui-rocm" ];
+
+  # build-cbz-summary over feanor's manga library (cbz-summary-batch.nix): Magiv3
+  # on this GPU, the screenplays with this host's Lemonade. Report mode, 50 books
+  # per hand-started run of each stage, and sidecars only listed (dry run), until
+  # the reports look right.
+  services.cbz-summary-batch = {
+    enable = true;
+    magivDevice = "gpu";
+  };
 
   services.agent-target = {
     groups = [

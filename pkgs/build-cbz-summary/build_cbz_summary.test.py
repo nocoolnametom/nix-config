@@ -115,7 +115,8 @@ def main():
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     cfg = os.path.join(tmp, "test.toml")
     with open(cfg, "w") as f:
-        f.write(f'[llm]\nurl = "http://127.0.0.1:{srv.server_port}/v1"\nmodel = "fake-vision"\n')
+        f.write(f'[llm]\nurl = "http://127.0.0.1:{srv.server_port}/v1"\nmodel = "fake-vision"\n'
+                '[magi]\nsound_effects = "Bonk, Fwoosh"\n')
 
     book = os.path.join(tmp, "Tea Time 01.cbz")
     with zipfile.ZipFile(book, "w") as z:
@@ -148,6 +149,7 @@ def main():
     assert all(c["model"] == "fake-vision" for c in CALLS)
     first = page_calls[0]["messages"][-1]["content"][0]["text"]
     assert "PEOPLE <letter>=<ID>" in first and "red boxes with letters are people" in first
+    assert "words\n  like Bonk, Fwoosh go in" in first, first  # [magi] sound_effects
     assert '"Here you go, Bob!"' in page_calls[0]["messages"][-1]["content"][1]["text"]  # Magi OCR hint
 
     # The work folder is kept: a second run reads no pages again, and --summary-only redoes only the summary.
@@ -184,7 +186,7 @@ def main():
             "Glasses": {"description": "wears glasses", "aliases": ["Spectacles"]},
             "Comedy": {"description": "played for laughs", "field": "Genre"}}}, f)
     with open(cfg, "a") as f:
-        f.write(f'[tags]\nvocabulary = "{vocab}"\n')
+        f.write(f'[tags]\nvocabulary = "{vocab}"\nprompt_rules = ["Count tea only when it is drunk."]\n')
     with zipfile.ZipFile(book) as z:
         xml = z.read("ComicInfo.xml").decode()
     xml = xml.replace("<Notes>", "<Tags>Spectacles, No Cooking, Misc, Mystery</Tags><Genre>comedy</Genre><Notes>")
@@ -203,6 +205,7 @@ def main():
     tag_calls = [c for c in CALLS[n:] if c["messages"][-1]["content"].startswith("You tag a manga")]
     assert len(CALLS) - n == 1 and len(tag_calls) == 1, CALLS[n:]
     assert "The book already has these tags: Glasses, No Cooking, Comedy" in tag_calls[0]["messages"][-1]["content"]
+    assert "\n- Count tea only when it is drunk.\n- \"contradicted\"" in tag_calls[0]["messages"][-1]["content"]
     assert open(book, "rb").read() == before and os.path.exists(os.path.join(work, "tags.json"))
     build_cbz_summary.main(["-i", book, "--config", cfg, "--tags-only", "--remove-tags", "--dry-run"])
     assert open(book, "rb").read() == before and len(CALLS) - n == 1  # answer reused
@@ -217,6 +220,16 @@ def main():
     # Rewriting the summary keeps the tag record in Notes.
     build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only"])
     assert "| tags vocab 7: added Green Tea, Tea; removed No Cooking, Misc" in info(), info()
+    # The content check refuses to run, rather than pass, without [check] prompt in the config.
+    before, n = open(book, "rb").read(), len(CALLS)
+    try:
+        build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--content-check"])
+        raise AssertionError("the content check ran without a prompt")
+    except SystemExit as e:
+        assert "[check] prompt" in str(e.code), e.code
+    assert open(book, "rb").read() == before and len(CALLS) == n
+    with open(cfg, "a") as f:
+        f.write('[check]\nprompt = "Check it for one thing only: whether anyone is under 18."\n')
     # The content check: a flagged book gets nothing written (exit 3); the answer is kept and
     # reused for the same summary. With --share free-slot every request first asks /health.
     CHECK.update(minor="unclear", reason="a character's age is not given")
@@ -270,9 +283,12 @@ def main():
     assert calls == [(os.path.join(work2, "magi.json"), None)], calls
     del sys.modules["magi"]
 
+    # "gpu" is torch's "cuda" (its ROCm builds use the same name); other names pass through.
+    import magi
+    assert [magi.torch_device(d) for d in ("gpu", "cpu", "cuda:1")] == ["cuda", "cpu", "cuda:1"]
+
     # The real detect, with every page already done: no model load (no torch needed), and a
     # --limit run must not shrink magi.json to its few pages.
-    import magi
     full = [magi_record(f"{k:03d}") for k in (1, 2, 3)]
     with open(os.path.join(work2, "magi.json"), "w") as f:
         json.dump(full, f)
@@ -293,6 +309,106 @@ def main():
     with zipfile.ZipFile(other, "w") as z:
         z.writestr("pages/001.png", b"different page")
     assert os.path.basename(build_cbz_summary.default_work(other)).split("-")[-1] != key.split("-")[-1]
+
+    # ---------- sidecars: .magiv/ and .screenplay/ beside the book ----------
+    sidecar = build_cbz_summary.sidecar
+    lib = os.path.join(tmp, "lib")
+    os.makedirs(lib)
+    lbook = os.path.join(lib, "Tea Time 01.cbz")
+    shutil.copy(book, lbook)
+    side = sidecar.paths(lbook)
+    runs = []
+
+    def detect(cbz, out, repo, revision, **kw):
+        runs.append(revision)
+        with open(out, "w") as f:
+            json.dump([magi_record(f"{k:03d}") for k in (1, 2, 3)], f)
+    fake_magi = type(sys)("magi")
+    fake_magi.detect = detect
+    sys.modules["magi"] = fake_magi
+
+    def config(revision):
+        path = os.path.join(tmp, f"side-{revision}.toml")
+        with open(path, "w") as f:
+            f.write(open(cfg).read().replace("[magi]\n", f'[magi]\nrepo = "x/magiv3"\nrevision = "{revision}"\n'))
+        return path
+    w = {k: os.path.join(tmp, f"side-work-{k}") for k in range(1, 7)}
+
+    # --magi-only runs the detector, writes .magiv/BOOK.json (group-writable) and reads no page.
+    n = len(CALLS)
+    build_cbz_summary.main(["-i", lbook, "--config", config("rev1"), "--sidecars", "--magi-only", "--work", w[1]])
+    assert runs == ["rev1"] and len(CALLS) == n, (runs, len(CALLS) - n)
+    mdoc = json.load(open(side["magiv"]))
+    assert mdoc["format"] == sidecar.MAGIV_FORMAT and mdoc["revision"] == "rev1", mdoc
+    assert mdoc["book_key"] == build_cbz_summary.book_key(lbook) and len(mdoc["pages"]) == 3
+    assert os.stat(side["magiv"]).st_mode & 0o060 == 0o060
+
+    # A full run reuses it (no detector) and writes .screenplay/BOOK.json and BOOK.md.
+    build_cbz_summary.main(["-i", lbook, "--config", config("rev1"), "--sidecars", "--work", w[1],
+                            "--suggest-tags", "-o", os.path.join(tmp, "side.md")])
+    assert runs == ["rev1"], runs
+    sdoc = json.load(open(side["screenplay"]))
+    assert sdoc["format"] == sidecar.SCREENPLAY_FORMAT and sdoc["book_key"] == mdoc["book_key"]
+    assert sdoc["magiv"] == {"revision": "rev1", "file": "../.magiv/Tea Time 01.json"}, sdoc["magiv"]
+    assert len(sdoc["pages"]) == 3 and sdoc["index"]["synopsis"] == "Ann and Bob share tea."
+    assert {c["name"] for c in sdoc["cast"].values()} == {"ANN", "BOB"} and sdoc["tag_answers"]["present"]
+    assert open(side["markdown"]).read() == open(os.path.join(w[1], "screenplay.md")).read()
+
+    # With the cache gone, the .screenplay file restores the work folder exactly: the tag
+    # answers still apply (no model call) and a full run reads no page again.
+    n = len(CALLS)
+    build_cbz_summary.main(["-i", lbook, "--config", config("rev1"), "--sidecars", "--work", w[2],
+                            "--tags-only", "--suggest-tags"])
+    assert len(CALLS) == n, len(CALLS) - n
+    for name in ("summary.json", "pages.jsonl", "screenplay.md"):
+        assert open(os.path.join(w[1], name)).read() == open(os.path.join(w[2], name)).read(), name
+    build_cbz_summary.main(["-i", lbook, "--config", config("rev1"), "--sidecars", "--work", w[3],
+                            "-o", os.path.join(tmp, "side3.md")])
+    assert len(CALLS) == n and runs == ["rev1"], (len(CALLS) - n, runs)
+    # --summary-only from a restored folder redoes the summary and keeps the Magiv3 record.
+    build_cbz_summary.main(["-i", lbook, "--config", config("rev1"), "--sidecars", "--work", w[3],
+                            "--summary-only", "--no-sidecar-markdown"])
+    assert len(CALLS) > n and json.load(open(side["screenplay"]))["magiv"]["revision"] == "rev1"
+    assert not os.path.exists(side["markdown"])  # --no-sidecar-markdown skips (and drops) it
+
+    # Another Magiv3 revision, or other pages, make the .magiv file stale: the detector runs.
+    build_cbz_summary.main(["-i", lbook, "--config", config("rev2"), "--sidecars", "--magi-only", "--work", w[4]])
+    assert runs == ["rev1", "rev2"] and json.load(open(side["magiv"]))["revision"] == "rev2", runs
+    other_lib = os.path.join(tmp, "lib2")
+    os.makedirs(os.path.join(other_lib, ".magiv"))
+    obook = os.path.join(other_lib, "Tea Time 01.cbz")
+    with zipfile.ZipFile(obook, "w") as z:
+        for k in (1, 2, 3):
+            z.writestr(f"pages/{k:03d}.png", b"other pages")
+    shutil.copy(side["magiv"], sidecar.paths(obook)["magiv"])
+    build_cbz_summary.main(["-i", obook, "--config", config("rev2"), "--sidecars", "--magi-only", "--work", w[5]])
+    assert runs == ["rev1", "rev2", "rev2"], runs
+    # A .magiv file with a record for only some of the pages (before page labels kept the dots in
+    # "Vol 1.1 - 002.png", a whole book became one page) is made again.
+    short = json.load(open(side["magiv"]))
+    short["pages"] = short["pages"][:1]
+    sidecar.write(side["magiv"], json.dumps(short))
+    build_cbz_summary.main(["-i", lbook, "--config", config("rev2"), "--sidecars", "--magi-only", "--work", w[5]])
+    assert runs == ["rev1", "rev2", "rev2", "rev2"] and len(json.load(open(side["magiv"]))["pages"]) == 3, runs
+
+    # --magi takes a .magiv file as it is, and the pages are read with the marks.
+    n = len(CALLS)
+    build_cbz_summary.main(["-i", lbook, "--config", cfg, "--magi", side["magiv"], "--work", w[6],
+                            "-o", os.path.join(tmp, "side6.md")])
+    texts = [c["messages"][-1]["content"][0]["text"] for c in CALLS[n:] if isinstance(c["messages"][-1]["content"], list)]
+    assert texts and all("red" in t for t in texts), texts[:1]
+
+    # A flagged book keeps nothing: its sidecar files and folders go.
+    CHECK.update(minor="yes", reason="a schoolgirl")
+    try:
+        build_cbz_summary.main(["-i", lbook, "--config", config("rev2"), "--sidecars", "--work", w[3],
+                                "--comicinfo-only", "--content-check"])
+        raise AssertionError("a flagged book was processed")
+    except SystemExit as e:
+        assert e.code == 3, e.code
+    assert not os.path.exists(os.path.join(lib, ".magiv")) and not os.path.exists(os.path.join(lib, ".screenplay"))
+    CHECK.update(minor="no", reason="adults only")
+    del sys.modules["magi"]
 
     # Without a configured model it says what to set.
     try:
