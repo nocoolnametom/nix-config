@@ -129,6 +129,17 @@ in
           # time than is left. It counts GPU waits too, so it sits well above what
           # the extra-work-budget plugin's tool-call caps normally allow.
           agent.run_budget_seconds = 28800;
+
+          # How long one compaction may take in total before Hermes gives up on
+          # it. This changes neither how often compaction happens nor what it
+          # keeps; only the time allowed. The default 600 s is too short here:
+          # after a cache miss, re-reading ~98k tokens takes ~200 s on Inkling,
+          # then the summary decodes at 7-12 tok/s (far slower when both slots
+          # are busy). t_98629718 crashed on 2026-12-19 with "Context
+          # compression timed out". The no-progress limit
+          # (context_timeout_seconds) stays at its default, so a stuck
+          # compaction still fails early.
+          compression.context_total_ceiling_seconds = 2400;
         };
 
     # Each rule below answers a failure seen in the PLAN.md evaluation runs

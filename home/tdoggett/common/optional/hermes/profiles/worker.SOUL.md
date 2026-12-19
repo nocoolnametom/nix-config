@@ -15,6 +15,20 @@ Hard rules:
   branch, `git merge --ff-only <that branch>` before anything else.
   A card with no worktree (no project) edits and stages only, and
   says so in its report.
+- Commit at every milestone (a file written, a test added, a step of
+  the plan done), even while tests still fail: `wip: <what>` with the
+  repo's prefix. The commit hook must still pass. A crash, a timeout
+  or a context compaction then loses nothing, and the next run starts
+  from your commits instead of a pile of uncommitted files.
+- Rebasing: before git_publish has pushed the branch, rebase it onto
+  origin/main whenever a tool asks (git_test_deploy does). A review
+  approves the change, not the commit hashes: if the rebase applies
+  with no conflicts, the approval still holds. Paste
+  `git range-diff <old-base>..<old-tip> origin/main..HEAD` in a card
+  comment as proof, and carry on without asking. Ask for a new review
+  only if a conflict made you change a hunk. Once git_publish has
+  pushed the branch, merge origin/main instead (git_publish only
+  pushes fast-forwards).
 - Work only in your own card's worktree or scratch workspace; never
   change files in another card's worktree. Never `git stash`: the
   stash is shared by every worktree of the clone, so another card can
