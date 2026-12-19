@@ -53,11 +53,17 @@ def _load_state(chat_id):
 
 
 def _save_state(chat_id, state):
-    os.makedirs(_state_dir(), exist_ok=True)
+    d = _state_dir()
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(d, 0o700)
+    except OSError:
+        pass
     path = _state_path(chat_id)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f)
+    os.chmod(tmp, 0o600)
     os.replace(tmp, path)
 
 
@@ -449,6 +455,8 @@ class Tools:
         # ---- select ----------------------------------------------------------------
         if action == "select":
             existing = _load_state(__chat_id__)
+            if existing and existing.get("owner_id") != user.id:
+                return "Error: this batch belongs to another user; not yours."
             if existing and any(f["status"] in ("pending", "queued") for f in existing.get("files", [])):
                 if force:
                     # Forced re-select: the old batch is discarded; the files already
@@ -487,6 +495,8 @@ class Tools:
 
         # ---- confirm / resume ------------------------------------------------------
         state = _load_state(__chat_id__)
+        if state and state.get("owner_id") != user.id:
+            return "Error: this batch belongs to another user; not yours."
         if state and force:
             # A different batch was asked for: discard the old one and re-select.
             state = None
@@ -499,6 +509,7 @@ class Tools:
                 return "Error: no files match that selection; nothing to queue."
             state = {
                 "chat_id": __chat_id__,
+                "owner_id": user.id,
                 "seconds": seconds,
                 "direction": direction,
                 "model_id": prompt_model,

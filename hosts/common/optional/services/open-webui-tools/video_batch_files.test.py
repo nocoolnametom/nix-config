@@ -404,5 +404,50 @@ class ToolTest(unittest.TestCase):
         self.assertEqual(state["files"][0]["status"], "done")
 
 
+
+    def test_other_user_cannot_confirm_or_mutate_batch(self):
+        self.fake.add_file("f1", "a.png", created_at=1_700_000_100)
+        state = self._state_for(["f1"])
+        state["owner_id"] = "u1"
+        self.tool_mod._save_state(self.chat_id, state)
+
+        tools = self._make_tools()
+        other = {"id": "u2", "role": "user"}
+
+        async def run():
+            confirm_out = await tools.video_batch_from_files(
+                action="confirm", pattern="", seconds=10, __chat_id__=self.chat_id, __user__=other, __request__=object(), __model__={"id": "chat-model"},
+            )
+            self.assertIn("not yours", confirm_out)
+            select_out = await tools.video_batch_from_files(
+                action="select", pattern="", __chat_id__=self.chat_id, __user__=other, __request__=object(), __model__={"id": "chat-model"},
+            )
+            self.assertIn("not yours", select_out)
+
+        asyncio.run(run())
+        self.assertEqual(self.post_count, 0)
+        state = self.tool_mod._load_state(self.chat_id)
+        self.assertEqual(state["owner_id"], "u1")
+        self.assertEqual(state["files"][0]["status"], "pending")
+
+        dir_mode = os.stat(self.tool_mod._state_dir()).st_mode & 0o777
+        file_mode = os.stat(self.tool_mod._state_path(self.chat_id)).st_mode & 0o777
+        self.assertEqual(dir_mode, 0o700)
+        self.assertEqual(file_mode, 0o600)
+
+    def test_state_records_owner(self):
+        self.fake.add_file("f1", "a.png", created_at=1_700_000_100)
+        tools = self._make_tools()
+
+        async def run():
+            await tools.video_batch_from_files(
+                action="confirm", pattern="", seconds=10, __chat_id__=self.chat_id, __user__=self.user, __request__=object(), __model__={"id": "chat-model"},
+            )
+
+        asyncio.run(run())
+        state = self.tool_mod._load_state(self.chat_id)
+        self.assertEqual(state["owner_id"], "u1")
+
+
 if __name__ == "__main__":
     unittest.main()
