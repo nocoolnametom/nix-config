@@ -92,6 +92,14 @@ let
   scratchEnv = lib.optionalAttrs (cfg.projects.repos != { }) {
     HERMES_KANBAN_WORKSPACES_ROOT = "${cfg.projects.root}/.kanban-workspaces";
   };
+  boardResume = pkgs.writeShellApplication {
+    name = "hermes-board-resume";
+    runtimeInputs = [
+      pkgs.jq
+      svc.package
+    ];
+    text = builtins.readFile ./hermes-board-resume.sh;
+  };
   scratchEnvArgs = lib.concatStringsSep " " (lib.mapAttrsToList (n: v: "${n}=${v}") scratchEnv);
 
   # The user's sops templates, rendered again by the system's sops-nix for
@@ -441,6 +449,19 @@ in
         type = lib.types.str;
         default = "3min";
         description = "How often the board advance checks for an idle board (systemd time span).";
+      };
+      resumeOnCommentFrom = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "alice" ];
+        description = ''
+          Comment authors (`hermes kanban comment --author`) whose answer
+          resumes a blocked card: when the newest comment since the card
+          blocked is by one of them, the board advance unblocks it and the
+          card runs again with the comment in view, without anyone having to
+          unblock it by hand. A later comment by Hermes itself keeps the card
+          blocked. Empty: blocked cards wait for `hermes kanban unblock`.
+        '';
       };
     };
 
@@ -839,6 +860,11 @@ in
                 echo "reclaimed $id (run $run: worker_lost)"
               fi
             done
+
+            # Blocked cards a person has answered go back to ready, so the
+            # dispatch below can start them. Its failure must not stop dispatch.
+            ${lib.getExe boardResume} ${lib.escapeShellArgs cfg.autoDispatch.resumeOnCommentFrom} \
+              || echo "board-advance: resuming answered cards failed" >&2
 
             # Every time, even with the board full or nothing ready: dispatch is
             # also what notices a "running" card whose worker died (crashed,

@@ -304,6 +304,12 @@ in
     journalAccess = true;
     # Released cards start on their own, one at a time, when the board is idle.
     autoDispatch.enable = true;
+    # A blocked card resumes on its own once Tom (or Claude acting for him)
+    # answers it with a comment.
+    autoDispatch.resumeOnCommentFrom = [
+      "tom"
+      "claude"
+    ];
     # The Index 01 ring profile's own .env (home/tdoggett/common/optional/hermes/profiles/ring.nix)
     profileEnvTemplates.ring = "hermes-ring.env";
     # The Proton inbox profile's .env (home/tdoggett/common/optional/hermes/profiles/mail.nix; only once
