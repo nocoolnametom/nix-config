@@ -168,6 +168,32 @@ in
         excludes = [ "^checks/default\\.nix$" ]; # this hook's own pattern
       };
 
+      # Neither check-fast nor check-eval reads Python, so a file that doesn't
+      # even parse passed both: on 2026-12-19 a Hermes card committed a
+      # plugin with literal `\n` text in its code and reported "all checks
+      # pass". This parses each changed .py file (nothing is run or written).
+      python-parses = {
+        enable = true;
+        name = "python parses";
+        description = "fails on a Python file with a syntax error";
+        language = "system";
+        entry = "${pkgs.writeShellScript "python-parses" ''
+          exec ${pkgs.python3}/bin/python3 -I -c '
+          import ast, sys
+          bad = 0
+          for path in sys.argv[1:]:
+              try:
+                  with open(path, "rb") as f:
+                      ast.parse(f.read(), filename=path)
+              except SyntaxError as e:
+                  bad = 1
+                  print(f"{path}:{e.lineno}: {e.msg}", file=sys.stderr)
+          sys.exit(bad)
+          ' "$@"
+        ''}";
+        types = [ "python" ];
+      };
+
       destroyed-symlinks = {
         enable = true;
         name = "destroyed-symlinks";
