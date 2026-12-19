@@ -246,9 +246,20 @@ let
       # Comment mode: answer review feedback on this branch's open pull
       # request (one Hermes opened: the branch rules above already hold).
       if $comment; then
-        number=$(api "https://api.github.com/repos/$slug/pulls?state=open&head=$owner:$branch" | jq -r '.[0].number // empty') \
+        open_pr=$(api "https://api.github.com/repos/$slug/pulls?state=open&head=$owner:$branch") \
           || fail "could not look up the pull request for '$branch'"
+        number=$(jq -r '.[0].number // empty' <<<"$open_pr")
         [ -n "$number" ] || fail "'$branch' has no open pull request"
+        ahead=no
+        if [ -n "$head" ] && [ "$head" != "$tip" ] \
+          && ! in_worker "git -C '$repo_path' symbolic-ref -q HEAD" >/dev/null \
+          && in_worker "git -C '$repo_path' merge-base --is-ancestor '$tip' '$head'"; then
+          ahead=yes
+        fi
+        # shellcheck source=/dev/null
+        source ${./hermes-pr-reply-gate.sh}
+        refusal=$(reply_gate "$dirty" "$tip" "$head" "$ahead" "$(jq -r '.[0].head.sha // empty' <<<"$open_pr")") \
+          || fail "$refusal"
         if [ -n "$reply_to" ]; then
           endpoint="https://api.github.com/repos/$slug/pulls/$number/comments/$reply_to/replies"
         else
