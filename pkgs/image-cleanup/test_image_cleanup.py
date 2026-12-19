@@ -1,0 +1,629 @@
+"""Tests for image-cleanup. Fails offline: no network, no services.
+
+Run from the package directory:
+    python3 -m unittest -v test_image_cleanup.py
+"""
+
+import http.server
+import json
+import os
+import shutil
+import struct
+import sys
+import tempfile
+import threading
+import unittest
+import zlib
+from http.client import HTTPConnection
+from pathlib import Path
+from urllib import request as urlrequest
+
+sys.path.insert(0, str(Path(__file__).parent))
+import image_cleanup
+
+
+# ----------------------------------------------------------------------
+# Synthetic fixtures
+# ----------------------------------------------------------------------
+
+def _png_chunk(ctype, data):
+    return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", zlib.crc32(ctype + data) & 0xffffffff)
+
+
+def make_png(width=8, height=6, chunks=()):
+    sig = b"\x89PNG\r\n\x1a\n"
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    parts = [sig, _png_chunk(b"IHDR", ihdr)]
+    for tag, payload in chunks:
+        parts.append(_png_chunk(tag, payload))
+    parts.append(_png_chunk(b"IEND", b""))
+    return b"".join(parts)
+
+
+def make_text_chunk(keyword, text):
+    return b"tEXt", keyword.encode("latin-1") + b"\x00" + text.encode("latin-1")
+
+
+def make_compressed_itxt_chunk(keyword, text):
+    comp = zlib.compress(text.encode("utf-8"))
+    payload = b"\x01\x00" + keyword.encode("latin-1") + b"\x00" + b"\x00" + b"\x00" + comp
+    return b"iTXt", payload
+
+
+def make_jpeg(width=4, height=3):
+    soi = b"\xff\xd8"
+    jfif = b"\xff\xe0" + struct.pack(">H", 16) + b"JFIF\x00" + b"\x10\x00\x01\x00\x00\x01\x00\x01\x00\x00"
+    sof = (b"\xff\xc0" + struct.pack(">H", 17) + b"\x08"
+           + struct.pack(">HH", height, width)
+           + b"\x03\x01\x11\x00\x02\x11\x00\x03\x11\x00" + b"\x00\x00\x00")
+    eos = b"\xff\xd9"
+    return soi + jfif + sof + eos
+
+
+def comfyui_prompt_json(*texts):
+    nodes = {}
+    for i, text in enumerate(texts):
+        nodes[str(100 + i)] = {"class_type": "CLIPTextEncode", "inputs": {"text": text}}
+    return json.dumps(nodes)
+
+
+def write_file(path, content):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(content, bytes):
+        path.write_bytes(content)
+    else:
+        path.write_text(content, encoding="utf-8")
+
+
+def free_port():
+    import socket
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+# ----------------------------------------------------------------------
+# Fake services
+# ----------------------------------------------------------------------
+
+class FakeInvokeAIHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        # Page 0: one image whose path points at a temp-dir PNG
+        # Page 1: empty (test stops here)
+        query = self.path.split("?")[1] if "?" in self.path else ""
+        offset = 0
+        for part in query.split("&"):
+            if part.startswith("offset="):
+                offset = int(part.split("=", 1)[1])
+        if offset > 0:
+            body = json.dumps({"total": 1, "images": []}).encode()
+        else:
+            body = json.dumps({
+                "total": 1,
+                "images": [{
+                    "id": 42,
+                    "path": os.environ.get("FAKE_INVOKEAI_PATH", ""),
+                    "prompt": "invokeai harvested prompt",
+                    "seed": 12345,
+                }],
+            }).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class FakeStashHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        key = self.headers.get("Authorization", "")
+        if not key.startswith("Bearer "):
+            self.send_response(401)
+            self.end_headers()
+            return
+        query = self.path.split("?")[1] if "?" in self.path else ""
+        offset = 0
+        for part in query.split("&"):
+            if part.startswith("offset="):
+                offset = int(part.split("=", 1)[1])
+        if offset > 0:
+            body = json.dumps({"total": 1, "images": []}).encode()
+        else:
+            body = json.dumps({
+                "total": 1,
+                "images": [{
+                    "id": 77,
+                    "paths": [os.environ.get("FAKE_STASH_PATH", "")],
+                }],
+            }).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def serve_in_thread(handler, port):
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    return server
+
+
+# ----------------------------------------------------------------------
+# Fixtures
+# ----------------------------------------------------------------------
+
+class TmpImageTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="image-cleanup-test-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.outdir = Path(tempfile.mkdtemp(prefix="image-cleanup-out-"))
+        self.addCleanup(shutil.rmtree, self.outdir, True)
+
+    def write_png(self, name, width=8, height=6, chunks=()):
+        p = self.tmp / name
+        write_file(p, make_png(width, height, chunks))
+        return p
+
+    def run_inventory(self, *args):
+        return image_cleanup.inventory([str(a) for a in args])
+
+
+class TestManifestPNG(TmpImageTest):
+    def test_png_with_embedded_prompt(self):
+        png = self.write_png("img.png", 8, 6, [make_text_chunk("prompt", comfyui_prompt_json("a red fox", "in snow"))])
+        out = self.outdir / "manifest.csv"
+        argv = ["--root", str(self.tmp), "--out", str(out)]
+        # remove the manifest itself from the root so nothing anomalous happens
+        self.run_inventory(*argv)
+        import csv as _csv
+        with open(out, newline="", encoding="utf-8") as fh:
+            rows = list(_csv.DictReader(fh))
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual(r["path"], str(png))
+        self.assertEqual(len(r["sha256"]), 64)
+        self.assertEqual(r["width"], "8")
+        self.assertEqual(r["height"], "6")
+        self.assertEqual(r["prompt"], "a red fox\nin snow")
+        self.assertEqual(r["prompt_source"], "png")
+        self.assertEqual(r["source"], "comfyui")
+        self.assertEqual(r["sidecar_json"], "")
+
+    def test_png_compressed_itxt_prompt(self):
+        png = self.write_png("compressed.png", 7, 5, [make_compressed_itxt_chunk("prompt", comfyui_prompt_json("hello world"))])
+        out = self.outdir / "manifest.csv"
+        self.run_inventory("--root", self.tmp, "--out", out)
+        import csv as _csv
+        with open(out, newline="", encoding="utf-8") as fh:
+            rows = list(_csv.DictReader(fh))
+        self.assertEqual(rows[0]["prompt"], "hello world")
+        self.assertEqual(rows[0]["prompt_source"], "png")
+
+    def test_png_raw_fallback_when_graph_unparseable(self):
+        png = self.write_png("raw.png", 8, 6, [make_text_chunk("prompt", "just {not json")])
+        out = self.outdir / "manifest.csv"
+        self.run_inventory("--root", self.tmp, "--out", out)
+        import csv as _csv
+        with open(out, newline="", encoding="utf-8") as fh:
+            rows = list(_csv.DictReader(fh))
+        self.assertEqual(rows[0]["prompt"], "just {not json")
+        self.assertEqual(rows[0]["prompt_source"], "png-raw")
+
+    def test_jpeg_dimensions(self):
+        self.write_file_if_needed = None
+        jpg = self.tmp / "photo.jpg"
+        write_file(jpg, make_jpeg(4, 3))
+        out = self.outdir / "manifest.csv"
+        self.run_inventory("--root", self.tmp, "--out", out)
+        import csv as _csv
+        with open(out, newline="", encoding="utf-8") as fh:
+            rows = list(_csv.DictReader(fh))
+        self.assertEqual(rows[0]["width"], "4")
+        self.assertEqual(rows[0]["height"], "3")
+
+    def test_dims_unknown_for_garbage(self):
+        bad = self.tmp / "bad.png"
+        write_file(bad, b"not a png at all")
+        out = self.outdir / "manifest.csv"
+        self.run_inventory("--root", self.tmp, "--out", out)
+        import csv as _csv
+        with open(out, newline="", encoding="utf-8") as fh:
+            rows = list(_csv.DictReader(fh))
+        self.assertEqual(rows[0]["width"], "")
+        self.assertEqual(rows[0]["height"], "")
+        self.assertIn("dims-unknown", rows[0]["notes"])
+
+    def test_sibling_json_entry_match(self):
+        png = self.write_png("round-01.png")
+        sidecar = self.tmp / "round-01.json"
+        write_file(sidecar, json.dumps({
+            "rounds": [{
+                "round": 1,
+                "image": "round-01.png",
+                "seed": 42,
+                "prompt": "sibling-prompted fox",
+                "revised_prompt": "",
+            }],
+            "best": {"image": "other.png", "prompt": "ignored", "seed": 99},
+        }))
+        out = self.outdir / "manifest.csv"
+        self.run_inventory("--root", self.tmp, "--out", out)
+        import csv as _csv
+        with open(out, newline="", encoding="utf-8") as fh:
+            rows = list(_csv.DictReader(fh))
+        r = rows[0]
+        self.assertEqual(r["prompt"], "sibling-prompted fox")
+        self.assertEqual(r["prompt_source"], "sibling-json")
+        self.assertEqual(r["seed"], "42")
+        self.assertEqual(r["sidecar_json"], str(sidecar))
+
+    def test_sibling_json_fallback_last_nonempty(self):
+        png = self.write_png("other.png")
+        sidecar = self.tmp / "other.json"
+        write_file(sidecar, json.dumps({
+            "rounds": [
+                {"image": "a.png", "prompt": "first"},
+                {"image": "b.png", "prompt": "", "revised_prompt": "second revised"},
+            ],
+        }))
+        out = self.outdir / "manifest.csv"
+        self.run_inventory("--root", self.tmp, "--out", out)
+        import csv as _csv
+        with open(out, newline="", encoding="utf-8") as fh:
+            rows = list(_csv.DictReader(fh))
+        self.assertEqual(rows[0]["prompt"], "second revised")
+        self.assertEqual(rows[0]["prompt_source"], "sibling-json")
+
+    def test_symlinked_directory_skipped_and_recorded(self):
+        real = self.tmp / "real"
+        real.mkdir()
+        write_file(real / "img.png", make_png(4, 4))
+        link = self.tmp / "linked"
+        os.symlink(real, link)
+        out = self.outdir / "manifest.csv"
+        self.run_inventory("--root", self.tmp, "--out", out)
+        import csv as _csv
+        with open(out, newline="", encoding="utf-8") as fh:
+            rows = list(_csv.DictReader(fh))
+        paths = [r["path"] for r in rows]
+        self.assertIn(str(real / "img.png"), paths)
+        self.assertIn(str(link), paths)  # recorded as a skipped-symlink row
+        skipped = [r for r in rows if r["notes"] == "skipped-symlink"]
+        self.assertEqual(len(skipped), 1)
+
+    def test_writes_nothing_under_roots(self):
+        sub = self.tmp / "a"
+        write_file(sub / "img.png", make_png(2, 2))
+
+        def tree_hash():
+            h = {}
+            for p in sorted(self.tmp.rglob("*")):
+                if p.is_file() and p.suffix != ".tmp":
+                    h[str(p)] = (p.read_bytes().__len__(), p.stat().st_mtime_ns)
+            return h
+
+        before = tree_hash()
+        out = self.outdir / "manifest.csv"
+        self.run_inventory("--root", self.tmp / "a", "--out", out)
+        after = tree_hash()
+        self.assertEqual(before, after)
+
+    def test_out_under_root_refused(self):
+        with self.assertRaises(SystemExit) as cm:
+            self.run_inventory("--root", self.tmp, "--out", self.tmp / "manifest.csv")
+        self.assertEqual(cm.exception.code, 3)
+
+    def test_out_written_via_temp_rename(self):
+        self.write_png("img.png")
+        out = self.outdir / "manifest.csv"
+        self.run_inventory("--root", self.tmp, "--out", out)
+        # temp files cleaned up
+        leftovers = [p for p in self.outdir.iterdir() if p.name.startswith(".image-cleanup-")]
+        self.assertEqual(leftovers, [])
+
+
+class TestManifestInvokeAI(TmpImageTest):
+    def test_invokeai_annotation(self):
+        png = self.write_png("img.png", 4, 4, [make_text_chunk("prompt", comfyui_prompt_json("from png"))])
+        port = free_port()
+        server = serve_in_thread(FakeInvokeAIHandler, port)
+        self.addCleanup(server.shutdown)
+        os.environ["FAKE_INVOKEAI_PATH"] = str(png)
+        out = self.outdir / "manifest.csv"
+        try:
+            self.run_inventory("--root", self.tmp, "--out", out, "--invokeai-url", f"http://127.0.0.1:{port}")
+        finally:
+            os.environ.pop("FAKE_INVOKEAI_PATH", None)
+        import csv as _csv
+        with open(out, newline="", encoding="utf-8") as fh:
+            rows = list(_csv.DictReader(fh))
+        r = rows[0]
+        self.assertEqual(r["invokeai_id"], "42")
+        self.assertEqual(r["prompt"], "invokeai harvested prompt")
+        self.assertEqual(r["prompt_source"], "invokeai-api")
+        self.assertEqual(r["seed"], "12345")
+        self.assertEqual(r["source"], "invokeai")
+
+    def test_invokeai_failure_continues(self):
+        self.write_png("img.png", 4, 4)
+        port = free_port()  # nothing listening
+        out = self.outdir / "manifest.csv"
+        # exits normally, exit code 0 (no SystemExit from the run)
+        self.run_inventory("--root", self.tmp, "--out", out, "--invokeai-url", f"http://127.0.0.1:{port}")
+        import csv as _csv
+        with open(out, newline="", encoding="utf-8") as fh:
+            rows = list(_csv.DictReader(fh))
+        self.assertEqual(rows[0]["invokeai_id"], "")
+        self.assertEqual(rows[0]["prompt"], "")
+
+
+class TestManifestStash(TmpImageTest):
+    def test_stash_annotation(self):
+        png = self.write_png("img.png", 4, 4)
+        port = free_port()
+        server = serve_in_thread(FakeStashHandler, port)
+        self.addCleanup(server.shutdown)
+        os.environ["FAKE_STASH_PATH"] = str(png)
+        os.environ["IMAGE_CLEANUP_TEST_KEY"] = "test-key"
+        self.addCleanup(os.environ.pop, "IMAGE_CLEANUP_TEST_KEY", None)
+        out = self.outdir / "manifest.csv"
+        try:
+            self.run_inventory("--root", self.tmp, "--out", out,
+                               "--stash-url", f"http://127.0.0.1:{port}",
+                               "--stash-api-key-env", "IMAGE_CLEANUP_TEST_KEY")
+        finally:
+            os.environ.pop("FAKE_STASH_PATH", None)
+        import csv as _csv
+        with open(out, newline="", encoding="utf-8") as fh:
+            rows = list(_csv.DictReader(fh))
+        r = rows[0]
+        self.assertEqual(r["stash_id"], "77")
+        self.assertEqual(r["source"], "stash")
+
+    def test_stash_failure_continues(self):
+        self.write_png("img.png", 4, 4)
+        port = free_port()
+        out = self.outdir / "manifest.csv"
+        self.run_inventory("--root", self.tmp, "--out", out,
+                           "--stash-url", f"http://127.0.0.1:{port}",
+                           "--stash-api-key-env", "IMAGE_CLEANUP_TEST_KEY")
+        import csv as _csv
+        with open(out, newline="", encoding="utf-8") as fh:
+            rows = list(_csv.DictReader(fh))
+        self.assertEqual(rows[0]["stash_id"], "")
+
+    def test_stash_missing_key_continues(self):
+        port = free_port()
+        self.write_png("img.png", 4, 4)
+        out = self.outdir / "manifest.csv"
+        import os as _os
+        _os.environ.pop("DEFINITELY_UNSET_KEY_VAR", None)
+        self.run_inventory("--root", self.tmp, "--out", out,
+                           "--stash-url", f"http://127.0.0.1:{port}",
+                           "--stash-api-key-env", "DEFINITELY_UNSET_KEY_VAR")
+        import csv as _csv
+        with open(out, newline="", encoding="utf-8") as fh:
+            rows = list(_csv.DictReader(fh))
+        self.assertEqual(rows[0]["stash_id"], "")
+
+
+class FakeManifestTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="image-cleanup-review-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+
+    def write_manifest(self, rows):
+        out = self.outdir / "manifest.csv"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        import csv as _csv
+        with open(out, "w", newline="", encoding="utf-8") as fh:
+            writer = _csv.DictWriter(fh, fieldnames=image_cleanup.CSV_COLUMNS)
+            writer.writeheader()
+            writer.writerows(rows)
+        return out
+
+    def row(self, path, prompt="", seed="", source="comfyui", sha="ab", notes="", prompt_source="png", invokeai_id="", stash_id=""):
+        return {
+            "path": str(path), "sha256": sha, "size_bytes": "1", "mtime_utc": "2026-12-19T00:00:00+00:00",
+            "width": "4", "height": "4", "seed": seed, "source": source, "prompt": prompt,
+            "prompt_source": prompt_source, "sidecar_json": "", "invokeai_id": invokeai_id,
+            "stash_id": stash_id, "notes": notes,
+        }
+
+
+class TestReviewGrouping(FakeManifestTest):
+    def test_matched_first_then_size_then_name(self):
+        img = self.tmp / "img.png"
+        img.write_bytes(b"x")
+        rows = [
+            self.row(img, "red fox", "1", source="comfyui"),
+            self.row(img, "red fox", "1", "comfyui", "ab"),
+            self.row(img, "blue bear", "2", "comfyui"),
+            self.row(img, "yellow duck", "3", "comfyui"),
+        ]
+        terms = self.tmp / "terms.txt"
+        terms.write_text("fox\n", encoding="utf-8")
+        self.write_manifest(rows)
+        out = self.tmp / "review.html"
+        image_cleanup.review(["--manifest", str(self.tmp / "manifest.csv"), "--out", str(out), "--terms", str(terms)])
+        self.assertTrue(out.is_file())
+        html = out.read_text(encoding="utf-8")
+        # matched family ("red fox", 2 rows) before unmatched families, then size desc, then name
+        idx_fox = html.index("red fox")
+        idx_bear = html.index("blue bear")
+        idx_duck = html.index("yellow duck")
+        self.assertLess(idx_fox, idx_bear)
+        self.assertLess(idx_bear, idx_duck)
+
+    def test_grouping_real(self):
+        img = self.tmp / "img.png"
+        img.write_bytes(b"x")
+        self.write_manifest([
+            self.row(img, "red fox", "1", "comfyui"),
+            self.row(img, "red  fox", "2", "comfyui"),   # same normalized family
+            self.row(img, "blue bear", "1", "comfyui"),
+            self.row(img, "", "", "unknown"),
+            self.row(img, "red fox matches terms", "1", "comfyui"),
+        ])
+        terms = self.tmp / "terms.txt"
+        terms.write_text("fox\n# comment\n\n", encoding="utf-8")
+        out = self.tmp / "review.html"
+        image_cleanup.review(["--manifest", str(self.tmp / "manifest.csv"), "--out", str(out), "--terms", str(terms)])
+        html = out.read_text(encoding="utf-8")
+        self.assertIn("red fox", html)  # case-insensitive normalized family
+        self.assertIn("matched", html)
+        # matched family sorts before unmatched
+        idx_fox = html.index("red fox")
+        idx_bear = html.index("blue bear")
+        self.assertLess(idx_fox, idx_bear)
+        self.assertIn("no seed", html)
+        self.assertIn("file://", html)
+
+    def test_terms_missing_file_fails_closed(self):
+        img = self.tmp / "img.png"
+        img.write_bytes(b"x")
+        self.write_manifest([self.row(img, "prompt", "1")])
+        with self.assertRaises(SystemExit) as cm:
+            image_cleanup.review(["--manifest", str(self.tmp / "manifest.csv"),
+                                  "--out", str(self.tmp / "review.html"),
+                                  "--terms", str(self.tmp / "nope.txt")])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertFalse((self.tmp / "review.html").exists())
+
+    def test_terms_empty_fails_closed(self):
+        img = self.tmp / "img.png"
+        img.write_bytes(b"x")
+        self.write_manifest([self.row(img, "prompt", "1")])
+        terms = self.tmp / "terms.txt"
+        terms.write_text("# only comments\n\n", encoding="utf-8")
+        with self.assertRaises(SystemExit) as cm:
+            image_cleanup.review(["--manifest", str(self.tmp / "manifest.csv"),
+                                  "--out", str(self.tmp / "review.html"),
+                                  "--terms", str(terms)])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertFalse((self.tmp / "review.html").exists())
+
+    def test_export_jsonl_format_and_selection_data(self):
+        img = self.tmp / "img.png"
+        img.write_bytes(b"x")
+        rows = [
+            self.row(img, "red fox", "1", "comfyui", sha="aa"),
+            self.row(img, "red fox", "2", "invokeai", sha="bb", prompt_source="invokeai-api", invokeai_id="7"),
+            self.row(img, "blue bear", "1", "stash", sha="cc", prompt_source="sibling-json", stash_id="9"),
+        ]
+        self.write_manifest(rows)
+        terms = self.tmp / "terms.txt"
+        terms.write_text("fox\n", encoding="utf-8")
+        out = self.tmp / "review.html"
+        image_cleanup.review(["--manifest", str(self.tmp / "manifest.csv"), "--out", str(out), "--terms", str(terms)])
+        html = out.read_text(encoding="utf-8")
+
+        # extract embedded data JSON
+        marker = '<script id="data" type="application/json">'
+        start = html.index(marker) + len(marker)
+        end = html.index("</script>", start)
+        data = json.loads(html[start:end])
+
+        # every row's data is present and complete for export
+        flat = [r for fam in data for g in fam["groups"] for r in g["rows"]]
+        self.assertEqual(len(flat), 3)
+        by_source = {r["source"]: r for r in flat}
+        self.assertEqual(by_source["invokeai"]["id"], 7)
+        self.assertEqual(by_source["stash"]["stash_id"], 9)
+        self.assertEqual(by_source["comfyui"]["id"], None)
+        # echo the export format: exact field order, one object per line
+        lines = []
+        for r in flat:
+            source = r["source"]
+            if source not in ("comfyui", "invokeai", "stash"):
+                continue
+            lines.append(json.dumps({"path": r["abs"], "sha256": r["sha256"],
+                                     "source": source,
+                                     "id": r["id"] if r["id"] is not None else r["stash_id"],
+                                     "action": "delete"}))
+        body = "\n".join(lines) + "\n"
+        parsed = [json.loads(line) for line in body.splitlines()]
+        self.assertEqual(list(parsed[0].keys()), ["path", "sha256", "source", "id", "action"])
+        self.assertEqual([p["action"] for p in parsed], ["delete"] * 3)
+
+    def test_serve_confinement(self):
+        img = self.tmp / "img.png"
+        img.write_bytes(b"png\x00")
+        self.write_manifest([self.row(img, "red fox", "1", "comfyui")])
+        terms = self.tmp / "terms.txt"
+        terms.write_text("fox\n", encoding="utf-8")
+        out = self.tmp / "review.html"
+        port = free_port()
+
+        done = threading.Event()
+        thread = threading.Thread(target=image_cleanup._serve_page, args=(str(out), [str(img)], port), daemon=True)
+        # write the html first so serve works
+        image_cleanup.review(["--manifest", str(self.tmp / "manifest.csv"), "--out", str(out), "--terms", str(terms)])
+        thread.start()
+        try:
+            time_deadline = 5
+            import time as _time
+            started = _time.time()
+            conn = None
+            while _time.time() - started < time_deadline:
+                try:
+                    conn = HTTPConnection("127.0.0.1", port, timeout=2)
+                    conn.request("GET", "/")
+                    resp = conn.getresponse()
+                    break
+                except Exception:
+                    _time.sleep(0.1)
+            self.assertIsNotNone(conn)
+            self.assertEqual(resp.status, 200)
+            body = resp.read().decode()
+            self.assertIn("image-cleanup review", body)
+
+            conn2 = HTTPConnection("127.0.0.1", port, timeout=2)
+            conn2.request("GET", "/file/0")
+            resp2 = conn2.getresponse()
+            self.assertEqual(resp2.status, 200)
+            self.assertEqual(resp2.read(), b"png\x00")
+
+            conn3 = HTTPConnection("127.0.0.1", port, timeout=2)
+            conn3.request("GET", "/file/99")
+            self.assertEqual(conn3.getresponse().status, 404)
+
+            conn4 = HTTPConnection("127.0.0.1", port, timeout=2)
+            conn4.request("GET", "/")
+            self.assertEqual(conn4.getresponse().status, 200)
+
+            conn5 = HTTPConnection("127.0.0.1", port, timeout=2)
+            conn5.request("GET", "/etc/passwd")
+            self.assertEqual(conn5.getresponse().status, 404)
+        finally:
+            done.set()
+
+    def test_review_exit_codes(self):
+        img = self.tmp / "img.png"
+        img.write_bytes(b"x")
+        self.write_manifest([self.row(img, "prompt", "1")])
+        terms = self.tmp / "terms.txt"
+        terms.write_text("prompt\n", encoding="utf-8")
+        out = self.tmp / "review.html"
+        # missing manifest -> 2
+        with self.assertRaises(SystemExit) as cm:
+            image_cleanup.review(["--manifest", str(self.tmp / "nope.csv"), "--out", str(out), "--terms", str(terms)])
+        self.assertEqual(cm.exception.code, 2)
+        # out dir missing -> 3
+        with self.assertRaises(SystemExit) as cm:
+            image_cleanup.review(["--manifest", str(self.tmp / "manifest.csv"), "--out", str(self.tmp / "nope" / "review.html"), "--terms", str(terms)])
+        self.assertEqual(cm.exception.code, 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
