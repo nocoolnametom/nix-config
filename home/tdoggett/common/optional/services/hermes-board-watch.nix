@@ -237,7 +237,7 @@ let
           chain_status=""
           for c in $(echo "$chain" | sed -E 's/->/ /g; s/^ +| +$//g' | tr ' ' '\n'); do
             sc=$(hermes kanban show "$c" --json 2>/dev/null | jq -r '.task.status // "unknown"' || true)
-            chain_status="$chain_status $c:${"sc:-unknown"}"
+            chain_status="$chain_status $c:''${sc:-unknown}"
           done
           jq -r --arg id "$id" --arg chain "$chain" --arg chain_status "$chain_status" '
             .task as $t
@@ -247,7 +247,7 @@ let
         fi
         jq -r --arg id "$id" '
           .task as $t
-          | ([.events[]? | select(.kind == "blocked")] | last | .payload.reason // "") as $why
+          | ((.events[]? | select(.kind == "blocked") | .payload.reason) // ( .events[]? | select(.kind == "commented") | .payload.body | capture("VERDICT: (?<v>.+)")?.v // "" )) as $why
           | "blocked \($id) \($t.assignee // "-") \($t.title) -- "
             + (if $why == "" or $why == "initial_status"
                then "created blocked, waiting to be released: hermes kanban unblock \($id)"
