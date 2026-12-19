@@ -171,6 +171,8 @@ let
         listen
         port
         comfyuiUrls
+        overflowUrls
+        overflowAfterMinutes
         outputPrefix
         keepHours
         ;
@@ -226,6 +228,23 @@ in
         first, earlier servers first. One that can't be reached is skipped,
         and one that rejects a job's workflow isn't offered that job again.
       '';
+    };
+
+    overflowUrls = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = ''
+        ComfyUI servers that only help when the queue backs up, say a slower
+        machine with its own work: one takes a segment only after it has
+        waited overflowAfterMinutes, plus the rest of any chain it started.
+        Once it has nothing more to do, it is told to unload its models.
+      '';
+    };
+
+    overflowAfterMinutes = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 30;
+      description = "How long a segment waits for the comfyuiUrls servers before an overflow server may take it.";
     };
 
     outputPrefix = lib.mkOption {

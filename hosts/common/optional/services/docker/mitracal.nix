@@ -25,7 +25,7 @@ let
   gid = "1000";
 in
 {
-  imports = [ inputs.arion.nixosModules.arion ];
+  imports = [ ./arion.nix ];
 
   options.services.mitracal = {
     stateDir = lib.mkOption {

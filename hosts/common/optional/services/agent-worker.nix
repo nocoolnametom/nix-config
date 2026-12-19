@@ -201,6 +201,20 @@ in
       '';
     };
 
+    sessionVariables = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      example = {
+        NIX_SECRETS_PATH = "/var/lib/projects/nix-secrets";
+      };
+      description = ''
+        Environment variables sshd sets in every session of the worker (its
+        `SetEnv`), which is every shell the agent runs. For settings the
+        worker's own commands read, e.g. NIX_SECRETS_PATH for the flake's
+        checks (Makefile). Values may not contain whitespace or quotes.
+      '';
+    };
+
     dispatcherKeys = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ ];
@@ -344,6 +358,27 @@ in
     # host pulls; it has no network). A link, so an edit inside the box
     # doesn't survive the next switch.
     systemd.tmpfiles.settings."10-agent-worker-git" = {
+      # The shell's starting directory for Hermes profiles on the ssh backend
+      # (their terminal.cwd). Hermes's ssh backend always starts there, never
+      # in a card's workspace, so it is empty on purpose: a relative path
+      # fails instead of landing in some clone that happens to sit beside it
+      # (2026-12-19: cards started in this home edited a stale clone in it).
+      "${cfg.home}/no-card-workspace".d = {
+        user = cfg.user;
+        group = cfg.user;
+        mode = "0755";
+      };
+      "${cfg.home}/no-card-workspace/README"."L+".argument = toString (
+        pkgs.writeText "agent-worker-no-card-workspace-README" ''
+          This directory is empty on purpose. It is not your workspace.
+
+          Your card's workspace is the path on the card's `workspace:` line
+          (for example /var/lib/hermes-projects/nix-config/.worktrees/t_<card>).
+          Use absolute paths under it for every read, edit and command,
+          e.g. `git -C <workspace> status` and patch paths starting with
+          <workspace>/. Relative paths resolve here and will not find the repo.
+        ''
+      );
       "${cfg.home}/.config".d = {
         user = cfg.user;
         group = cfg.user;
@@ -386,11 +421,16 @@ in
       "${cfg.user}@::1"
     ];
     # A Match block runs to the end of the file, so keep it last.
-    services.openssh.extraConfig = lib.mkIf (cfg.taskEnvVar != null) (
-      lib.mkAfter ''
-        Match User ${cfg.user}
-          AcceptEnv ${cfg.taskEnvVar}
-      ''
+    services.openssh.extraConfig = lib.mkIf (cfg.taskEnvVar != null || cfg.sessionVariables != { }) (
+      lib.mkAfter (
+        "Match User ${cfg.user}\n"
+        + lib.optionalString (cfg.taskEnvVar != null) "  AcceptEnv ${cfg.taskEnvVar}\n"
+        + lib.optionalString (cfg.sessionVariables != { }) (
+          "  SetEnv "
+          + lib.concatStringsSep " " (lib.mapAttrsToList (n: v: "${n}=${v}") cfg.sessionVariables)
+          + "\n"
+        )
+      )
     );
 
     # The worker evaluates this flake but can't download (see the header), so
@@ -414,6 +454,12 @@ in
     # a firewall reload replaces the rules instead of stacking copies. ip46tables is defined
     # by the NixOS firewall script and applies each rule to IPv4 and IPv6.
     assertions = [
+      {
+        assertion = lib.all (v: builtins.match ".*[[:space:]\"'].*" v == null) (
+          lib.attrValues cfg.sessionVariables
+        );
+        message = "services.agent-worker.sessionVariables: values may not contain whitespace or quotes (they go into sshd's SetEnv line).";
+      }
       {
         assertion = config.networking.firewall.enable && !config.networking.nftables.enable;
         message = "services.agent-worker blocks the worker's network with iptables rules; it needs networking.firewall with the iptables backend.";

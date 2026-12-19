@@ -22,6 +22,27 @@ larger budget (EXTRA_WORK_FALLBACK_BUDGET, default 60) with the same
 reminders but no edit blocking, since the plugin can't tell whether every
 part of the task is done. Either way the run ends in a report.
 
+Two reminders ride on tool results in every phase (2026-12-19: the SOUL's
+prose rules for both were ignored by every card that needed them):
+
+  commit  After EXTRA_WORK_COMMIT_EVERY file writes (default 10) with no
+          `git commit`, and every as many writes after: commit now, as wip
+          if tests still fail. t_98629718 lost a crashed run's session and
+          then sat 1.5 h on ~1700 uncommitted lines.
+  reading On a card that must change files (Implement / Follow-up / Fix /
+          Review follow-up / Merge conflicts), EXTRA_WORK_READ_LIMIT tool
+          calls (default 30) without writing any file, and every 15 after:
+          start writing, or comment the plan and start its first step.
+          t_fba0d811 read for 85 minutes before writing.
+
+kanban_request_review is refused in every phase: nothing on this board
+reviews a card that way, so it would wait in `review` forever. So is a
+kanban_block whose reason asks for more time: nobody grants it, and the
+card would only wait for a human to say "continue".
+
+A write is a patch/write_file, or a terminal command that writes a file
+(sed -i, a redirect to a path outside /tmp, write_text, tee, git apply).
+
 State lives in this process, per session; nothing is written to disk.
 """
 
@@ -38,6 +59,31 @@ READ_ONLY_TOOLS = {"read_file", "search_files", "todo", "fix_done"}
 # board, so anything after it is wasted work holding a model slot.
 CLOSING_TOOLS = {"kanban_complete", "kanban_block"}
 CLOSED_MESSAGE = "[extra-work budget] The card is closed and your report is on the board. Reply with one line and stop."
+# Hermes's built-in board prompt offers kanban_request_review for code changes,
+# but nothing reviews the worker's cards that way: no reviewer is assigned, the
+# card sits in `review` for good, and a chain's own "Review:" card (or the pull
+# request) waits behind it. On 2026-12-19 t_25e86f0b, t_c0fa8f2f and t_18de1297
+# all stalled there, though the SOUL says to end with kanban_complete.
+NO_SAME_CARD_REVIEW = (
+    "Not run: nobody reviews cards through kanban_request_review on this board, so the "
+    "card would wait in `review` forever. Review happens elsewhere: a chain's own "
+    '"Review:" card, or the pull request. Commit your work (and on a pull request '
+    "follow-up, git_publish and reply to the comments), then end with kanban_complete, "
+    "or kanban_block if something is unfinished."
+)
+# A block that asks for time stops the card until a human answers "take it":
+# t_19832ae3 (2026-12-19) blocked twice for "additional time" with no edits
+# made. Time isn't granted by asking, so the block is refused and the worker
+# carries on; a block with a real question just leaves the time request out.
+ASKS_FOR_TIME = re.compile(r"\b(?:more|additional|extra)\s+time\b", re.IGNORECASE)
+NO_TIME_REQUESTS = (
+    "Not run: nobody grants time on this board, and blocking to ask for it only stops the card "
+    "until a human says \"continue\". Keep working: commit after each finished step so nothing "
+    "is lost. Implementation choices (an algorithm, a file format, where a test goes) are yours: "
+    "pick one, say why in the commit message, and go on; AGENTS.md says where tests live. "
+    "Block only for something you cannot find out or decide yourself, and leave the time "
+    "request out of the reason."
+)
 NIX_CHECKS = ("nix eval", "nix build", "nix flake check", "nixos-rebuild build", "nixos-rebuild dry-build")
 TASK_EXCERPT_CHARS = 600
 
@@ -84,6 +130,24 @@ def _int_env(name: str, default: int) -> int:
         return default
 
 
+COMMIT_EVERY = _int_env("EXTRA_WORK_COMMIT_EVERY", 10)
+READ_LIMIT = _int_env("EXTRA_WORK_READ_LIMIT", 30)
+READ_REMIND_EVERY = 15
+
+# Terminal commands that write a file. A redirect counts unless it goes to
+# /dev/null, /tmp or another descriptor (2>&1).
+WRITE_PATTERNS = (
+    re.compile(r"\bsed\s+(?:-\w*\s+)*-i"),
+    re.compile(r"\bperl\s+-\w*i"),
+    re.compile(r"(?<![0-9&>])>>?\s*(?!/dev/null|/tmp/|&)[\w./~$\"'-]"),
+    re.compile(r"\bwrite_(?:text|bytes)\("),
+    re.compile(r"\btee\s+(?:-a\s+)?(?!/dev/null|/tmp/)[\w./~$\"'-]"),
+    re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?apply\b"),
+)
+COMMIT_PATTERN = re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?commit\b")
+# Cards whose job is to change files; reviews and test-and-PR cards mostly read and run.
+WRITING_CARD = re.compile(r"^# Kanban task (\S+): (?:Implement|Follow-up|Fix|Review follow-up|Merge conflicts)\b", re.M)
+
 FIXING_BUDGET = _int_env("EXTRA_WORK_FIXING_BUDGET", 150)
 BUDGET = _int_env("EXTRA_WORK_BUDGET", 25)
 FALLBACK_BUDGET = _int_env("EXTRA_WORK_FALLBACK_BUDGET", 60)
@@ -127,6 +191,10 @@ def _state(session_id: str) -> dict[str, Any]:
             "final_sent": False,
             # Hosts this session test-deployed to with git_test_deploy.
             "deployed_hosts": [],
+            # Commit and reading reminders (see the module docstring).
+            "writes_since_commit": 0,
+            "wrote": False,
+            "calls_without_write": 0,
         },
     )
 
@@ -291,6 +359,10 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "
     state = _state(session_id)
     if tool_name == "fix_done":
         return None
+    if tool_name == "kanban_request_review":
+        return {"action": "block", "message": NO_SAME_CARD_REVIEW}
+    if tool_name == "kanban_block" and ASKS_FOR_TIME.search(str((args or {}).get("reason") or "")):
+        return {"action": "block", "message": NO_TIME_REQUESTS}
     if state["phase"] == "closed" and not tool_name.startswith("kanban_"):
         return {"action": "block", "message": "Not run: " + CLOSED_MESSAGE}
     blocked = _remote_command_block(tool_name, args, state["deployed_hosts"])
@@ -336,6 +408,47 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "
             ),
         }
     return None
+
+
+def _is_write(tool_name: str, args: Any) -> bool:
+    if tool_name in EDIT_TOOLS:
+        return True
+    if tool_name != "terminal" or not isinstance(args, dict):
+        return False
+    command = str(args.get("command", ""))
+    return any(pattern.search(command) for pattern in WRITE_PATTERNS)
+
+
+def _habit_note(tool_name: str, args: Any, succeeded: bool, state: dict[str, Any]) -> str:
+    """The commit and reading reminders for this tool result, or ""."""
+    if tool_name.startswith("kanban_") or tool_name == "fix_done" or state["phase"] == "closed":
+        return ""
+    command = str(args.get("command", "")) if tool_name == "terminal" and isinstance(args, dict) else ""
+    if succeeded and COMMIT_PATTERN.search(command):
+        state["writes_since_commit"] = 0
+    if succeeded and _is_write(tool_name, args):
+        state["wrote"] = True
+        state["writes_since_commit"] += 1
+        n = state["writes_since_commit"]
+        if n >= COMMIT_EVERY and n % COMMIT_EVERY == 0:
+            return (
+                f"[commit reminder] {n} file writes since your last commit. Commit now on your card's "
+                "branch, as `wip: <what>` if tests still fail: a crash, a restart or a context "
+                "compaction loses everything that isn't committed."
+            )
+        return ""
+    if state["wrote"] or not WRITING_CARD.search(state["task"]):
+        return ""
+    state["calls_without_write"] += 1
+    n = state["calls_without_write"]
+    if n >= READ_LIMIT and (n - READ_LIMIT) % READ_REMIND_EVERY == 0:
+        card = WRITING_CARD.search(state["task"]).group(1)
+        return (
+            f"[reading budget] {n} tool calls and no file changed yet. If you can name what to change, "
+            f"start writing it now. If you can't, write your plan in a card comment "
+            f"(kanban_comment with task_id {card}) and start its first step: more reading rarely settles it."
+        )
+    return ""
 
 
 def _on_transform_tool_result(
@@ -394,6 +507,8 @@ def _on_transform_tool_result(
                 + unfinished + "\n" + _summary(state)
             )
 
+    habit = _habit_note(tool_name, args, succeeded, state)
+    note = "\n\n".join(n for n in (note, habit) if n)
     if not note or not isinstance(result, str):
         return None
     return result + "\n\n" + note

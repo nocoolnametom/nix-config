@@ -43,7 +43,12 @@ Jobs wait in this service's own queue: whenever one of the ComfyUI servers
 ("comfyuiUrls") has nothing queued or running, it gets the next segment that
 is ready, from the oldest job, earlier servers first. A server that can't be
 reached is skipped; one that rejects the workflow (say, lacking a model file)
-is not offered that job again. Jobs, their segments and the finished videos
+is not offered that job again. Servers in "overflowUrls" (a slower machine
+with other work to do) only get a segment that has waited "overflowAfterMinutes"
+(default 30) for one of those,
+and the rest of a chain it started; once an overflow server has nothing more
+to do, it is told to unload its models (ComfyUI's /free) to give the memory back.
+Jobs, their segments and the finished videos
 are kept in the state directory ("stateDir", or systemd's STATE_DIRECTORY),
 so they survive a restart; finished ones are deleted after "keepHours".
 Standard library only, plus ffmpeg on PATH for chains.
@@ -100,6 +105,7 @@ def load_config(path):
     config["comfyuiUrls"] = [u.rstrip("/") for u in config["comfyuiUrls"]]
     if not config["comfyuiUrls"]:
         sys.exit("comfyuiUrls is empty")
+    config["overflowUrls"] = [u.rstrip("/") for u in config.get("overflowUrls") or []]
     config["stateDir"] = config.get("stateDir") or os.environ.get("STATE_DIRECTORY", "").split(":")[0] or "state"
     return config
 
@@ -420,6 +426,7 @@ def create_video(config, store, fields, files):
     for text, length in plan_segments(prompt, seconds, model):
         text, rule = finish_prompt(model, text)
         segments.append({"prompt": text, "rule": rule, "frames": frames_for(length, model), "status": "pending"})
+    segments[0]["readySince"] = time.time()
     fps = int(model.get("fps", 24))
     total = sum(s["frames"] - 1 for s in segments) + 1
     job = {
@@ -468,6 +475,12 @@ class Scheduler:
         self.config = config
         self.store = store
         self.interval = interval
+        # Overflow servers to unload once idle: all of them at start, in case
+        # this service restarted while one still held the models.
+        self.finished_on = set(config["overflowUrls"])
+
+    def servers(self):
+        return self.config["comfyuiUrls"] + self.config["overflowUrls"]
 
     def run(self):
         while True:
@@ -510,7 +523,7 @@ class Scheduler:
                 segment["missing"] = segment.get("missing", 0) + 1
                 if segment["missing"] >= 3:
                     log(f"job {job['id']} segment {index + 1}: lost by {server}; queued again")
-                    segment.update(status="pending", server=None, promptId=None, missing=0)
+                    segment.update(status="pending", server=None, promptId=None, missing=0, readySince=time.time())
                 self.store.save(job)
                 return False
         except Unreachable:
@@ -537,9 +550,11 @@ class Scheduler:
         with open(self.store.file(job["id"], name), "wb") as f:
             f.write(body)
         segment.update(status="done", file=name)
+        self.finished_on.add(server)
         log(f"job {job['id']} segment {index + 1}/{len(job['segments'])} done on {server}")
         try:
             if index + 1 < len(job["segments"]):
+                job["segments"][index + 1]["readySince"] = time.time()
                 ffmpeg("-sseof", "-0.5", "-i", self.store.file(job["id"], name), "-update", "1",
                        self.store.file(job["id"], f"last-{index + 1}.png"))
                 self.store.save(job)
@@ -582,10 +597,10 @@ class Scheduler:
 
     def dispatch(self, busy):
         ready = self.ready()
-        for server in self.config["comfyuiUrls"]:
-            if not ready:
-                return
-            if server in busy:
+        overflow_wait = 60 * float(self.config.get("overflowAfterMinutes", 30))
+        for server in self.servers():
+            overflow = server in self.config["overflowUrls"]
+            if server in busy or not (ready or (overflow and server in self.finished_on)):
                 continue
             try:
                 queue = comfy_json(server, "/queue", timeout=5)
@@ -594,11 +609,32 @@ class Scheduler:
             if queue.get("queue_running") or queue.get("queue_pending"):
                 continue  # busy with someone else's work
             for job, index in ready:
-                if server in job["segments"][index].get("rejectedBy", []):
+                segment = job["segments"][index]
+                if server in segment.get("rejectedBy", []):
+                    continue
+                # Older jobs have no readySince: count from when they were made. A chain
+                # the overflow server is already part way through needs no wait.
+                waited = time.time() - segment.get("readySince", job["created_at"])
+                carries_on = index > 0 and job["segments"][index - 1].get("server") == server
+                if overflow and waited < overflow_wait and not carries_on:
                     continue
                 ready.remove((job, index))
                 self.start(job, index, server)
                 break
+            else:
+                if overflow and server in self.finished_on:
+                    self.unload(server)
+
+    def unload(self, server):
+        """Have an idle overflow server drop its models, so its memory goes back to its own work."""
+        try:
+            comfy_json(server, "/free", {"unload_models": True, "free_memory": True}, timeout=30)
+        except ApiError as e:
+            return log(f"could not unload {server}: {e.message}")
+        except ValueError:
+            pass  # ComfyUI answers /free with an empty body
+        self.finished_on.discard(server)
+        log(f"{server} idle: models unloaded")
 
     def start(self, job, index, server):
         model = self.config["models"].get(job["model"])
@@ -640,7 +676,7 @@ class Scheduler:
             # Without this model's files, say: let the other servers have it.
             log(f"job {job['id']}: {e.message}")
             segment.setdefault("rejectedBy", []).append(server)
-            if set(segment["rejectedBy"]) >= set(self.config["comfyuiUrls"]):
+            if set(segment["rejectedBy"]) >= set(self.servers()):
                 return self.fail(job, e.message)
             return self.store.save(job)
         segment.update(status="running", server=server, promptId=result["prompt_id"], missing=0)
@@ -658,7 +694,7 @@ class Scheduler:
 def legacy_job(config, job_id):
     """(server, history entry or None) of a job from before this service kept its own queue,
     whose id is a ComfyUI prompt id; None when no server knows it."""
-    for server in config["comfyuiUrls"]:
+    for server in config["comfyuiUrls"] + config["overflowUrls"]:
         try:
             entry = comfy_json(server, f"/history/{urllib.parse.quote(job_id)}").get(job_id)
             if entry:
@@ -775,7 +811,8 @@ def main():
     scheduler = Scheduler(config, store, float(config.get("pollSeconds", 5)))
     threading.Thread(target=scheduler.run, daemon=True).start()
     server = ThreadingHTTPServer((config.get("listen", "127.0.0.1"), int(config.get("port", 8190))), make_handler(config, store))
-    print(f"serving {', '.join(config['models'])} on {server.server_address}, ComfyUI at {', '.join(config['comfyuiUrls'])}", flush=True)
+    overflow = f", overflow {', '.join(config['overflowUrls'])}" if config["overflowUrls"] else ""
+    print(f"serving {', '.join(config['models'])} on {server.server_address}, ComfyUI at {', '.join(config['comfyuiUrls'])}{overflow}", flush=True)
     server.serve_forever()
 
 

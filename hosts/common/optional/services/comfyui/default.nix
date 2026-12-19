@@ -49,7 +49,7 @@ in
 {
   imports = [
     # This module depends on arion for Docker Compose management
-    inputs.arion.nixosModules.arion
+    ../docker/arion.nix
     inputs.nixified-ai.nixosModules.comfyui
     ./comfyuimini.nix
     ./symlinker.nix

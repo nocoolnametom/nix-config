@@ -53,7 +53,7 @@ let
   redisPort = 6380; # 6379 left free for a default instance
 in
 {
-  imports = [ inputs.arion.nixosModules.arion ];
+  imports = [ ./arion.nix ];
 
   options.services.tubearchivist = {
     mediaDir = lib.mkOption {

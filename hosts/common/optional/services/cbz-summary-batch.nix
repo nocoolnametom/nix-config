@@ -300,7 +300,7 @@ in
         name = "cbz-summary-batch-ctl";
         text = ''
           exec ${pkgs.util-linux}/bin/setpriv --reuid=${user} --regid=${user} --init-groups \
-            env HOME=${cfg.stateDir} ${lib.getExe pkgs.cbz-summary-batch} --config ${configFile} "$@"
+            ${pkgs.coreutils}/bin/env HOME=${cfg.stateDir} ${lib.getExe pkgs.cbz-summary-batch} --config ${configFile} "$@"
         '';
       })
     ];

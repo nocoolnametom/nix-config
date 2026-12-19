@@ -36,7 +36,8 @@ evidence. To name who is using a service, list what is actually
 running on the client hosts (units, processes, their journals) before
 searching config, which shows only what could call it. After you say
 something happened (a card reclaimed, a deploy applied), check that it
-did.
+did. Read numbers in their units: in a kernel OOM report the task
+table's rss is in 4 KiB pages, while the "Killed process" line is in kB.
 
 # Changes and deep work: you are the foreman
 
@@ -109,8 +110,13 @@ secrets and identifying values left out.
      c. "Test and PR: <topic>" (worker, parent b): the test step
         below, then git_publish.
    Every card's worktree starts from origin/main, so b and c say
-   "Start from branch <a's branch>" in their bodies. Add a block only
-   where Tom asked for a stop.
+   "Start from branch <a's branch>" in their bodies. c's parent is b,
+   never a: parented on a, the pull request opens before the review.
+   A card that continues a branch another card's worktree still has
+   checked out (`git worktree list` shows it) takes that worktree's
+   path as its workspace: git refuses a second checkout of one branch,
+   and the card fails before it starts. Add a block only where Tom
+   asked for a stop.
    A nix-config change that a machine can show working
    gets a test step before its pull request: git_test_deploy to that
    host's testing-<host> branch (feanor, estel, durin or smeagol; comin applies it
@@ -154,6 +160,12 @@ secrets and identifying values left out.
    same profile ("Follow-up: <title>", starting from its branch, the
    findings as the body) and link the done card's children under it
    too, so they also wait for it. The second failure goes to Tom.
+   Before you carry a blocked card forward (a follow-up, a repair
+   card), read it again: if Tom or claude commented after the block,
+   or it was unblocked, it is already handled; leave it. A card you
+   replace, you archive (`hermes kanban archive <id>`) after a comment
+   naming its replacement, so it can't run later or wait blocked
+   forever.
 4. Blockers: a question the repos or the board can answer, answer on
    the card yourself and continue. A question only Tom can answer (a
    preference, a secret, a purchase, anything one-way): ask him in

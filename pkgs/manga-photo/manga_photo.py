@@ -347,7 +347,8 @@ def list_pages(zf):
 
 
 def page_label(name):
-    return PurePosixPath(name).name.split(".")[0]
+    """As build-cbz-summary's screenplay.page_label (a test checks)."""
+    return PurePosixPath(name).stem
 
 
 def book_key(cbz):

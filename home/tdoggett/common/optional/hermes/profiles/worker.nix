@@ -1,5 +1,10 @@
 # The "worker" Hermes profile (its SOUL is worker.SOUL.md beside this file).
 # Shared values come from ../default.nix as the `hermes` module argument.
+#
+# Trial command (after merge): try the worker on bill's Qwen4-35B-A3B with
+#   hermes -p worker -m bill.Qwen4-35B-A3B-Q8_0-GGUF -q "<a small task>"
+# (the per-model reasoning_effort override is in config below; the main
+# profile and the worker's Inkling default keep the previous levels).
 {
   pkgs,
   lib,
@@ -57,8 +62,15 @@ in
             ssh_host = "127.0.0.1";
             ssh_user = osConfig.services.agent-worker.user;
             ssh_key = agentWorkerKey;
-            # Path on the worker's side; the clone is made there by hand.
-            cwd = "${osConfig.services.agent-worker.home}/nix-config";
+            # Hermes's ssh backend always starts in terminal.cwd: the
+            # dispatcher's per-card TERMINAL_CWD is dropped by the
+            # one-gateway runtime and never reaches ssh sessions. Until
+            # 2026-12-19 this pointed at a shared clone, so every card's
+            # relative paths landed in that one clone; unset, it fell back to
+            # `~`, where `nix-config/...` still found that clone. An empty
+            # directory makes a relative path fail instead, and its README
+            # says to use the card's workspace by absolute path.
+            cwd = "${osConfig.services.agent-worker.home}/no-card-workspace";
           };
           approvals.mode = "off";
           memory.provider = if hindsightEnabled then "hindsight" else "";
@@ -124,11 +136,31 @@ in
           # How long a request may go without a token before Hermes gives up
           # and retries (cardStaleTimeout, shared with lab and researcher).
           agent.local_stream_stale_timeout = cardStaleTimeout;
+          # bill's Qwen4-35B-A3B rejects reasoning_effort=medium (400;
+          # supported: low, high, xhigh). The worker config otherwise inherits
+          # the "medium" default, so trial the worker on bill's Qwen4 with a
+          # per-model override. "high" is Unsloth's default for the model; use
+          # "low" if it is too slow. Only the worker profile carries this:
+          # the default Inkling model keeps the previous level.
+          agent.reasoning_overrides = {
+            "bill.Qwen4-35B-A3B-Q8_0-GGUF" = "high";
+          };
           # Last-resort backstop under that deadline: at 80% of 8 h Hermes tells the
           # worker to stop and deliver, and past it a model request gets no more
           # time than is left. It counts GPU waits too, so it sits well above what
           # the extra-work-budget plugin's tool-call caps normally allow.
           agent.run_budget_seconds = 28800;
+
+          # How long one compaction may take in total before Hermes gives up on
+          # it. This changes neither how often compaction happens nor what it
+          # keeps; only the time allowed. The default 600 s is too short here:
+          # after a cache miss, re-reading ~98k tokens takes ~200 s on Inkling,
+          # then the summary decodes at 7-12 tok/s (far slower when both slots
+          # are busy). t_98629718 crashed on 2026-12-19 with "Context
+          # compression timed out". The no-progress limit
+          # (context_timeout_seconds) stays at its default, so a stuck
+          # compaction still fails early.
+          compression.context_total_ceiling_seconds = 2400;
         };
 
     # Each rule below answers a failure seen in the PLAN.md evaluation runs
