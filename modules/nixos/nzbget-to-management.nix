@@ -131,7 +131,7 @@ in
         # (persisted in the attempt state file before HandBrake launches)
         # decide which files have been given up.
         RestartSec = "30s";
-        RestartSteps = "0s 30s 2min 5min";
+        RestartSteps = 4;
         RestartMaxDelaySec = "5min";
         # Sacrificial crashers: the kernel kills this unit rather than
         # ComfyUI/sshd/Stash when memory runs short; the daemon retries next
