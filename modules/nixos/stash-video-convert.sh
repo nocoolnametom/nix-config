@@ -34,8 +34,12 @@ FINISHED_ORIGINS="$ORIGINS_DIR/finished"
 SIDE_DIR="$STATE_DIR/incoming-ids"
 PENDING_DIR="$STATE_DIR/pending"
 QUAR_DIR="$STATE_DIR/quarantine"
+FAILED_DIR="$STATE_DIR/failed"
+ATTEMPTS_DIR="$STATE_DIR/attempts"
+MAX_ATTEMPTS=${MAX_ATTEMPTS:-3}
+OOM_BACKOFF=${OOM_BACKOFF:-30}
 
-mkdir -p "$TRANSCODING_DIR" "$FINISHED_DIR" "$SIDE_DIR" "$PENDING_DIR" "$QUAR_DIR" "$FINISHED_ORIGINS"
+mkdir -p "$TRANSCODING_DIR" "$FINISHED_DIR" "$SIDE_DIR" "$PENDING_DIR" "$QUAR_DIR" "$FINISHED_ORIGINS" "$FAILED_DIR" "$ATTEMPTS_DIR"
 
 # Clean up abandoned staging files: an earlier run may have moved an encode
 # into finished/ but been interrupted before renaming it into place. They are
@@ -279,6 +283,7 @@ for input_file in "${FILES[@]}"; do
 		# Mark as completed - only this file's ID, never a shared one.
 		echo "$VIDEO_ID" >>"$COMPLETED_IDS"
 		echo "[INFO] Marked video ID $VIDEO_ID as completed"
+		rm -f "$ATTEMPTS_DIR/$VIDEO_ID"
 
 		rm -f "$pend_record"
 		if [[ $LEGACY_FALLBACK -eq 1 ]]; then
@@ -286,19 +291,51 @@ for input_file in "${FILES[@]}"; do
 		fi
 	else
 		code=$?
+		attempts_file="$ATTEMPTS_DIR/$VIDEO_ID"
+		attempts=0
+		[[ -f $attempts_file ]] && attempts=$(cat "$attempts_file")
+		attempts=$((attempts + 1))
+		echo "$attempts" >"$attempts_file"
+
 		# Killed by the kernel OOM killer: transient by definition. Keep the
 		# input (and its sidecar) in place for a later retry instead of
-		# discarding the work and marking the video failed.
+		# discarding the work. Back off briefly so an OOM-looping encode cannot
+		# spin the retry timer in a tight loop. Either way, an encode that has
+		# reached the attempt bound gives up below.
 		if [[ $code -eq 137 ]]; then
-			echo "[WARN] HandBrake killed by the kernel OOM killer (exit 137); keeping $input_file for a later retry" >&2
+			echo "[WARN] HandBrake killed by the kernel OOM killer (exit 137); keeping $input_file for a later retry (attempt $attempts/$MAX_ATTEMPTS)" >&2
+			sleep "$OOM_BACKOFF"
+		elif [[ $attempts -lt $MAX_ATTEMPTS ]]; then
+			echo "[ERROR] Conversion failed (exit $code) for $filename; keeping it for a later retry (attempt $attempts/$MAX_ATTEMPTS)" >&2
 			rm -f "$output_file"
 			continue
 		fi
-		echo "[ERROR] Conversion failed for $filename"
-		rm -f "$output_file" "$input_file"
+		if [[ $attempts -lt $MAX_ATTEMPTS ]]; then
+			rm -f "$output_file"
+			continue
+		fi
+
+		# Give up after MAX_ATTEMPTS: move the input aside to the failed dir
+		# and log loudly. Files without a sidecar still move aside; an
+		# unresolved-origin file is already quarantined above, not here.
+		rm -f "$output_file"
+		if [[ $code -eq 137 ]]; then
+			echo "[ERROR] HandBrake OOM-killed $filename after $attempts attempts; giving up" >&2
+		else
+			echo "[ERROR] Conversion of $filename failed after $attempts attempts; giving up" >&2
+		fi
+		failed_file="$FAILED_DIR/$filename"
+		if [[ -e $failed_file ]]; then
+			failed_file="$FAILED_DIR/${filename}.$(date +%s)"
+		fi
+		mkdir -p "$FAILED_DIR"
+		mv "$input_file" "$failed_file"
+		if [[ -f $side_file ]]; then
+			mv "$side_file" "$FAILED_DIR/$(basename "$side_file")"
+		fi
 		echo "$VIDEO_ID" >>"$FAILED_IDS"
-		echo "[INFO] Marked video ID $VIDEO_ID as failed"
-		rm -f "$side_file"
+		echo "[ERROR] Marked video ID $VIDEO_ID as failed (gave up after $attempts attempts)" >&2
+		rm -f "$attempts_file"
 		if [[ $LEGACY_FALLBACK -eq 1 ]]; then
 			rm -f "$CURRENT_VIDEO_ID"
 		fi

@@ -595,6 +595,8 @@ in
       "d ${cfg.stateDirectory}/incoming-ids 0755 ${cfg.user} ${cfg.group} -"
       "d ${cfg.stateDirectory}/quarantine 0755 ${cfg.user} ${cfg.group} -"
       "d ${cfg.stateDirectory}/pending 0755 ${cfg.user} ${cfg.group} -"
+      "d ${cfg.stateDirectory}/failed 0755 ${cfg.user} ${cfg.group} -"
+      "d ${cfg.stateDirectory}/attempts 0755 ${cfg.user} ${cfg.group} -"
       "d ${originsDir}/finished 0755 ${cfg.user} ${cfg.group} -"
     ]
     ++ lib.optional (cfg.sharedLockPath != null) "f ${cfg.sharedLockPath} 0666 - - -";

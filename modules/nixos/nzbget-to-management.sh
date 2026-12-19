@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+# nzbget-to-management daemon: transcode every finished video in the input
+# root with HandBrake. Config comes from the environment (INPUT_ROOT,
+# TRANSCODE_DIR, FINAL_DIR, PRESET_FILE, PRESET_NAME, REGISTRY_FILE,
+# SHARED_LOCK_PATH, OOM_BACKOFF, MAX_ATTEMPTS) set by the systemd service;
+# see nzbget-to-management.nix for the service that sets it. Tools are
+# expected on PATH.
+#
+# Behaviour per file:
+#   - skipped while $TRANSCODE_DIR/<base>.inprogress exists (created by a
+#     previous ungraceful pass);
+#   - a per-file attempt counter lives at $TRANSCODE_DIR/<base>.attempts;
+#     on a failed encode (any exit) the counter is incremented and the file
+#     kept for a retry. Past MAX_ATTEMPTS the input is moved aside to
+#     $TRANSCODE_DIR/failed/ and logged loudly;
+#   - a HandBrake killed by the kernel OOM killer (exit 137) sleeps
+#     $OOM_BACKOFF seconds before returning, so the daemon cannot spin on a
+#     single OOM-loop file;
+#   - on success the output moves to FINAL_DIR, the input is recorded in the
+#     registry and the counter is removed.
+
+set -euo pipefail
+
+INPUT_ROOT=${INPUT_ROOT:?INPUT_ROOT must be set}
+TRANSCODE_DIR=${TRANSCODE_DIR:?TRANSCODE_DIR must be set}
+FINAL_DIR=${FINAL_DIR:?FINAL_DIR must be set}
+PRESET_FILE=${PRESET_FILE:?PRESET_FILE must be set}
+PRESET_NAME=${PRESET_NAME:?PRESET_NAME must be set}
+REGISTRY_FILE=${REGISTRY_FILE:?REGISTRY_FILE must be set}
+SHARED_LOCK_PATH=${SHARED_LOCK_PATH:-}
+UNPACKING_DIR_NAME=${UNPACKING_DIR_NAME:-_unpack}
+OOM_BACKOFF=${OOM_BACKOFF:-60}
+MAX_ATTEMPTS=${MAX_ATTEMPTS:-3}
+
+mkdir -p "$(dirname "$REGISTRY_FILE")"
+touch "$REGISTRY_FILE"
+
+# Only allow one instance at a time
+LOCKFILE="/tmp/transcode_daemon.lock"
+exec 200>"$LOCKFILE"
+flock -n 200 || exit 0
+
+echo "Starting transcoding daemon..."
+
+transcode_video() {
+	local input_file="$1"
+	local filename
+	filename="$(basename "$input_file")"
+	local base_name
+	base_name="${filename%.*}"
+	local output_file="$TRANSCODE_DIR/$base_name.webm"
+	local final_file="$FINAL_DIR/$base_name.webm"
+	local lock_file="$TRANSCODE_DIR/$base_name.inprogress"
+	local attempts_file="$TRANSCODE_DIR/$base_name.attempts"
+	local status=0
+
+	if [[ -e $lock_file ]]; then
+		echo "[WARN] Skipping in-progress: $input_file"
+		return
+	fi
+
+	# Serialise against any other pipeline using the same shared lock: skip
+	# (not proceed) rather than double-book memory.
+	if [[ -n $SHARED_LOCK_PATH ]]; then
+		exec 201>"$SHARED_LOCK_PATH"
+		if ! flock -n 201; then
+			echo "[INFO] Another transcoding pipeline holds the shared lock; will retry next pass"
+			exec 201>&-
+			sleep 30
+			return
+		fi
+	fi
+
+	touch "$lock_file"
+
+	echo "[INFO] Transcoding: $input_file → $output_file"
+	if HandBrakeCLI --preset-import-file "$PRESET_FILE" \
+		--preset "$PRESET_NAME" \
+		-i "$input_file" \
+		-o "$output_file"; then
+
+		echo "[INFO] Moving: $output_file → $final_file"
+		mv "$output_file" "$final_file"
+		mark_transcoded "$input_file"
+		rm -f "$lock_file" "$attempts_file"
+	else
+		status=$?
+		local attempts=0
+		[[ -f $attempts_file ]] && attempts=$(cat "$attempts_file")
+		attempts=$((attempts + 1))
+		echo "$attempts" >"$attempts_file"
+
+		if [[ $status -eq 137 ]]; then
+			# Killed by the kernel OOM killer: transient by definition.
+			echo "[WARN] HandBrake killed by the kernel OOM killer (exit 137); keeping $input_file for a later retry"
+			# Back off so a loop of OOM-killed attempts cannot spin.
+			sleep "$OOM_BACKOFF"
+		else
+			echo "[ERROR] Transcoding failed (exit $status): $input_file"
+		fi
+
+		if [[ $attempts -ge $MAX_ATTEMPTS ]]; then
+			# Give up on this file: move it aside so it is never retried, and
+			# log loudly.
+			local failed_dir="$TRANSCODE_DIR/failed"
+			mkdir -p "$failed_dir"
+			local failed_file="$failed_dir/$filename"
+			echo "[ERROR] Giving up on $input_file after $attempts failed attempt(s); moving to $failed_file" >&2
+			mv "$input_file" "$failed_file"
+			rm -f "$attempts_file"
+		fi
+
+		rm -f "$output_file" "$lock_file"
+	fi
+
+	if [[ -n $SHARED_LOCK_PATH ]]; then
+		exec 201>&-
+	fi
+}
+
+is_already_transcoded() {
+	grep -Fxq "$1" "$REGISTRY_FILE"
+}
+
+mark_transcoded() {
+	echo "$1" >>"$REGISTRY_FILE"
+}
+
+wait_for_stability() {
+	local file="$1"
+	local prev_size=0
+	local size=1
+
+	while [[ $prev_size -ne $size ]]; do
+		prev_size="$size"
+		sleep 5
+		size=$(stat -c%s "$file")
+	done
+}
+
+process_files() {
+	while true; do
+		# Find finished video files, excluding _unpack directories
+		mapfile -t files < <(find "$INPUT_ROOT" -type f \( -iname '*.mp4' -o -iname '*.mkv' \) \
+			-not -path "*/$UNPACKING_DIR_NAME/*" \
+			-not -path "*/.*" \
+			-print | sort)
+
+		if [[ ${#files[@]} -eq 0 ]]; then
+			echo "[INFO] No videos to process. Waiting for changes..."
+			# Wait for filesystem changes
+			inotifywait -r -e create,move,close_write "$INPUT_ROOT"
+			continue
+		fi
+
+		for file in "${files[@]}"; do
+			if is_already_transcoded "$file"; then
+				echo "[INFO] Already transcoded (registry): $file"
+				continue
+			fi
+
+			wait_for_stability "$file"
+			transcode_video "$file"
+		done
+	done
+}
+
+# Actually begin processing the files
+process_files
