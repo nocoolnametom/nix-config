@@ -31,6 +31,9 @@ SHARED_LOCK_PATH=${SHARED_LOCK_PATH:-}
 UNPACKING_DIR_NAME=${UNPACKING_DIR_NAME:-_unpack}
 OOM_BACKOFF=${OOM_BACKOFF:-60}
 MAX_ATTEMPTS=${MAX_ATTEMPTS:-3}
+# Bounded pass count for the regression test (and the inotify wait). Unset
+# in production: the daemon waits forever for new files.
+MAX_PASSES=${MAX_PASSES:-}
 
 mkdir -p "$(dirname "$REGISTRY_FILE")"
 touch "$REGISTRY_FILE"
@@ -147,6 +150,7 @@ wait_for_stability() {
 }
 
 process_files() {
+	local pass=0
 	while true; do
 		# Find finished video files, excluding _unpack directories
 		mapfile -t files < <(find "$INPUT_ROOT" -type f \( -iname '*.mp4' -o -iname '*.mkv' \) \
@@ -155,6 +159,10 @@ process_files() {
 			-print | sort)
 
 		if [[ ${#files[@]} -eq 0 ]]; then
+			if [[ -n $MAX_PASSES ]]; then
+				echo "[INFO] No videos to process; MAX_PASSES reached, exiting"
+				exit 0
+			fi
 			echo "[INFO] No videos to process. Waiting for changes..."
 			# Wait for filesystem changes
 			inotifywait -r -e create,move,close_write "$INPUT_ROOT"
@@ -170,6 +178,11 @@ process_files() {
 			wait_for_stability "$file"
 			transcode_video "$file"
 		done
+		pass=$((pass + 1))
+		if [[ -n $MAX_PASSES && $pass -ge $MAX_PASSES ]]; then
+			echo "[INFO] MAX_PASSES ($MAX_PASSES) reached; exiting"
+			exit 0
+		fi
 	done
 }
 
