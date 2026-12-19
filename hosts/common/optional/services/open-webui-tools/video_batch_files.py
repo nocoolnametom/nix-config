@@ -87,7 +87,7 @@ class Tools:
         vision_max_long_side: int = Field(default=1024, description="Longest side of the JPEG the vision model is sent")
         vision_max_bytes: int = Field(default=2 * 1024 * 1024, description="Most bytes the vision model is sent for one image")
         max_seconds: int = Field(default=30, description="Longest video one batch may ask for (5, 7, 10, 15, 20, 25 or 30)")
-        job_deadline_seconds: int = Field(default=600, description="Max seconds a job may sit queued before it is re-queued (or failed)")
+        job_deadline_seconds: int = Field(default=3600, description="Max seconds a job may sit queued before it is re-queued (or failed)")
         max_job_requeues: int = Field(default=2, description="How many times a lost render may be re-queued before the file is failed")
 
     def __init__(self):
@@ -257,7 +257,7 @@ class Tools:
             content = ""
         if not content:
             raise ValueError("prompt model returned nothing")
-        return content, data, ctype, name
+        return content, data_uri, ctype, name
 
     # ---- attach -----------------------------------------------------------------
 
@@ -331,16 +331,41 @@ class Tools:
                         state["files"][i].update({"status": "failed", "error": str(e), "last_error": str(e)})
                         log.warning("video_batch_files: %s failed: %s", f["name"], e)
                         continue
-                    data_uri = f"data:{orig_ctype};base64,{base64.b64encode(orig_data).decode()}"
+
+                    # Prepare POST request to start the render job
                     try:
                         job = await self._post(
-                            base, headers, cookies, connection_model, prompt, state["seconds"],
-                            data_uri, orig_ctype, name,
+                            base,
+                            headers,
+                            cookies,
+                            connection_model,
+                            prompt,
+                            seconds,
+                            data_uri,
+                            ctype,
+                            name,
                         )
-                    except Exception as e:  # noqa: BLE001 - transient: keep pending and retry next round
+                    except aiohttp.ClientResponseError as e:
+                        # Permanent errors should fail the file
+                        if e.status in (400, 404):
+                            state["files"][i].update({
+                                "status": "failed",
+                                "error": f"Permanent error {e.status}: {e.message}",
+                                "last_error": str(e),
+                            })
+                            log.warning("video_batch_files: permanent error for %s: %s", f["name"], e)
+                            continue
+                        else:
+                            # Transient errors – keep pending for retry
+                            state["files"][i].update({"last_error": str(e)})
+                            log.warning("video_batch_files: queueing %s failed (will retry): %s", f["name"], e)
+                            continue
+                    except Exception as e:
+                        # Other exceptions treat as transient
                         state["files"][i].update({"last_error": str(e)})
                         log.warning("video_batch_files: queueing %s failed (will retry): %s", f["name"], e)
                         continue
+                    # Record the queued job immediately
                     state["files"][i].update({
                         "status": "queued",
                         "job_id": job["id"],
@@ -348,6 +373,8 @@ class Tools:
                         "last_error": None,
                         "queued_since": time.time(),
                     })
+                    _save_state(chat_id, state)
+
 
                 _save_state(chat_id, state)
                 if not (pending_idx() or outstanding()):
@@ -379,16 +406,40 @@ class Tools:
                             })
                             log.warning("video_batch_files: %s failed: render lost after %d re-queue(s)", f["name"], requeues)
                         continue
+
                     try:
                         status = await self._get(f"{base}/{f['job_id']}", headers, cookies)
                     except Exception as e:  # noqa: BLE001 - try again next round
                         log.warning("video_batch_files: checking %s: %s", f["job_id"], e)
                         continue
+                    # After obtaining status, check if the job has been queued too long
+                    if f.get("queued_since") and time.time() - f["queued_since"] >= self.valves.job_deadline_seconds:
+                        # The render is lost (stuck in queued past the deadline): re-queue it,
+                        # or fail it once it has been re-queued too many times.
+                        requeues = f.get("requeue_count", 0)
+                        if requeues < self.valves.max_job_requeues:
+                            state["files"][i].update({
+                                "status": "pending",
+                                "job_id": None,
+                                "prompt": None,
+                                "queued_since": None,
+                                "requeue_count": requeues + 1,
+                                "last_error": "render lost; re-queued after deadline",
+                            })
+                            log.warning("video_batch_files: %s re-queued after %ds queued", f["name"], self.valves.job_deadline_seconds)
+                        else:
+                            state["files"][i].update({
+                                "status": "failed",
+                                "error": f"lost render after {requeues} re-queue(s)",
+                                "last_error": "lost render",
+                            })
+                            log.warning("video_batch_files: %s failed: render lost after %d re-queue(s)", f["name"], requeues)
+                        continue
                     if status.get("status") == "completed":
                         try:
                             data, ctype = await self._get(f"{base}/{f['job_id']}/content", headers, cookies, raw=True)
                             await self._attach(request, user, chat_id, message_id, emitter, f["name"],
-                                               {"id": f["job_id"], "prompt": f["prompt"]}, data, ctype)
+                                                {"id": f["job_id"], "prompt": f["prompt"]}, data, ctype)
                             done_count = sum(1 for x in state["files"] if x["status"] == "done") + 1
                             state["files"][i].update({"status": "done"})
                             await self._status(emitter, f"Videos: {done_count} of {total} done")
