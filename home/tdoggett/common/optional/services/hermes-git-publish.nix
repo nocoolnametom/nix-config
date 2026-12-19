@@ -799,8 +799,11 @@ in
       };
       priority = lib.mkOption {
         type = lib.types.int;
-        default = 10;
-        description = "Priority of the conflict and review follow-up cards. Above ordinary work, so a pull request waiting on its rework is dealt with before new cards start.";
+        # Was 10, meant as "high", but the dispatcher starts the highest number
+        # first and the foreman gives its cards 50-99 (up to 880): on 2026-12-19
+        # the follow-ups for PRs #31-#36 and #38 waited hours behind new work.
+        default = 1000;
+        description = "Priority of the conflict and review follow-up cards (the dispatcher starts higher numbers first). Above ordinary work, so a pull request waiting on its rework is dealt with before new cards start.";
       };
       maxRounds = lib.mkOption {
         type = lib.types.ints.positive;
