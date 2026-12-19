@@ -102,6 +102,23 @@ let
     ) cfg.profileEnvTemplates
   );
 
+  # The board advance script (reclaim + bounded dispatch), run here as a system
+  # unit; it is also shipped for the user mode unit.
+  boardAdvanceScript = pkgs.writeShellApplication {
+    name = "hermes-board-advance";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.curl
+      pkgs.gnused
+      pkgs.gnugrep
+      pkgs.git
+      pkgs.jq
+      pkgs.util-linux
+      svc.package
+    ];
+    text = builtins.readFile ./hermes-board-advance.sh;
+  };
+
   # The user's board watch (hermes-board-watch.nix), run here as system units.
   boardWatch =
     if hmUser.services ? hermes-board-watch && hmUser.services.hermes-board-watch.enable then
@@ -429,6 +446,32 @@ in
         type = lib.types.str;
         default = "3min";
         description = "How often the board advance checks for an idle board (systemd time span).";
+      };
+      maxActionsPerRun = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 3;
+        description = "Max cards started or archived in a single run (comments and sync are unbudgeted); also the dry-run candidate count.";
+      };
+      maxActionsPerDay = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 10;
+        description = "Max cards started or archived in a day; the owner is paged at the cap.";
+      };
+      perHostCaps = lib.mkOption {
+        type = lib.types.attrsOf lib.types.ints.positive;
+        default = {
+          bill = 1;
+          barliman = 2;
+        };
+        description = "Max concurrently running cards per host. The bill host (any card whose model override\n starts with `bill.`) may have at most 1 card running (retro or worker); the\n barliman (Inkling) host may have at most 2; the global cap is maxRunning.";
+      };
+      profileHosts = lib.mkOption {
+        type = lib.types.attrsOf lib.types.str;
+        default = {
+          retro = "bill";
+          worker = "barliman";
+        };
+        description = "Card->host mapping by profile. A card whose model override does not start with\n `bill.` is assigned to its profile's host (default: retro -> bill, worker ->\n barliman). The global and per-host caps are applied on top of that mapping.\n A card with no place to run is commented and left alone, never assumed.";
       };
     };
 
@@ -792,50 +835,45 @@ in
         # every card behind the slowest (G5 kept the board ~3 h on 2026-12-08).
         # Only cards someone released (ready) are started; created-blocked
         # cards wait for the main profile or Tom to unblock them.
+        # A restart of hermes-agent (any deploy that changes Hermes, such as
+        # merging one of the board's own PRs) kills the running card's
+        # worker: the run gets a `worker_lost` event but the card stays
+        # "running" with no process, which would hold the board forever.
+        # The script reclaims those first, then dispatches within the
+        # global cap (autoDispatch.maxRunning) and per-host caps
+        # (autoDispatch.perHostCaps): the bill host (any bill.* model card)
+        # at most 1 card, the barliman host at most maxRunning, and the whole
+        # board at most autoDispatch.maxRunning running. Ready cards that
+        # cannot run (dirty/missing worktree, unmapped host, not released)
+        # are commented, never forced through.
         systemd.services.hermes-board-advance = lib.mkIf cfg.autoDispatch.enable {
-          description = "Hermes board advance: reclaim cards orphaned by a restart, start ready cards while fewer than maxRunning are running";
+          description = "Hermes board advance: reclaim orphaned cards and dispatch ready cards within per-host and global caps";
           environment = {
             HOME = cfg.stateDir;
             HERMES_HOME = hermesHome;
+            KANBAN_DB = "${hermesHome}/kanban.db";
+            XDG_STATE_HOME = "${cfg.stateDir}/.local/state";
+            HERMES_GATEWAY_SCOPE = "--system";
+            BOARD_ADVANCE_STATE = "${cfg.stateDir}/board-advance.log";
+            BOARD_ADVANCE_MAX_RUNNING = toString cfg.autoDispatch.maxRunning;
+            BOARD_ADVANCE_MAX_ACTIONS_PER_RUN = toString cfg.autoDispatch.maxActionsPerRun;
+            BOARD_ADVANCE_MAX_ACTIONS_PER_DAY = toString cfg.autoDispatch.maxActionsPerDay;
+            BOARD_ADVANCE_PER_HOST_CAPS_JSON = builtins.toJSON cfg.autoDispatch.perHostCaps;
+            BOARD_ADVANCE_PROFILE_HOSTS_JSON = builtins.toJSON cfg.autoDispatch.profileHosts;
+            # The same ntfy topic the board watch publishes to, when configured.
+            BOARD_ADVANCE_NTFY = lib.optionalString (
+              boardWatch != null && boardWatch.ntfy.url != null && boardWatch.ntfy.topic != null
+            ) "${boardWatch.ntfy.url}/${boardWatch.ntfy.topic}";
           };
-          path = [
-            pkgs.jq
-            svc.package
-          ];
-          # A restart of hermes-agent (any deploy that changes Hermes, such as
-          # merging one of the board's own PRs) kills the running card's
-          # worker: the run gets a `worker_lost` event but the card stays
-          # "running" with no process, which would hold the board forever.
-          # Reclaim those first; the card goes back to ready and is started
-          # again below.
-          script = ''
-            for id in $(hermes kanban list --json | jq -r '.[] | select(.status == "running") | .id'); do
-              card=$(hermes kanban show "$id" --json) || continue
-              if jq -e '(.runs[-1] // {}) as $run
-                  | $run.status == "running"
-                    and any(.events[]; .kind == "worker_lost" and .run_id == $run.id)' \
-                  <<<"$card" >/dev/null; then
-                run=$(jq -r '.runs[-1].id' <<<"$card")
-                hermes kanban comment --author operator "$id" \
-                  "board-advance: run $run lost its worker (Hermes restarted, e.g. a deploy); reclaimed so it starts again." || true
-                hermes kanban reclaim "$id"
-                echo "reclaimed $id (run $run: worker_lost)"
-              fi
-            done
-
-            # Every time, even with the board full or nothing ready: dispatch is
-            # also what notices a "running" card whose worker died (crashed,
-            # timed out) and reclaims it. Skipping it while two such cards
-            # counted as running held the board all night (2026-12-08, after
-            # barliman ran out of memory). --max is the dispatcher's cap on
-            # running cards (the ones already running included), not a count
-            # of new ones, so it never starts more than that.
-            hermes kanban dispatch --max ${toString cfg.autoDispatch.maxRunning}
-          '';
           serviceConfig = {
             Type = "oneshot";
             User = user;
             Group = group;
+            # The same ntfy env file the board watch uses (NTFY_TOKEN + any
+            # other shared secrets); notes the advance script pages nothing
+            # when unset, so an empty/missing file is not fatal.
+            EnvironmentFile = lib.optional (templates ? boardWatch) (systemTemplatePath "boardWatch");
+            ExecStart = lib.getExe boardAdvanceScript;
             # The same umask as hermes-agent: `dispatch` creates the card's
             # worktree, which agent-worker (group projects.group) has to write.
             # Under the default 0022 its folders came out 0755 and the worker
