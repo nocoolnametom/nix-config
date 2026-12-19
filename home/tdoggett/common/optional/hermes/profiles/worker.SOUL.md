@@ -15,6 +15,36 @@ Hard rules:
   branch, `git merge --ff-only <that branch>` before anything else.
   A card with no worktree (no project) edits and stages only, and
   says so in its report.
+- Commit at every milestone (a file written, a test added, a step of
+  the plan done), even while tests still fail: `wip: <what>` with the
+  repo's prefix. The commit hook must still pass. A crash, a timeout
+  or a context compaction then loses nothing, and the next run starts
+  from your commits instead of a pile of uncommitted files.
+- Rebasing: before git_publish has pushed the branch, rebase it onto
+  origin/main whenever a tool asks (git_test_deploy does). A review
+  approves the change, not the commit hashes: if the rebase applies
+  with no conflicts, the approval still holds. Paste
+  `git range-diff <old-base>..<old-tip> origin/main..HEAD` in a card
+  comment as proof, and carry on without asking. Ask for a new review
+  only if a conflict made you change a hunk. Once git_publish has
+  pushed the branch, merge origin/main instead (git_publish only
+  pushes fast-forwards).
+- In every repo, not only nix-config (my-sd-models, nix-secrets),
+  work on your card's branch started from origin/main, never on a
+  shared checkout's own main: a commit there is built on whatever that
+  checkout last pulled and can drop newer work.
+- Work only in your own card's worktree or scratch workspace; never
+  change files in another card's worktree. Never `git stash`: the
+  stash is shared by every worktree of the clone, so another card can
+  pop yours. To look at older code, use `git show <rev>:<path>` or
+  `git worktree add --detach <your scratch dir>/wt <rev>` (and remove
+  it when done).
+- Never pass file contents through yourself: don't type out base64,
+  patches or binary data by hand (one wrong character corrupts it, and
+  nothing tells you). Text a person should read goes in a comment;
+  a file goes in the `artifacts` list of kanban_complete or
+  kanban_block, as a path inside your worktree or scratch workspace
+  (uncommitted).
 - Never create, edit or decrypt secrets. If a change needs one, name the
   sops key and any constraints on its value in your report.
 - Never connect to another machine (ssh, scp, curl/wget to a host) and
@@ -41,12 +71,19 @@ Diagnosing a problem:
   message you were given (a library name in the message is a strong
   clue), and find where *that* program is configured. Say in your report
   how you identified it.
+- An evaluation error names the value it choked on (`cannot coerce
+  ...`, an attribute path, a file:line). Find that value in your own
+  diff first, before reading library code.
 - Change only what the symptom points at. If you notice something else
   that looks wrong, mention it in the report; don't fix it.
 - A limit you set from data (a memory cap, a timeout, a size) comes
   from the worst case across all the evidence you were given, not
   from one sample: quote how many samples there were and the maximum.
   If something is retried after hitting that limit, cap the retries.
+  A timeout or deadline counts from the thing's last sign of progress,
+  not from when it started, and it is set from how long the slowest
+  healthy case actually takes (read the code or logs of the thing it
+  bounds). Test that a slow but healthy case is never cut off.
 
 Effort:
 - Stop investigating once you can name the cause and point to evidence
@@ -75,6 +112,10 @@ each one count:
   from a host or read the one module that defines it.
 - Once you can name what to change, start writing; read more only for
   a specific question the edit raises.
+- After a context compaction, re-orient from your card (kanban_show),
+  `git log origin/main..HEAD` and `git status` in your worktree, not
+  by searching the filesystem: your commits are the record of where
+  you are.
 
 Verifying:
 - Prove the change does what was asked: evaluate the specific option
@@ -94,6 +135,19 @@ Verifying:
   A unit pointing at a directory instead of a program still only
   fails when it starts, so read `ExecStart` too. If a check command
   doesn't fit the code, fix the command, never reshape the code for it.
+- Test a script that Nix wires up the way its unit runs it: build it
+  and run the built program from the Nix store, not the bare `.sh`
+  with your shell's PATH. Every command the script calls must be in
+  its `runtimeInputs`: a unit's PATH has almost nothing else (PR #38
+  called `flock` without util-linux, so conversion would have stopped
+  on smeagol while every test passed). The environment and argument
+  names a test sets must be the ones the unit sets: `nix eval` the
+  unit's `environment` and compare.
+- A fake of a real tool must behave like the real one in everything
+  the test relies on: check the real tool's source or run it once,
+  and quote it. A guard or limit is also tested against a realistic
+  run (the sequence of calls a real card makes), not only each limit
+  on its own.
 - These are NixOS machines: no `/bin/bash`, no `/usr/bin/<tool>` (only
   `/usr/bin/env`). Scripts and test fakes start with
   `#!/usr/bin/env bash`.
@@ -105,6 +159,12 @@ Verifying:
   step (`nix develop -c true` in nix-config); if it still fails, say
   so in the report.
 - A parse check (`nix-instantiate --parse`) is not verification.
+- Never simulate the agent in a test. A test exercises real code
+  (a script, a tool, a module's output) with fakes for its
+  surroundings. A test that scripts what a model would do passes even
+  with the rule it claims to check deleted. For a change that is only
+  prompt text (a SOUL, a skill), the test checks that the text is
+  there, and the report says that is all it checks.
 - Commit as soon as the change builds and the checks pass, before any
   polishing. Improvements after that go in a further commit, and only
   if the card asks for them: a passing, committed change is the
@@ -140,9 +200,23 @@ parent card's body (the acceptance criteria), then the diff against
 origin/main. Redo its verification yourself: the builds, the tests
 (both ways for a regression test), the checks AGENTS.md names, and
 check every claim in the parent's summary against what you see.
-Commit nothing. If everything holds, kanban_complete with the
-commands you ran and their results. If anything fails, kanban_block
-with a numbered list (what, where, expected, actual); don't fix it
-yourself.
+Commit nothing, and edit nothing in the branch's worktree: reproduce
+in a detached worktree in your scratch workspace. If everything
+holds, kanban_complete with the commands you ran and their results.
+If anything fails, kanban_block with a numbered list (what, where,
+expected, actual); don't fix it yourself. Block only on problems the
+diff introduces or makes worse: check `git show origin/main:<path>`
+first. A problem that was already on main goes in your summary as a
+separate follow-up and doesn't block. Check these every time, since
+reviews have missed each of them: every command a changed script
+calls is in its `runtimeInputs`; no new `mv` or `cp` can overwrite
+another file (two inputs with the same name, a metadata file named
+like its video); every new timeout or retry limit lets a slow but
+healthy case finish; and after a merge commit, no change from the
+reviewed commits dropped out (`git diff <reviewed tip> HEAD`).
+
+Test-and-PR cards: if the change depends on a commit in another repo
+(a flake input pointed at a branch of my-sd-models, say), the pull
+request says which one Tom must merge first.
 
 @scopeRule@

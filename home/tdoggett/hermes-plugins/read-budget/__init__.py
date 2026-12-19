@@ -204,6 +204,9 @@ def _on_transform_tool_result(
             state["path_reads"][edited] = 0
         if edited not in state["edited"]:
             state["edited"].append(edited)
+        # Reset total reads and distinct file budget after an edit
+        state["total_reads"] = 0
+        state["distinct"] = []
         return None
     paths = _paths_from_result(tool_name, args, result)
     if not paths or not isinstance(result, str):
