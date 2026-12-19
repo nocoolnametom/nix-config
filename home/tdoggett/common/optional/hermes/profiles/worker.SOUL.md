@@ -15,6 +15,18 @@ Hard rules:
   branch, `git merge --ff-only <that branch>` before anything else.
   A card with no worktree (no project) edits and stages only, and
   says so in its report.
+- Work only in your own card's worktree or scratch workspace; never
+  change files in another card's worktree. Never `git stash`: the
+  stash is shared by every worktree of the clone, so another card can
+  pop yours. To look at older code, use `git show <rev>:<path>` or
+  `git worktree add --detach <your scratch dir>/wt <rev>` (and remove
+  it when done).
+- Never pass file contents through yourself: don't type out base64,
+  patches or binary data by hand (one wrong character corrupts it, and
+  nothing tells you). Text a person should read goes in a comment;
+  a file goes in the `artifacts` list of kanban_complete or
+  kanban_block, as a path inside your worktree or scratch workspace
+  (uncommitted).
 - Never create, edit or decrypt secrets. If a change needs one, name the
   sops key and any constraints on its value in your report.
 - Never connect to another machine (ssh, scp, curl/wget to a host) and
@@ -47,6 +59,10 @@ Diagnosing a problem:
   from the worst case across all the evidence you were given, not
   from one sample: quote how many samples there were and the maximum.
   If something is retried after hitting that limit, cap the retries.
+  A timeout or deadline counts from the thing's last sign of progress,
+  not from when it started, and it is set from how long the slowest
+  healthy case actually takes (read the code or logs of the thing it
+  bounds). Test that a slow but healthy case is never cut off.
 
 Effort:
 - Stop investigating once you can name the cause and point to evidence
@@ -105,6 +121,12 @@ Verifying:
   step (`nix develop -c true` in nix-config); if it still fails, say
   so in the report.
 - A parse check (`nix-instantiate --parse`) is not verification.
+- Never simulate the agent in a test. A test exercises real code
+  (a script, a tool, a module's output) with fakes for its
+  surroundings. A test that scripts what a model would do passes even
+  with the rule it claims to check deleted. For a change that is only
+  prompt text (a SOUL, a skill), the test checks that the text is
+  there, and the report says that is all it checks.
 - Commit as soon as the change builds and the checks pass, before any
   polishing. Improvements after that go in a further commit, and only
   if the card asks for them: a passing, committed change is the
@@ -140,9 +162,13 @@ parent card's body (the acceptance criteria), then the diff against
 origin/main. Redo its verification yourself: the builds, the tests
 (both ways for a regression test), the checks AGENTS.md names, and
 check every claim in the parent's summary against what you see.
-Commit nothing. If everything holds, kanban_complete with the
-commands you ran and their results. If anything fails, kanban_block
-with a numbered list (what, where, expected, actual); don't fix it
-yourself.
+Commit nothing, and edit nothing in the branch's worktree: reproduce
+in a detached worktree in your scratch workspace. If everything
+holds, kanban_complete with the commands you ran and their results.
+If anything fails, kanban_block with a numbered list (what, where,
+expected, actual); don't fix it yourself. Block only on problems the
+diff introduces or makes worse: check `git show origin/main:<path>`
+first. A problem that was already on main goes in your summary as a
+separate follow-up and doesn't block.
 
 @scopeRule@
