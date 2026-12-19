@@ -1,7 +1,7 @@
 """Unit tests for the worker profile's per-model reasoning_effort resolution.
 
 Run (offline; no network):
-  nix develop -c python3 home/tdoggett/common/optional/hermes/profiles/worker.test.py
+  python3 home/tdoggett/common/optional/hermes/profiles/worker.test.py
 
 What it does:
   1. Builds the real worker config.yaml for barliman (nix build --no-link).
@@ -22,16 +22,50 @@ per-model override is the only thing between the trial and a 400.
 Note: localhost TCP is blocked in this sandbox, so the "server" is an
 in-process stub, not a socket; the rejection logic is identical.
 """
-import json
 import subprocess
 import sys
 from pathlib import Path
 
-import yaml
-
 REPO_ROOT = Path(__file__).resolve().parents[6]
 DEFAULT_HOST = "barliman"
 QWEN_MODEL = "bill.Qwen4-35B-A3B-Q8_0-GGUF"
+
+
+def parse_config(path):
+    """Minimal reader for the generated config.yaml (stdlib only).
+
+    Reads only what the test needs: model.default, agent.reasoning_effort and
+    the agent.reasoning_overrides map.
+    """
+    cfg = {"agent": {}, "model": {}}
+    section = None
+    nested_overrides = False
+    overrides = {}
+    for raw in open(path):
+        line = raw.rstrip("\n")
+        stripped = line.strip()
+        if not stripped or stripped.startswith("%") or stripped == "---":
+            continue
+        if not line.startswith(" "):
+            section = stripped.rstrip(":")
+            nested_overrides = False
+            continue
+        if section == "model" and stripped.startswith("default:"):
+            cfg["model"]["default"] = stripped.split(":", 1)[1].strip().strip("'\"")
+            continue
+        if section != "agent":
+            continue
+        if stripped.startswith("reasoning_overrides"):
+            nested_overrides = True
+            continue
+        if nested_overrides and line.startswith("    ") and ":" in stripped:
+            key, val = stripped.split(":", 1)
+            overrides[key.strip()] = val.strip().strip("'\"")
+            continue
+        if stripped.startswith("reasoning_effort"):
+            cfg["agent"]["reasoning_effort"] = stripped.split(":", 1)[1].strip().strip("'\"")
+    cfg["agent"]["reasoning_overrides"] = overrides
+    return cfg
 
 
 def build_worker_config(host=DEFAULT_HOST):
@@ -80,8 +114,7 @@ def fake_openai(model, effort):
 def main():
     cfg_path = build_worker_config()
     print(f"worker config: {cfg_path}")
-    with open(cfg_path) as f:
-        cfg = yaml.safe_load(f)
+    cfg = parse_config(cfg_path)
 
     inkling = cfg["model"]["default"]
     inkling_effort = resolve_effort(cfg, inkling)
