@@ -37,11 +37,31 @@ class SpentBudget(unittest.TestCase):
         state["used"] = 1
 
     def test_board_handoff_allowed(self):
-        for tool in ("kanban_block", "kanban_complete", "kanban_request_review", "kanban_comment"):
+        for tool in ("kanban_block", "kanban_complete", "kanban_comment"):
             self.assertIsNone(ewb._on_pre_tool_call(tool, {}, session_id="s"), tool)
 
     def test_other_tools_still_refused(self):
         self.assertEqual(run("nix eval .#foo", "s")["action"], "block")
+
+
+class NoSameCardReview(unittest.TestCase):
+    """On 2026-12-19 three worker cards called kanban_request_review and sat in
+    `review` with no reviewer, blocking their chains' Review cards."""
+
+    def setUp(self):
+        ewb._sessions.clear()
+
+    def test_refused_in_every_phase(self):
+        out = ewb._on_pre_tool_call("kanban_request_review", {"summary": "x"}, session_id="s")
+        self.assertEqual(out["action"], "block")
+        self.assertIn("kanban_complete", out["message"])
+        state = ewb._state("s")
+        ewb._start_budget(state, "fallback", 1)
+        state["used"] = 1
+        self.assertEqual(ewb._on_pre_tool_call("kanban_request_review", {}, session_id="s")["action"], "block")
+
+    def test_complete_still_allowed(self):
+        self.assertIsNone(ewb._on_pre_tool_call("kanban_complete", {"summary": "x"}, session_id="s"))
 
 
 class ClosedCard(unittest.TestCase):

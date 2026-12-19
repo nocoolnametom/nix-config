@@ -35,6 +35,9 @@ prose rules for both were ignored by every card that needed them):
           start writing, or comment the plan and start its first step.
           t_fba0d811 read for 85 minutes before writing.
 
+kanban_request_review is refused in every phase: nothing on this board
+reviews a card that way, so it would wait in `review` forever.
+
 A write is a patch/write_file, or a terminal command that writes a file
 (sed -i, a redirect to a path outside /tmp, write_text, tee, git apply).
 
@@ -54,6 +57,18 @@ READ_ONLY_TOOLS = {"read_file", "search_files", "todo", "fix_done"}
 # board, so anything after it is wasted work holding a model slot.
 CLOSING_TOOLS = {"kanban_complete", "kanban_block"}
 CLOSED_MESSAGE = "[extra-work budget] The card is closed and your report is on the board. Reply with one line and stop."
+# Hermes's built-in board prompt offers kanban_request_review for code changes,
+# but nothing reviews the worker's cards that way: no reviewer is assigned, the
+# card sits in `review` for good, and a chain's own "Review:" card (or the pull
+# request) waits behind it. On 2026-12-19 t_25e86f0b, t_c0fa8f2f and t_18de1297
+# all stalled there, though the SOUL says to end with kanban_complete.
+NO_SAME_CARD_REVIEW = (
+    "Not run: nobody reviews cards through kanban_request_review on this board, so the "
+    "card would wait in `review` forever. Review happens elsewhere: a chain's own "
+    '"Review:" card, or the pull request. Commit your work (and on a pull request '
+    "follow-up, git_publish and reply to the comments), then end with kanban_complete, "
+    "or kanban_block if something is unfinished."
+)
 NIX_CHECKS = ("nix eval", "nix build", "nix flake check", "nixos-rebuild build", "nixos-rebuild dry-build")
 TASK_EXCERPT_CHARS = 600
 
@@ -329,6 +344,8 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "
     state = _state(session_id)
     if tool_name == "fix_done":
         return None
+    if tool_name == "kanban_request_review":
+        return {"action": "block", "message": NO_SAME_CARD_REVIEW}
     if state["phase"] == "closed" and not tool_name.startswith("kanban_"):
         return {"action": "block", "message": "Not run: " + CLOSED_MESSAGE}
     blocked = _remote_command_block(tool_name, args, state["deployed_hosts"])
