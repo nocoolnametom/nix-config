@@ -14,6 +14,9 @@
 #      `repos`, and only a branch starting with `branchPrefix` or a card
 #      branch Hermes named (`projectBranchPrefixes`) (so never the
 #      default branch);
+#    - runs the tests in the directories the branch changes, on the worker
+#      at the branch tip, and refuses a branch that breaks one
+#      (hermes-branch-tests.sh);
 #    - pulls the branch's commits out of the sandbox as a git bundle over the
 #      worker SSH login (the sandbox gets nothing back);
 #    - pushes them without --force (a branch that diverged on GitHub is
@@ -257,6 +260,21 @@ let
         exit 0
       fi
 
+      # The tests next to what the branch changes, run on the worker at the
+      # branch tip (hermes-branch-tests.sh). A test the branch breaks stops
+      # the push; one already failing on the merge base is only reported. A
+      # card's "all checks pass" covered check-fast/check-eval, which run no
+      # test file (2026-12-19: PR #31's follow-up pushed 8 failing scenarios).
+      if tests_out=$(in_worker "bash -s -- '$repo_path' '$tip' 'refs/remotes/origin/$base'" <${./hermes-branch-tests.sh} 2>&1); then
+        tests_summary=$(tail -n 1 <<<"$tests_out")
+      else
+        tests_rc=$?
+        [ "$tests_rc" -ne 1 ] \
+          || fail "a test next to the files '$branch' changes fails at ''${tip:0:8} (and passes on the merge base, or is new). Fix it, commit, and publish again; this is not a reason to block for the human. Output (run on the worker, from a clean export of the branch):
+      $tests_out"
+        tests_summary="Tests: could not be run ($(tail -n 1 <<<"$tests_out")); nothing was checked"
+      fi
+
       mirror=$state/repos/''${slug//\//__}.git
       [ -d "$mirror" ] || git init -q --bare "$mirror"
       git -C "$mirror" fetch -q "$remote" "+refs/heads/$base:refs/remotes/origin/$base" \
@@ -316,6 +334,7 @@ let
         fi
         echo "$(git -C "$mirror" rev-parse "refs/publish/$branch") $branch" >"$holder"
         sha=$(git -C "$mirror" rev-parse --short "refs/publish/$branch")
+        echo "$tests_summary."
         echo "Pushed '$branch' ($sha, $ahead commit(s) on top of main) to $testing. comin on $test_host applies it within a few minutes with nixos-rebuild test (a reboot, or the daily reset of $testing to main, undoes it). Verify on the host over SSH: \`journalctl -u comin --since -30min | grep -E 'commit $sha|deployment ended|error'\` must show the commit deployed without error, then check the change itself. Nothing is merged: open the pull request with git_publish when the test passes."
         exit 0
       fi
@@ -360,8 +379,8 @@ let
            | .profile = (.profile // (if $profile == "" then null else $profile end))
            | .created = (.created // $now)' >"$f.tmp" && mv "$f.tmp" "$f"
       }
-      note=""
-      [ -n "$dirty" ] && note=" Uncommitted changes in the clone were not published."
+      note=" $tests_summary."
+      [ -n "$dirty" ] && note="$note Uncommitted changes in the clone were not published."
       if [ -n "$existing" ]; then
         track "$(jq -r .number <<<"$existing")" "$(jq -r .html_url <<<"$existing")"
         assign_pr "$(jq -r .number <<<"$existing")"
