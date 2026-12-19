@@ -150,18 +150,39 @@ in
   systemd.services.stash-video-convert.serviceConfig.OOMScoreAdjust = 500;
 
   # 2026-12-18: the 08:05 boot hung (see journal). Two encodes ran at once
-  # (~24.8 GB and ~12.1 GB RSS) plus ComfyUI (~30 GB) with swap near empty,
-  # and the machine stalled in reclaim instead of killing the encode. Cap
-  # each transcoder unit at 26 GB (observed max single-encode RSS 24.8 GB,
-  # ~30 GB of ComfyUI render headroom retained) and serialise the two
-  # pipelines through one shared lock, so an encode and a ComfyUI render
-  # can never reach capacity together. Both units carry OOMScoreAdjust=500
-  # (set above), so when memory does run short the kernel kills the encodes.
-  services.nzbget-to-management.memoryHigh = "22G";
-  services.nzbget-to-management.memoryMax = "26G";
+  # (~24.8 GB and ~12.1 GB RSS) plus ComfyUI (~26 GB observed resident) with
+  # swap near empty, and the machine stalled in reclaim instead of killing
+  # the encode. Cap each transcoder unit and serialise the two pipelines
+  # through one shared lock, so an encode can never reach capacity together
+  # with ComfyUI. Both units carry OOMScoreAdjust=500 (set above), so when
+  # memory does run short the kernel kills the encodes.
+  #
+  # MemoryMax comes from the largest observed HandBrake OOM kill, not the
+  # most recent one. Every kill in the evidence:
+  #
+  #   date/time              pid        anon-rss            GiB
+  #   2026-12-16T08:29:39    1966697   29,432,784 kB   28.07
+  #   2026-12-17T07:43:51    419983    29,281,556 kB   27.92
+  #   2026-12-18T08:05:23    (pid not in evidence)   24,802,104 kB   23.10
+  #
+  # The largest is 28.07 GiB (Dec 16). 26G was below both Dec 16/17 kills,
+  # so an encode needing them would be killed on every pass; 28G is the
+  # largest with ~2 GiB of headroom, so the encode cap is 30G (soft=28G
+  # starts reclaim, hard=30G caps).
+  #
+  # Fit against the 57.9 GiB (62 GB) of memory: the encode cap 30G + the
+  # ComfyUI peak (python3 pid 112731's highest rss column value, in 4 KiB
+  # pages from the kernel task table, is 5,663,485 pages = 21.6 GiB on
+  # 2026-12-18T08:05:23; 5,563,599 pages = 21.2 GiB on 2026-12-17 and
+  # 4,540,080 pages = 17.3 GiB on 2026-12-16) = 51.6 GiB, leaving ~6.3 GiB
+  # for Whisparr/InvokeAI/system. Before the re-computation the figure was
+  # 5.4 GiB; that was the rss column read as kB, not pages, and the fit
+  # would not have held.
+  services.nzbget-to-management.memoryHigh = "28G";
+  services.nzbget-to-management.memoryMax = "30G";
   services.nzbget-to-management.sharedLockPath = "/var/lib/video-transcode.lock";
-  services.stash-video-conversion.memoryHigh = "22G";
-  services.stash-video-conversion.memoryMax = "26G";
+  services.stash-video-conversion.memoryHigh = "28G";
+  services.stash-video-conversion.memoryMax = "30G";
   services.stash-video-conversion.sharedLockPath = "/var/lib/video-transcode.lock";
 
   users.groups.media = { };
