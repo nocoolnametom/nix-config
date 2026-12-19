@@ -40,6 +40,14 @@ LOCKFILE="/tmp/transcode_daemon.lock"
 exec 200>"$LOCKFILE"
 flock -n 200 || exit 0
 
+# Stale .inprogress lock: the daemon was hard-killed (MemoryMax/OOM cgroup)
+# between touch and cleanup, leaving the per-file lock behind. The daemon
+# lock held here guarantees no other daemon instance is running, so the old
+# daemon is dead: every lock left behind is stale by definition. Remove them
+# once at startup; locks created after startup are still honoured by the
+# per-file skip below.
+rm -f "$TRANSCODE_DIR"/*.inprogress
+
 echo "Starting transcoding daemon..."
 
 transcode_video() {
