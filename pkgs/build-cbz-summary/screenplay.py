@@ -298,8 +298,9 @@ def list_pages(zf):
 
 
 def page_label(name):
-    stem = PurePosixPath(name).name.split(".")[0]
-    return stem
+    """A page's label: its file name without the extension (dots before it are kept: "Vol 1.1 -
+    002.png" is "Vol 1.1 - 002", not "Vol 1", which made every page of such a book one page)."""
+    return PurePosixPath(name).stem
 
 
 def encode_page(data, max_edge, quality, magi=None):

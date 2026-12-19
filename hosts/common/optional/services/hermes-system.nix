@@ -82,6 +82,18 @@ let
   worker = config.services.agent-worker;
   hasWorker = config.services ? agent-worker && worker.enable;
 
+  # Card scratch workspaces under projects.root instead of Hermes's home:
+  # Hermes chmods its home 0700 on every start, so agent-worker (the
+  # workers' shell) can't write a card's default scratch dir there and falls
+  # back to its own $HOME, which concurrent cards share. Set for every
+  # process that creates or resolves workspaces (gateway, dashboard, board
+  # advance, the `hermes` CLI). Older cards keep their old paths, which
+  # Hermes still accepts.
+  scratchEnv = lib.optionalAttrs (cfg.projects.repos != { }) {
+    HERMES_KANBAN_WORKSPACES_ROOT = "${cfg.projects.root}/.kanban-workspaces";
+  };
+  scratchEnvArgs = lib.concatStringsSep " " (lib.mapAttrsToList (n: v: "${n}=${v}") scratchEnv);
+
   # The user's sops templates, rendered again by the system's sops-nix for
   # the service user. Both sops-nix modules derive a placeholder from the
   # secret's name alone, so the template text carries over unchanged as long
@@ -249,7 +261,7 @@ let
       exec ${hermesShared} "$@"
     fi
     cd ${svc.stateDir}/workspace 2>/dev/null || cd /
-    exec /run/wrappers/bin/sudo -u ${user} env HOME=${cfg.stateDir} HERMES_HOME=${hermesHome} \
+    exec /run/wrappers/bin/sudo -u ${user} env HOME=${cfg.stateDir} HERMES_HOME=${hermesHome} ${scratchEnvArgs} \
       ${hermesShared} "$@"
   '';
 
@@ -594,6 +606,7 @@ in
           environment = {
             HERMES_MANAGED = lib.mkForce "false";
           }
+          // scratchEnv
           # The ntfy adapter's enablement probe reads these from the process
           # environment, not only from .env.
           // lib.filterAttrs (name: _: lib.hasPrefix "NTFY_" name) hm.environment;
@@ -602,7 +615,10 @@ in
           restartTriggers = builtins.attrValues hindsightFiles;
         };
         systemd.services.hermes-backend = lib.mkIf (svc.backend.mode != "none") {
-          environment.HERMES_MANAGED = lib.mkForce "false";
+          environment = {
+            HERMES_MANAGED = lib.mkForce "false";
+          }
+          // scratchEnv;
           # Start after the gateway, stop before it and restart with it: the
           # dashboard starts a stray gateway of its own whenever it runs while
           # the unit's is down (see extraArgs above).
@@ -797,7 +813,8 @@ in
           environment = {
             HOME = cfg.stateDir;
             HERMES_HOME = hermesHome;
-          };
+          }
+          // scratchEnv;
           path = [
             pkgs.jq
             svc.package
@@ -916,7 +933,12 @@ in
         ]
         ++ lib.optional hasWorker worker.user;
 
-        systemd.tmpfiles.rules = [ "d ${cfg.projects.root} 2770 ${user} ${cfg.projects.group} - -" ];
+        systemd.tmpfiles.rules = [
+          "d ${cfg.projects.root} 2770 ${user} ${cfg.projects.group} - -"
+          # scratchEnv's root: setgid, so each card's dir is group-writable
+          # by agent-worker.
+          "d ${scratchEnv.HERMES_KANBAN_WORKSPACES_ROOT} 2770 ${user} ${cfg.projects.group} - -"
+        ];
 
         # Upstream's units run with ProtectSystem=strict (only stateDir is
         # writable), but the dispatcher, in the gateway or started from a chat

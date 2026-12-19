@@ -9,7 +9,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from PIL import Image  # noqa: E402
 
-from screenplay import annotate, cluster_names, name_key, parse_compact, resolve_names, scrub_ids  # noqa: E402
+from screenplay import annotate, cluster_names, name_key, page_label, parse_compact, resolve_names, scrub_ids  # noqa: E402
 
 # ---------- compact answer parser ----------
 ans = """```
@@ -124,4 +124,8 @@ assert scrub_ids("KASE drinks.", cast, fake({"text": "x"})) == ("KASE drinks.", 
 # A rewrite that still has IDs, or is empty, is not used.
 assert scrub_ids("C1 waves.", cast, fake({"text": "C1 waves happily."}))[0] == "C1 waves."
 assert scrub_ids("C1 waves.", cast, fake({"text": ""}))[0] == "C1 waves."
+# Page labels keep dots before the extension: every page of "Vol 1.1 - NNN.png" is its own page.
+assert page_label("[A] Vol 1.1 - 002 (x3200) [B].png") == "[A] Vol 1.1 - 002 (x3200) [B]"
+assert page_label("ch1/001.png") == "001" and page_label("x/a.b.webp") == "a.b"
+assert len({page_label(f"Vol 1.1 - {k:03d}.png") for k in range(1, 4)}) == 3
 print("ok")

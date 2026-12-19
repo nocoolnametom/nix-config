@@ -383,6 +383,13 @@ def main():
     shutil.copy(side["magiv"], sidecar.paths(obook)["magiv"])
     build_cbz_summary.main(["-i", obook, "--config", config("rev2"), "--sidecars", "--magi-only", "--work", w[5]])
     assert runs == ["rev1", "rev2", "rev2"], runs
+    # A .magiv file with a record for only some of the pages (before page labels kept the dots in
+    # "Vol 1.1 - 002.png", a whole book became one page) is made again.
+    short = json.load(open(side["magiv"]))
+    short["pages"] = short["pages"][:1]
+    sidecar.write(side["magiv"], json.dumps(short))
+    build_cbz_summary.main(["-i", lbook, "--config", config("rev2"), "--sidecars", "--magi-only", "--work", w[5]])
+    assert runs == ["rev1", "rev2", "rev2", "rev2"] and len(json.load(open(side["magiv"]))["pages"]) == 3, runs
 
     # --magi takes a .magiv file as it is, and the pages are read with the marks.
     n = len(CALLS)

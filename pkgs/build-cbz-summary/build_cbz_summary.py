@@ -96,7 +96,7 @@ import screenplay  # noqa: E402
 import sidecar  # noqa: E402
 import tags  # noqa: E402
 
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 
 # Overridable so tests never read the host's config.
 SYSTEM_CONFIG = os.environ.get("BUILD_CBZ_SUMMARY_SYSTEM_CONFIG", "/etc/build-cbz-summary/config.toml")
@@ -217,6 +217,14 @@ def parse_args(argv):
     return ap.parse_args(argv)
 
 
+def magi_covers(doc, cbz):
+    """Whether a .magiv document has a record for each of the book's pages (made before page
+    labels kept dots in names, it may have one record for the whole book)."""
+    with zipfile.ZipFile(cbz) as zf:
+        want = {screenplay.page_label(n) for n in screenplay.list_pages(zf)}
+    return want <= {p.get("page") for p in sidecar.magi_pages(doc)}
+
+
 def run_magi(a, cfg, work):
     """Path of the Magiv3 output for this book, running the detector if needed (None with --no-magi)."""
     if a.no_magi:
@@ -228,6 +236,9 @@ def run_magi(a, cfg, work):
     side = sidecar.paths(a.input)["magiv"]
     if a.sidecars and not a.fresh:
         doc = sidecar.load(side, sidecar.MAGIV_FORMAT, a.book_key, revision=m.get("revision"))
+        if doc and not magi_covers(doc, a.input):
+            print(f"magi: {side} does not cover every page; running the detector again", file=sys.stderr)
+            doc = None
         if doc:
             with open(out, "w") as f:
                 json.dump(doc["pages"], f)
