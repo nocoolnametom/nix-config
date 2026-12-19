@@ -345,6 +345,9 @@ def scenario_j(fixture, script):
     assert not list(fixture["side_dir"].glob("aaa-oom.mp4")), "sidecar must move aside too"
     assert "800" in read_ids(fixture["failed"]), "OOM-bound file must be recorded as failed"
     assert list(fixture["failed_dir"].glob("aaa-oom.mp4")), "OOM-bound file must be in failed/"
+    sidecar_dest = list((fixture["failed_dir"] / "metadata").glob("aaa-oom.mp4"))
+    assert sidecar_dest, "sidecar must be preserved in failed/metadata/ without clobbering the video"
+    assert sidecar_dest[0].read_text().splitlines()[0] == "800", "sidecar content must be unchanged"
     assert not (fixture["attempts_dir"] / "800").exists(), "counter must be removed on give-up"
 
 
@@ -361,6 +364,8 @@ def scenario_k(fixture, script):
             assert not list(fixture["incoming"].glob("aaa-flaky.mp4")), "attempt 3: file must have been moved aside"
     assert "940" in read_ids(fixture["failed"]), "non-OOM-bound file must be recorded as failed"
     assert list(fixture["failed_dir"].glob("aaa-flaky.mp4")), "non-OOM-bound file must be in failed/"
+    sidecar_dest = list((fixture["failed_dir"] / "metadata").glob("aaa-flaky.mp4"))
+    assert sidecar_dest, "sidecar must be preserved in failed/metadata/ without clobbering the video"
     assert not (fixture["attempts_dir"] / "940").exists(), "counter must be removed on give-up"
 
 

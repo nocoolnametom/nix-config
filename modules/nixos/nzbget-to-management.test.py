@@ -24,6 +24,11 @@ REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "modules" / "nixos" / "nzbget-to-management.sh"
 FAKE_BASH = shutil.which("bash") or "/bin/sh"
 
+
+def attempts_key(full_path: Path) -> str:
+    import hashlib
+    return hashlib.sha256(str(full_path).encode()).hexdigest()
+
 FAKE_HANDBRAKE_TEMPLATE = r"""#!__BASH__
 # Fake HandBrakeCLI: exits non-zero when the -i basename is in FAKE_FAIL_ENCODE;
 # exits 137 when it is in FAKE_OOM_KILL; otherwise writes the -o output.
@@ -84,8 +89,12 @@ def run_daemon(script: Path, fixture: dict, extra_env: dict):
     env["PRESET_NAME"] = "TestPreset"
     env["REGISTRY_FILE"] = str(fixture["registry"])
     env["MAX_PASSES"] = "1"
-    # Never spin the daemon in tests: every file pays a stability wait of
-    # ~5 seconds, so the test keeps runs short with a zero backoff.
+    # Fixture-local lock path: offline tests must never own the production
+    # /tmp/transcode_daemon.lock (a live daemon would then see tests as a
+    # running instance, or vice versa).
+    env["LOCK_FILE"] = str(root := fixture["root"]) + "/transcode_daemon.lock"
+    # Every file pays a stability wait of ~5 seconds, so the test keeps runs
+    # short with a zero wait. OOM_BACKOFF is honoured no longer; kept harmless.
     env.setdefault("OOM_BACKOFF", "0")
     env.setdefault("MAX_ATTEMPTS", "3")
     env["MAX_ATTEMPTS"] = env.get("MAX_ATTEMPTS", "3")
@@ -96,11 +105,15 @@ def run_daemon(script: Path, fixture: dict, extra_env: dict):
 
 
 def attempts_file(fixture: dict, basename: str) -> Path:
-    return fixture["transcode"] / f"{Path(basename).stem}.attempts"
+    return fixture["transcode"] / f"{attempts_key(fixture['input'] / basename)}.attempts"
 
 
 def lock_file(fixture: dict, basename: str) -> Path:
     return fixture["transcode"] / f"{Path(basename).stem}.inprogress"
+
+
+def full_input_path(fixture: dict, relative: str) -> Path:
+    return fixture["input"] / relative
 
 
 def failed_file(fixture: dict, basename: str) -> Path:
@@ -165,11 +178,72 @@ def test_oom_backoff_and_bound():
         assert not attempts_file(fixture, "ccc-oom.mp4").exists()
 
 
+
+
+def test_duplicate_basenames_tracked_independently():
+    """(d) Two files with the same basename in different subdirectories have
+    independent attempt counters and land in the failed dir under unique names."""
+    with tempfile.TemporaryDirectory() as td:
+        fixture = make_fixture(Path(td))
+        for sub in ("a", "b"):
+            d = fixture["input"] / sub
+            d.mkdir()
+            (d / "same.mp4").write_bytes(b"a video")
+        env = {"FAKE_FAIL_ENCODE": "same.mp4", "MAX_ATTEMPTS": "2"}
+        for i in range(1, 3):
+            proc = run_daemon(SCRIPT, fixture, env)
+            assert proc.returncode == 0, f"attempt {i}: {proc.stderr}"
+        # Both inputs were moved aside; failed dir holds both, names disambiguated.
+        failed_files = sorted(f.name for f in (fixture["transcode"] / "failed").glob("same*"))
+        assert len(failed_files) == 2, f"expected two disambiguated failed files: {failed_files}"
+        assert set(failed_files) == {"same.mp4", "same.mp4.1"}, failed_files
+        # No counters left behind for the two files.
+        assert not list(fixture["transcode"].glob("*.attempts"))
+        # The next pass finds nothing left to do.
+        proc = run_daemon(SCRIPT, fixture, env)
+        assert "No videos to process" in proc.stdout
+
+
+def test_recovery_gives_up_when_bound_already_reached():
+    """(e) A run interrupted after persisting the bound must not encode again:
+    the saved count is enforced on the next run and the file is moved aside."""
+    with tempfile.TemporaryDirectory() as td:
+        fixture = make_fixture(Path(td))
+        add_video(fixture, "eee-recovered.mp4")
+        # Simulate a daemon hard-killed mid-encode after the count was written.
+        fixture["transcode"].mkdir(exist_ok=True)
+        key = attempts_key(fixture["input"] / "eee-recovered.mp4")
+        (fixture["transcode"] / f"{key}.attempts").write_text("3\n")
+        # The fake would SUCCEED — it must never be called.
+        proc = run_daemon(SCRIPT, fixture, {"MAX_ATTEMPTS": "3"})
+        assert proc.returncode == 0, proc.stderr
+        assert "Giving up" in proc.stderr
+        assert not list(fixture["input"].glob("eee-recovered.mp4")), "bound file must be moved aside"
+        assert list((fixture["transcode"] / "failed").glob("eee-recovered.mp4"))
+        assert "eee-recovered.mp4" not in (fixture["registry"].read_text() if fixture["registry"].exists() else ""), "bound file must never be marked transcoded"
+        assert not (fixture["transcode"] / f"{key}.attempts").exists(), "counter must be cleared on give-up"
+
+
+def test_attempts_persisted_before_launch():
+    """(f) The counter is written before HandBrake runs: a failed first pass
+    leaves the counter at exactly 1 (not re-incremented to 2 post-failure)."""
+    with tempfile.TemporaryDirectory() as td:
+        fixture = make_fixture(Path(td))
+        add_video(fixture, "fff-persist.mp4")
+        proc = run_daemon(SCRIPT, fixture, {"FAKE_FAIL_ENCODE": "fff-persist.mp4", "MAX_ATTEMPTS": "3"})
+        assert proc.returncode == 0, proc.stderr
+        key = attempts_key(fixture["input"] / "fff-persist.mp4")
+        assert int((fixture["transcode"] / f"{key}.attempts").read_text().strip()) == 1
+
+
 def main():
     tests = [
         ("a: file killed N times moved aside/logged, not retried", test_given_up_after_n_failures),
         ("b: stale .inprogress removed on startup, file retried", test_stale_inprogress_lock_removed),
         ("c: OOM-killed attempts count and back off", test_oom_backoff_and_bound),
+        ("d: duplicate basenames tracked independently, failed dir disambiguates", test_duplicate_basenames_tracked_independently),
+        ("e: bound saved on interrupt is enforced, file moved aside without encoding", test_recovery_gives_up_when_bound_already_reached),
+        ("f: attempt count is persisted before HandBrake launches", test_attempts_persisted_before_launch),
     ]
     ok = True
     for desc, fn in tests:
