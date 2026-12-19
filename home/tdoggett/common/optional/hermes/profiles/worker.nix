@@ -106,6 +106,7 @@ in
           # 33 min / 32 calls with it.
           plugins.enabled = [
             "extra-work-budget"
+            "read-budget"
             "git-publish"
             "herald-push"
             "next-prompt"
@@ -137,6 +138,14 @@ in
       ../../../../hermes-plugins/extra-work-budget/__init__.py;
     hermesHomeFiles."profiles/worker/plugins/extra-work-budget/plugin.yaml" =
       ../../../../hermes-plugins/extra-work-budget/plugin.yaml;
+
+    # read-budget: caps file reads per card (12 distinct files before the first
+    # edit, 2 reads of the same file without an intervening edit, 20 reads total)
+    # and refuses further reads until a plan is written or fix_done is called.
+    hermesHomeFiles."profiles/worker/plugins/read-budget/__init__.py" =
+      ../../../../hermes-plugins/read-budget/__init__.py;
+    hermesHomeFiles."profiles/worker/plugins/read-budget/plugin.yaml" =
+      ../../../../hermes-plugins/read-budget/plugin.yaml;
 
     # herald-push plugin: end-to-end encrypted notifications for the Herald app
     # Fetched from github:Giton22/hermes-herald-push via flake input
