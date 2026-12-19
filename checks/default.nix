@@ -201,6 +201,27 @@ in
     // darwinHooks;
   };
 }
+// {
+  # board discipline: the SOUL carries the standing chat-session board rules.
+  board-discipline = import ./board-discipline.nix {
+    inherit pkgs;
+    lib = pkgs.lib;
+  };
+  # behavior: a fake chat session over scratch board state passes the rules
+  # (no polling, no board-owning actions, comment-and-leave; heartbeating
+  # cards judged by model progress, never for "no file writes") and a legacy
+  # control fails them. See checks/board-discipline.test.py.
+  board-discipline-behavior =
+    pkgs.runCommand "board-discipline-behavior"
+      {
+        nativeBuildInputs = [ pkgs.python3 ];
+      }
+      ''
+        cd ${./.}
+        python3 board-discipline.test.py
+        touch $out
+      '';
+}
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
   hindsight-module = import ./hindsight.nix {
     inherit inputs pkgs system;
