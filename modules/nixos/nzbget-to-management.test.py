@@ -89,6 +89,7 @@ def run_daemon(script: Path, fixture: dict, extra_env: dict):
     env["PRESET_NAME"] = "TestPreset"
     env["REGISTRY_FILE"] = str(fixture["registry"])
     env["MAX_PASSES"] = "1"
+    env.setdefault("STABILITY_WAIT_SECS", "0")
     # Fixture-local lock path: offline tests must never own the production
     # /tmp/transcode_daemon.lock (a live daemon would then see tests as a
     # running instance, or vice versa).

@@ -167,10 +167,11 @@ wait_for_stability() {
 	local file="$1"
 	local prev_size=0
 	local size=1
+	local wait_secs=${STABILITY_WAIT_SECS:-5}
 
 	while [[ $prev_size -ne $size ]]; do
 		prev_size="$size"
-		sleep 5
+		sleep "$wait_secs"
 		size=$(stat -c%s "$file")
 	done
 }
