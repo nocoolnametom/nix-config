@@ -64,6 +64,30 @@ class NoSameCardReview(unittest.TestCase):
         self.assertIsNone(ewb._on_pre_tool_call("kanban_complete", {"summary": "x"}, session_id="s"))
 
 
+class NoTimeRequests(unittest.TestCase):
+    """t_19832ae3 (2026-12-19) blocked twice asking for "additional time"."""
+
+    def setUp(self):
+        ewb._sessions.clear()
+
+    def block(self, reason):
+        return ewb._on_pre_tool_call("kanban_block", {"reason": reason}, session_id="s")
+
+    def test_time_request_refused(self):
+        for reason in (
+            "Need additional time to implement and verify multiple complex fixes",
+            "Requesting more time for the checks.",
+            "Extra Time needed",
+        ):
+            out = self.block(reason)
+            self.assertEqual(out["action"], "block", reason)
+            self.assertIn("Keep working", out["message"])
+
+    def test_real_question_allowed(self):
+        self.assertIsNone(self.block("The PR asks for a secret value; which sops key should hold it?"))
+        self.assertIsNone(self.block("Timeout: nix eval exceeded the time limit on bill"))
+
+
 class ClosedCard(unittest.TestCase):
     """After kanban_complete the run should stop: on 2026-12-18 t_3869ffab's
     worker completed, then called fix_done, got 25 more calls and spent 10+

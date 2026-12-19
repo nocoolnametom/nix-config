@@ -36,7 +36,9 @@ prose rules for both were ignored by every card that needed them):
           t_fba0d811 read for 85 minutes before writing.
 
 kanban_request_review is refused in every phase: nothing on this board
-reviews a card that way, so it would wait in `review` forever.
+reviews a card that way, so it would wait in `review` forever. So is a
+kanban_block whose reason asks for more time: nobody grants it, and the
+card would only wait for a human to say "continue".
 
 A write is a patch/write_file, or a terminal command that writes a file
 (sed -i, a redirect to a path outside /tmp, write_text, tee, git apply).
@@ -68,6 +70,19 @@ NO_SAME_CARD_REVIEW = (
     '"Review:" card, or the pull request. Commit your work (and on a pull request '
     "follow-up, git_publish and reply to the comments), then end with kanban_complete, "
     "or kanban_block if something is unfinished."
+)
+# A block that asks for time stops the card until a human answers "take it":
+# t_19832ae3 (2026-12-19) blocked twice for "additional time" with no edits
+# made. Time isn't granted by asking, so the block is refused and the worker
+# carries on; a block with a real question just leaves the time request out.
+ASKS_FOR_TIME = re.compile(r"\b(?:more|additional|extra)\s+time\b", re.IGNORECASE)
+NO_TIME_REQUESTS = (
+    "Not run: nobody grants time on this board, and blocking to ask for it only stops the card "
+    "until a human says \"continue\". Keep working: commit after each finished step so nothing "
+    "is lost. Implementation choices (an algorithm, a file format, where a test goes) are yours: "
+    "pick one, say why in the commit message, and go on; AGENTS.md says where tests live. "
+    "Block only for something you cannot find out or decide yourself, and leave the time "
+    "request out of the reason."
 )
 NIX_CHECKS = ("nix eval", "nix build", "nix flake check", "nixos-rebuild build", "nixos-rebuild dry-build")
 TASK_EXCERPT_CHARS = 600
@@ -346,6 +361,8 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "
         return None
     if tool_name == "kanban_request_review":
         return {"action": "block", "message": NO_SAME_CARD_REVIEW}
+    if tool_name == "kanban_block" and ASKS_FOR_TIME.search(str((args or {}).get("reason") or "")):
+        return {"action": "block", "message": NO_TIME_REQUESTS}
     if state["phase"] == "closed" and not tool_name.startswith("kanban_"):
         return {"action": "block", "message": "Not run: " + CLOSED_MESSAGE}
     blocked = _remote_command_block(tool_name, args, state["deployed_hosts"])
