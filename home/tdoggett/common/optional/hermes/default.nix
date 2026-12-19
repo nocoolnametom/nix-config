@@ -50,10 +50,14 @@ let
   # Hermes's 900 s default twice while the owner was chatting). Since then
   # bill serves the card models with parallel slots, so waits for a turn are
   # short, while a request bill's Lemonade drops (it went silent for ~20 min
-  # twice on 2026-12-08) held a card ~40 min each time. 20 min covers a long
-  # prompt on a cold model; the main profile keeps Hermes's own default.
+  # twice on 2026-12-08) held a card ~40 min each time. 20 min covered a long
+  # prompt on a cold model; since 2026-12-18 bill admits a single large model
+  # at a time, so a card waiting its turn behind a cold 122B load can wait
+  # for tens of minutes. 60 min covers a cold load that needs several
+  # retries; the board watch's stall check (raised to the same window) still
+  # catches a genuinely dead card. The main profile keeps Hermes's own default.
   # hermes-build-team.nix sets the same for the build-team roles.
-  cardStaleTimeout = 1200;
+  cardStaleTimeout = 3600;
   # day-planner skill: one bullet per calendar to leave out (names live in
   # nix-secrets), indented to sit under step 3 of the skill.
   plannerSkipLines = lib.concatMapStringsSep "\n   " (

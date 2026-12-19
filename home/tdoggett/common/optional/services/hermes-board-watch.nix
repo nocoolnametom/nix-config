@@ -464,9 +464,16 @@ in
         Type = "oneshot";
         # systemd doesn't expand variables inside Environment=, so both are
         # spelled out (stall-watch reads KANBAN_DB, board-checks HERMES_HOME).
+        # IDLE_LIMIT raises stall-watch's MODEL-STALL/TOOL-WAIT window to 60 min:
+        # bill admits a single large model at a time, so a card waiting for a
+        # cold 122B load can legitimately go silent for tens of minutes. Cold
+        # loads can't be seen from here (they run on bill), so the grace
+        # replaces a load probe; the board watch does not reclaim on its own,
+        # it only pages, so this cannot kill a card on its own.
         Environment = [
           "HERMES_HOME=${config.services.hermes-agent.hermesHome}"
           "KANBAN_DB=${config.services.hermes-agent.hermesHome}/kanban.db"
+          "IDLE_LIMIT=3600"
         ];
         EnvironmentFile = lib.optional (cfg.ntfy.environmentFile != null) cfg.ntfy.environmentFile;
         ExecStart = "${watch}/bin/hermes-board-watch";

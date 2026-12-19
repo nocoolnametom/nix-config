@@ -206,11 +206,13 @@ let
         # Unattended Kanban workers can't answer prompts; the sandbox is the limit.
         approvals.mode = "off";
         # How long a model request may go without a token before Hermes drops
-        # it and retries. Long enough for a turn on a shared GPU and a long
-        # prompt on a cold model; short enough that a request the server lost
-        # costs minutes, not the ~40 it did twice on 2026-12-08 at 12 h. Same
-        # as the other card profiles (cardStaleTimeout in home/tdoggett/common/optional/hermes).
-        agent.local_stream_stale_timeout = 1200;
+        # it and retries. bill admits one large model at a time (hosts/bill),
+        # so a card waiting its turn behind a cold 122B load (which itself
+        # exceeds its 600 s llama-server ready timeout) can wait tens of
+        # minutes. 60 min covers it; the board watch's stall check (raised to
+        # the same window) still catches a genuinely dead card. Same as the
+        # other card profiles (cardStaleTimeout in home/tdoggett/common/optional/hermes).
+        agent.local_stream_stale_timeout = 3600;
         # Explicit list, so toolsets added by future Hermes updates stay off. No
         # web or browser: the brief forbids network loads, and Hermes's own
         # browser runs outside the sandbox and can't see the project files.
