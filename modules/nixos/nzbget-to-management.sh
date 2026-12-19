@@ -2,20 +2,17 @@
 # nzbget-to-management daemon: transcode every finished video in the input
 # root with HandBrake. Config comes from the environment (INPUT_ROOT,
 # TRANSCODE_DIR, FINAL_DIR, PRESET_FILE, PRESET_NAME, REGISTRY_FILE,
-# SHARED_LOCK_PATH, OOM_BACKOFF, MAX_ATTEMPTS) set by the systemd service;
+# SHARED_LOCK_PATH, MAX_ATTEMPTS, LOCK_FILE) set by the systemd service;
 # see nzbget-to-management.nix for the service that sets it. Tools are
 # expected on PATH.
 #
 # Behaviour per file:
 #   - skipped while $TRANSCODE_DIR/<base>.inprogress exists (created by a
 #     previous ungraceful pass);
-#   - a per-file attempt counter lives at $TRANSCODE_DIR/<base>.attempts;
-#     on a failed encode (any exit) the counter is incremented and the file
-#     kept for a retry. Past MAX_ATTEMPTS the input is moved aside to
-#     $TRANSCODE_DIR/failed/ and logged loudly;
-#   - a HandBrake killed by the kernel OOM killer (exit 137) sleeps
-#     $OOM_BACKOFF seconds before returning, so the daemon cannot spin on a
-#     single OOM-loop file;
+#   - a per-input-path attempt counter lives at $TRANSCODE_DIR/<sha256-of-path>.attempts;
+#     the counter is incremented and written BEFORE HandBrake starts, so an
+#     interrupted run keeps its count. Quota exceeded (or reached on recovery)
+#     the input is moved aside to $TRANSCODE_DIR/failed/ and logged loudly;
 #   - on success the output moves to FINAL_DIR, the input is recorded in the
 #     registry and the counter is removed.
 
@@ -29,7 +26,6 @@ PRESET_NAME=${PRESET_NAME:?PRESET_NAME must be set}
 REGISTRY_FILE=${REGISTRY_FILE:?REGISTRY_FILE must be set}
 SHARED_LOCK_PATH=${SHARED_LOCK_PATH:-}
 UNPACKING_DIR_NAME=${UNPACKING_DIR_NAME:-_unpack}
-OOM_BACKOFF=${OOM_BACKOFF:-60}
 MAX_ATTEMPTS=${MAX_ATTEMPTS:-3}
 # Bounded pass count for the regression test (and the inotify wait). Unset
 # in production: the daemon waits forever for new files.
@@ -38,8 +34,9 @@ MAX_PASSES=${MAX_PASSES:-}
 mkdir -p "$(dirname "$REGISTRY_FILE")"
 touch "$REGISTRY_FILE"
 
-# Only allow one instance at a time
-LOCKFILE="/tmp/transcode_daemon.lock"
+# Only allow one instance at a time. LOCK_FILE is overridable so offline
+# tests can own a fixture-local lock instead of the production one.
+LOCKFILE=${LOCK_FILE:-/tmp/transcode_daemon.lock}
 exec 200>"$LOCKFILE"
 flock -n 200 || exit 0
 
@@ -62,7 +59,11 @@ transcode_video() {
 	local output_file="$TRANSCODE_DIR/$base_name.webm"
 	local final_file="$FINAL_DIR/$base_name.webm"
 	local lock_file="$TRANSCODE_DIR/$base_name.inprogress"
-	local attempts_file="$TRANSCODE_DIR/$base_name.attempts"
+	# Key the per-file attempt counter by the full input path, not the
+	# basename: recursive discovery can find two files with the same stem.
+	local attempts_key
+	attempts_key=$(printf '%s' "$input_file" | sha256sum | cut -d' ' -f1)
+	local attempts_file="$TRANSCODE_DIR/$attempts_key.attempts"
 	local status=0
 
 	if [[ -e $lock_file ]]; then
@@ -82,9 +83,25 @@ transcode_video() {
 		fi
 	fi
 
+	# Persist the attempt count before launching HandBrake: if the unit is
+	# killed here, the saved count still reflects the interrupted attempt.
+	local attempts=0
+	[[ -f $attempts_file ]] && attempts=$(cat "$attempts_file")
+
+	# Give up immediately (on recovery) for a file that already reached the
+	# bound when a previous run was interrupted.
+	if [[ $attempts -ge $MAX_ATTEMPTS ]]; then
+		give_up "$input_file" "$filename" "$attempts"
+		exec 201>&- 2>/dev/null || true
+		return
+	fi
+
+	attempts=$((attempts + 1))
+	echo "$attempts" >"$attempts_file"
+
 	touch "$lock_file"
 
-	echo "[INFO] Transcoding: $input_file → $output_file"
+	echo "[INFO] Transcoding: $input_file → $output_file (attempt $attempts/$MAX_ATTEMPTS)"
 	if HandBrakeCLI --preset-import-file "$PRESET_FILE" \
 		--preset "$PRESET_NAME" \
 		-i "$input_file" \
@@ -96,29 +113,18 @@ transcode_video() {
 		rm -f "$lock_file" "$attempts_file"
 	else
 		status=$?
-		local attempts=0
-		[[ -f $attempts_file ]] && attempts=$(cat "$attempts_file")
-		attempts=$((attempts + 1))
-		echo "$attempts" >"$attempts_file"
 
 		if [[ $status -eq 137 ]]; then
-			# Killed by the kernel OOM killer: transient by definition.
-			echo "[WARN] HandBrake killed by the kernel OOM killer (exit 137); keeping $input_file for a later retry"
-			# Back off so a loop of OOM-killed attempts cannot spin.
-			sleep "$OOM_BACKOFF"
+			# Killed by the kernel OOM killer: transient by definition. The saved
+			# counter (already incremented above) and the systemd restart backoff
+			# keep the daemon from spinning on the file.
+			echo "[WARN] HandBrake killed by the kernel OOM killer (exit 137); keeping $input_file for a later retry (attempt $attempts/$MAX_ATTEMPTS)"
 		else
-			echo "[ERROR] Transcoding failed (exit $status): $input_file"
+			echo "[ERROR] Transcoding failed (exit $status): $input_file (attempt $attempts/$MAX_ATTEMPTS)"
 		fi
 
 		if [[ $attempts -ge $MAX_ATTEMPTS ]]; then
-			# Give up on this file: move it aside so it is never retried, and
-			# log loudly.
-			local failed_dir="$TRANSCODE_DIR/failed"
-			mkdir -p "$failed_dir"
-			local failed_file="$failed_dir/$filename"
-			echo "[ERROR] Giving up on $input_file after $attempts failed attempt(s); moving to $failed_file" >&2
-			mv "$input_file" "$failed_file"
-			rm -f "$attempts_file"
+			give_up "$input_file" "$filename" "$attempts"
 		fi
 
 		rm -f "$output_file" "$lock_file"
@@ -127,6 +133,26 @@ transcode_video() {
 	if [[ -n $SHARED_LOCK_PATH ]]; then
 		exec 201>&-
 	fi
+}
+
+# Move an input aside to the failed dir (unique destination) and log loudly.
+give_up() {
+	local input_file="$1"
+	local filename="$2"
+	local attempts="$3"
+	local failed_dir="$TRANSCODE_DIR/failed"
+	mkdir -p "$failed_dir"
+	local failed_file="$failed_dir/$filename"
+	local n=0
+	while [[ -e $failed_file ]]; do
+		n=$((n + 1))
+		failed_file="$failed_dir/${filename}.${n}"
+	done
+	echo "[ERROR] Giving up on $input_file after $attempts failed attempt(s); moving to $failed_file" >&2
+	if [[ -e $input_file ]]; then
+		mv "$input_file" "$failed_file"
+	fi
+	rm -f "$TRANSCODE_DIR/$(printf '%s' "$input_file" | sha256sum | cut -d' ' -f1).attempts"
 }
 
 is_already_transcoded() {

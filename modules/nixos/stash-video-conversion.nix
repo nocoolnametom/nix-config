@@ -198,6 +198,7 @@ let
       handbrake
       coreutils
       gawk
+      util-linux # for flock, used when sharedLockPath is set
     ];
     text = builtins.readFile ./stash-video-convert.sh;
   };

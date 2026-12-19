@@ -126,6 +126,13 @@ in
       serviceConfig = {
         StateDirectory = "nzbget-to-management";
         Restart = "on-failure";
+        # Bounded exponential backoff across restarts so an OOM-killed loop
+        # cannot spin the daemon in a tight cycle; per-file attempt counters
+        # (persisted in the attempt state file before HandBrake launches)
+        # decide which files have been given up.
+        RestartSec = "30s";
+        RestartSteps = "0s 30s 2min 5min";
+        RestartMaxDelaySec = "5min";
         # Sacrificial crashers: the kernel kills this unit rather than
         # ComfyUI/sshd/Stash when memory runs short; the daemon retries next
         # pass. Null leaves the unit unlimited (pre-2026-12-18 behaviour).
