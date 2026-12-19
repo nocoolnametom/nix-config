@@ -1,0 +1,6 @@
+name: read-budget
+version: "0.1.0"
+description: "Bound file reads per card: at most 12 distinct files before the first edit, at most 2 reads of the same file without an intervening edit (with a reminder on the second), and at most 20 reads overall. After the budget is hit, further reads are refused with a message asking for a written plan or fix_done. An edit of a path resets its per-path counter."
+provides_hooks:
+  - pre_tool_call
+  - transform_tool_result
