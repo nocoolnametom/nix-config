@@ -67,7 +67,8 @@ def _state(session_id: str) -> dict[str, Any]:
 
 
 def _norm(path: str) -> str:
-    return os.path.normpath(path)
+    # Resolve to absolute normalized path based on current working directory
+    return os.path.abspath(os.path.normpath(path))
 
 
 def _path_of_read_file(args: Any) -> str:
@@ -76,9 +77,16 @@ def _path_of_read_file(args: Any) -> str:
 
 
 def _paths_from_command(command: str) -> list[str]:
+    # Split the command into pipeline segments and extract file operands.
+    # Use shlex to respect quoting, then treat any token that refers to an existing file as a read operand.
+    import shlex
     paths: list[str] = []
     for segment in SPLIT_RE.split(command):
-        tokens = segment.split()
+        try:
+            tokens = shlex.split(segment)
+        except ValueError:
+            # Fallback to simple split if shlex fails (unlikely)
+            tokens = segment.split()
         if not tokens:
             continue
         # Skip env assignments like FOO=bar
@@ -90,13 +98,13 @@ def _paths_from_command(command: str) -> list[str]:
         if cmd not in READ_CMDS:
             continue
         for token in tokens[1:]:
-            if FLAG_RE.match(token):
+            # Skip option flags (e.g., -n, -e)
+            if token.startswith('-'):
                 continue
-            # sed -n: flags already skipped; the script arg would look like a path
-            # ("1,5p"), so skip anything without a path separator or '.'-name.
-            if "/" not in token and "." not in token:
-                continue
-            paths.append(_norm(token))
+            # If the token looks like a file path (contains a slash), count it.
+            if '/' in token:
+                paths.append(_norm(token))
+    # Do NOT deduplicate; each occurrence counts toward total reads.
     return paths
 
 
