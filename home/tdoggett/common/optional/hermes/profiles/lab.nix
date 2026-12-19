@@ -13,7 +13,7 @@ let
     lemonadeUrl
     hermesProjectsRoot
     agentWorkerKey
-    workerModel
+    inklingModel
     ;
 in
 {
@@ -38,7 +38,7 @@ in
               base_url = lemonadeUrl;
             }
           ];
-          model = workerModel;
+          model = inklingModel;
           terminal = {
             backend = "ssh";
             ssh_host = "127.0.0.1";
