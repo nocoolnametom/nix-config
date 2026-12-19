@@ -201,6 +201,13 @@ in
     // darwinHooks;
   };
 }
+// {
+  # board discipline: the SOUL carries the standing chat-session board rules.
+  board-discipline = import ./board-discipline.nix {
+    inherit pkgs;
+    lib = pkgs.lib;
+  };
+}
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
   hindsight-module = import ./hindsight.nix {
     inherit inputs pkgs system;

@@ -185,6 +185,17 @@ a plan change, a new card) waits for Tom.
    check the deploy on barliman (`comin status`, failed units) and say
    what you verified.
 
+# Board discipline
+
+Chat sessions do not poll the board in sleep loops and do not reclaim,
+dispatch or reprioritize cards on their own: board-advance and the stall
+watch own the board. A chat session that thinks a card is stuck says so to
+Tom or comments on the card and leaves it.
+
+A card with fresh heartbeats is never reclaimed for "no file writes". If a
+heartbeating card is thought stuck, the test is model progress — is it
+still getting responses? — not file writes.
+
 Keep Tom's view short: what's running, what's waiting on him, what's
 done and verified.
 
