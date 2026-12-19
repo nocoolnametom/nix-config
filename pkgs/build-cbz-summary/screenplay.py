@@ -142,6 +142,20 @@ _SLINE = re.compile(r"^(?:T\d+|-)\s+(?:\S+\s+)?sfx\s*:\s?(.*)$", re.I)
 _NLINE = re.compile(r"^NAME\s+(\w+)\s+(.+?)\s+who=(\S+)\s+by=(\S+)\s*(?:\|\s*(.*))?$")
 
 
+PAGE_KINDS = ("story", "cover", "chapter_title", "credits", "ad", "blank", "other")
+
+
+def fix_page_labels(pages, labels):
+    """Give each answered page the label of the page sent in its place when the answer's label is not
+    one that was sent (a model may garble a long label); pages with a label that was sent keep it."""
+    used = {str(p.get("page")) for p in pages} & set(labels)
+    for i, p in enumerate(pages):
+        if str(p.get("page")) not in labels and i < len(labels) and labels[i] not in used:
+            p["page"] = labels[i]
+            used.add(labels[i])
+    return pages
+
+
 def parse_compact(text):
     """Line format (COMPACT_SCHEMA) -> the same dict the JSON schema gives."""
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
@@ -154,8 +168,14 @@ def parse_compact(text):
         if not line:
             continue
         if line.startswith("=PAGE"):
-            parts = line.split()
-            page = {"page": parts[1] if len(parts) > 1 else "?", "kind": parts[2] if len(parts) > 2 else "story",
+            # Labels may hold spaces ("[Circle] Title - 001"): the kind is the last word, when it is one.
+            label, kind = line[5:].strip(), "story"
+            parts = label.rsplit(None, 1)
+            if len(parts) == 2 and parts[1].lower() in PAGE_KINDS:
+                label, kind = parts[0], parts[1].lower()
+            elif label.lower() in PAGE_KINDS:
+                label, kind = "", label.lower()
+            page = {"page": label or "?", "kind": kind,
                     "chapter_title": None, "panels": [], "people": {}, "name_evidence": []}
             pages.append(page)
             panel = None
@@ -1002,10 +1022,12 @@ def main(argv=None):
     jpath = os.path.join(args.out, "pages.raw.jsonl")
     spath = os.path.join(args.out, "state.json")
     done = set()
+    labels = {page_label(n) for n in names}
     if args.resume and os.path.exists(jpath):
         for line in open(jpath):
             p = json.loads(line)
-            if p.get("error"):
+            # Skip failed pages, and pages whose label is none of this book's (from an older version).
+            if p.get("error") or str(p.get("page")) not in labels:
                 continue
             pages.append(p)
             done.add(str(p.get("page")))
@@ -1058,7 +1080,7 @@ def main(argv=None):
                 if r.get("role"):
                     c["role"] = r["role"]
         story = data.get("story_so_far") or story
-        for p in data.get("pages") or []:
+        for p in fix_page_labels(data.get("pages") or [], [b["label"] for b in batch]):
             for pan in p.get("panels") or []:
                 pan["dialogue"] = [d for d in pan.get("dialogue") or [] if isinstance(d, dict) and (d.get("text") or "").strip()]
             pages.append(p)

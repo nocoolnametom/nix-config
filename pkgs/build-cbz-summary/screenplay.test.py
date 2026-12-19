@@ -9,7 +9,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from PIL import Image  # noqa: E402
 
-from screenplay import annotate, cluster_names, name_key, page_label, parse_compact, resolve_names, scrub_ids  # noqa: E402
+from screenplay import (annotate, cluster_names, fix_page_labels, name_key, page_label, parse_compact,  # noqa: E402
+                        resolve_names, scrub_ids)
 
 # ---------- compact answer parser ----------
 ans = """```
@@ -48,6 +49,25 @@ assert ne[1]["kind"] == "credit" and ne[1]["name"] == "Shikkarimono no Takashi-k
 assert p8["kind"] == "credits" and p8["panels"][0]["dialogue"][0]["text"] == "END"
 assert d["cast_updates"] == [{"id": "C2", "look": "short dark hair, slim", "role": "childhood friend"}]
 assert d["story_so_far"].startswith("C2 pranks")
+# Labels with spaces (most file names) stay whole, and the kind is the last word: the parser used to
+# split on spaces, so "[Aoba Q Madou] ... - 001" was page "[Aoba" of kind "Q".
+d = parse_compact("""=PAGE [Aoba Q Madou] Joint Practice 1.1 - 001 (x3200) cover
+PANEL page text |
+- UNKNOWN sign: Joint Practice
+=PAGE [Aoba Q Madou] Joint Practice 1.1 - 002 (x3200)
+PANEL room | C1
+C1 waves.
+=PAGE story
+PANEL room | C1
+C1 sits.""")
+assert [(p["page"], p["kind"]) for p in d["pages"]] == [
+    ("[Aoba Q Madou] Joint Practice 1.1 - 001 (x3200)", "cover"),
+    ("[Aoba Q Madou] Joint Practice 1.1 - 002 (x3200)", "story"), ("?", "story")], d["pages"]
+# A label the answer garbled takes the label of the page sent in its place; a right one is kept.
+sent = ["[Aoba Q Madou] Joint Practice 1.1 - 001 (x3200)", "[Aoba Q Madou] Joint Practice 1.1 - 002 (x3200)",
+        "[Aoba Q Madou] Joint Practice 1.1 - 003 (x3200)"]
+got = fix_page_labels([{"page": "[Aoba"}, {"page": sent[1]}, {"page": "?"}, {"page": "extra"}], sent)
+assert [p["page"] for p in got] == [sent[0], sent[1], sent[2], "extra"], got
 try:
     parse_compact("I can't help with that.")
     raise SystemExit("refusal should not parse")
