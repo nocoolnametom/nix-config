@@ -185,9 +185,13 @@ class Tools:
                     out = io.BytesIO()
                     img.save(out, "JPEG", quality=quality, optimize=True)
                     raw = out.getvalue()
-                    if len(raw) <= max_bytes or quality <= 30:
+                    if len(raw) <= max_bytes:
+                        break
+                    if quality <= 30:
                         break
                     quality -= 15
+                if len(raw) > max_bytes:
+                    raise ValueError(f"image is {len(data)} bytes, over the {max_bytes}-byte vision limit and could not be compressed for it")
             return f"data:image/jpeg;base64,{base64.b64encode(raw).decode()}", "image/jpeg"
         except Exception as e:  # noqa: BLE001 - a missing PIL or unreadable image should not stop the batch
             log.warning("video_batch_files: could not compress image for vision: %s", e)
@@ -315,19 +319,27 @@ class Tools:
                             f, state["direction"], state["seconds"], request, user,
                             self.valves.prompt_model or (state.get("model_id") or ""),
                         )
-                        data_uri = f"data:{orig_ctype};base64,{base64.b64encode(orig_data).decode()}"
+                    except Exception as e:  # noqa: BLE001 - a definitively bad file stays failed
+                        state["files"][i].update({"status": "failed", "error": str(e), "last_error": str(e)})
+                        log.warning("video_batch_files: %s failed: %s", f["name"], e)
+                        continue
+                    data_uri = f"data:{orig_ctype};base64,{base64.b64encode(orig_data).decode()}"
+                    try:
                         job = await self._post(
                             base, headers, cookies, connection_model, prompt, state["seconds"],
                             data_uri, orig_ctype, name,
                         )
-                        state["files"][i].update({
-                            "status": "queued",
-                            "job_id": job["id"],
-                            "prompt": prompt,
-                        })
-                    except Exception as e:  # noqa: BLE001 - report it and go on with the rest
-                        state["files"][i].update({"status": "failed", "error": str(e)})
-                        log.warning("video_batch_files: %s failed: %s", f["name"], e)
+                    except Exception as e:  # noqa: BLE001 - transient: keep pending and retry next round
+                        state["files"][i].update({"last_error": str(e)})
+                        log.warning("video_batch_files: queueing %s failed (will retry): %s", f["name"], e)
+                        continue
+                    state["files"][i].update({
+                        "status": "queued",
+                        "job_id": job["id"],
+                        "prompt": prompt,
+                        "last_error": None,
+                        "queued_since": time.time(),
+                    })
 
                 _save_state(chat_id, state)
                 if not (pending_idx() or outstanding()):

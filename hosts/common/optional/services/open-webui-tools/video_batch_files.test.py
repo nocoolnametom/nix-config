@@ -11,6 +11,7 @@ import shutil
 import sys
 import tempfile
 import types
+import time
 import unittest
 from pathlib import Path
 
@@ -33,6 +34,7 @@ class FakeOpenWebUI:
         self.data_dir = tmp
         self.files = {}
         self.vision_calls = []
+        self.vision_fail = None
 
         class UserModel:
             def __init__(self, **kw):
@@ -62,6 +64,10 @@ class FakeOpenWebUI:
 
         async def generate_chat_completion(request, form_data, user):
             FakeOpenWebUI.current.vision_calls.append(form_data)
+            if FakeOpenWebUI.current.vision_fail == "raise":
+                raise RuntimeError("prompt model down")
+            if FakeOpenWebUI.current.vision_fail == "empty":
+                return {"choices": [{"message": {"content": ""}}]}
             return {"choices": [{"message": {"content": "scene text\n[1] motion"}}]}
 
         self.fake_utils_chat = _fake_module("open_webui.utils.chat", generate_chat_completion=generate_chat_completion)
@@ -291,6 +297,111 @@ class ToolTest(unittest.TestCase):
 
         asyncio.run(run())
         self.assertEqual(self.post_count, 2)
+
+
+
+    def test_queue_time_outage_leaves_pending_then_succeeds(self):
+        self.fake.add_file("f1", "a.png", created_at=1_700_000_100)
+        state = self._state_for(["f1"])
+
+        tools = self._make_tools()
+        orig_post = tools._post
+        fails_left = [3]
+        saw_last_error = []
+        orig_save = self.tool_mod._save_state
+
+        def recording_save(chat_id, st):
+            for f in st["files"]:
+                if f.get("last_error"):
+                    saw_last_error.append(f["last_error"])
+            return orig_save(chat_id, st)
+
+        async def flaky_post(base, headers, cookies, model, prompt, seconds, data_uri, ctype, filename):
+            if fails_left[0] > 0:
+                fails_left[0] -= 1
+                raise RuntimeError("video API down")
+            return await orig_post(base, headers, cookies, model, prompt, seconds, data_uri, ctype, filename)
+
+        tools._post = flaky_post
+        self.tool_mod._save_state = recording_save
+
+        self._run_batch(tools, state)
+
+        self.assertEqual(state["files"][0]["status"], "done")
+        self.assertTrue(saw_last_error, "transient queue-time failure was recorded for visibility")
+        self.assertEqual(state["files"][0].get("last_error"), None, "last_error cleared once the job queued")
+
+    def test_prompt_model_failure_still_fails(self):
+        self.fake.add_file("f1", "a.png", created_at=1_700_000_100)
+        state = self._state_for(["f1"])
+        self.fake.vision_fail = "raise"
+
+        tools = self._make_tools()
+        self._run_batch(tools, state)
+
+        self.assertEqual(state["files"][0]["status"], "failed")
+        self.assertIn("prompt model down", state["files"][0]["error"])
+        self.assertEqual(self.post_count, 0)
+
+    def test_overcap_vision_image_refused_without_pil(self):
+        self.fake.add_file("big", "big.png", size=3000)
+        state = self._state_for(["big"])
+
+        class FakeImage:
+            mode = "RGB"
+
+            def __init__(self):
+                self.size = (100, 100)
+
+            def convert(self, mode):
+                return self
+
+            def resize(self, dims, resample):
+                return self
+
+            def save(self, out, fmt, quality=85, optimize=True):
+                out.write(b"x" * (quality * 100))
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        fake_image_mod = types.SimpleNamespace(open=lambda data: FakeImage(), LANCZOS="LANCZOS")
+        fake_pil = _fake_module("PIL", Image=fake_image_mod)
+        fake_pil_image = _fake_module("PIL.Image", Image=fake_image_mod)
+        saved = {}
+        for name, mod in {"PIL": fake_pil, "PIL.Image": fake_pil_image}.items():
+            saved[name] = sys.modules.get(name)
+            sys.modules[name] = mod
+        self.saved_modules.update(saved)
+        orig_teardown_pop = {n: None for n in saved}
+        try:
+            tools = self._make_tools(vision_max_bytes=1000)
+            self._run_batch(tools, state)
+        finally:
+            for name, sv in saved.items():
+                if sv is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = sv
+            for name in saved:
+                self.saved_modules.pop(name, None)
+
+        self.assertEqual(state["files"][0]["status"], "failed")
+        self.assertIn("vision limit", state["files"][0]["error"])
+        self.assertEqual(self.post_count, 0)
+
+    def test_batch_past_24h_keeps_going(self):
+        self.fake.add_file("f1", "a.png", created_at=1_700_000_100)
+        state = self._state_for(["f1"])
+        state["created"] = int(time.time()) - 25 * 3600
+
+        tools = self._make_tools()
+        self._run_batch(tools, state)
+
+        self.assertEqual(state["files"][0]["status"], "done")
 
 
 if __name__ == "__main__":
