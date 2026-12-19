@@ -194,9 +194,9 @@ in
   #
   # The largest is 28.07 GiB (Dec 16, 08:29:39, pid 1966697); second is
   # 27.92 GiB (Dec 17, 07:43:51, pid 419983). 26G was below both — with the
-  # cap, those files would be killed on every pass. MemoryHigh=26G lets
-  # reclaim start ~2 GiB above the largest kill; MemoryMax=29G gives ~0.93
-  # GiB of headroom over the largest kill.
+  # cap, those files would be killed on every pass. MemoryHigh=28G keeps the soft cap just below the largest kill (28.07GiB,
+  # gentle reclaim under the cap); MemoryMax=29G gives ~0.93 GiB of headroom
+  # over the largest kill.
   #
   # Fit against the 57.9 GiB (62 GB) of memory with the pipelines serialised
   # by the shared lock (at most one encode at a time):
@@ -216,10 +216,10 @@ in
   # the column read as kB (5,663,485 bytes), and 5.4 GiB would leave the
   # fit at ~36 GiB — but with the real peak of 24.46 GiB (Dec 16, pid 6,411,105
   # pages) the fit above is what closes the gap.
-  services.nzbget-to-management.memoryHigh = "26G";
+  services.nzbget-to-management.memoryHigh = "28G";
   services.nzbget-to-management.memoryMax = "29G";
   services.nzbget-to-management.sharedLockPath = "/var/lib/video-transcode.lock";
-  services.stash-video-conversion.memoryHigh = "26G";
+  services.stash-video-conversion.memoryHigh = "28G";
   services.stash-video-conversion.memoryMax = "29G";
   services.stash-video-conversion.sharedLockPath = "/var/lib/video-transcode.lock";
 
