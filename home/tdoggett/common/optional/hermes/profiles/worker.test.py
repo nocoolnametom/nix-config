@@ -67,6 +67,11 @@ def fake_openai(model, effort):
     """The rejection logic of the fake OpenAI server: medium is rejected for
     the bill Qwen4 model (supported: low, high, xhigh), accepted everywhere
     else."""
+    allowed = {"low", "high", "xhigh"}
+    if model.startswith("bill.Qwen4"):
+        if effort not in allowed:
+            return 400, {"error": {"message": "invalid reasoning_effort"}}
+    # For other models, keep original behavior: reject medium only for Qwen4.
     if model.startswith("bill.Qwen4") and effort == "medium":
         return 400, {"error": {"message": "invalid reasoning_effort"}}
     return 200, {"ok": True, "reasoning_effort": effort}
