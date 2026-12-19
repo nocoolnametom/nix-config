@@ -999,7 +999,7 @@
         "rev": "3e4b0a35f37a1b05e1bcf61f56097ce549b00ec7",
         "shallow": true,
         "type": "git",
-        "url": "ssh://git@github.com/nocoolnametom/my-sd-models.git",
+        "url": "ssh://git@github.com/nocoolnametom/my-sd-models.git"
 
       },
       "original": {
