@@ -855,6 +855,7 @@ in
             XDG_STATE_HOME = "${cfg.stateDir}/.local/state";
             HERMES_GATEWAY_SCOPE = "--system";
             BOARD_ADVANCE_STATE = "${cfg.stateDir}/board-advance.log";
+            BOARD_ADVANCE_MAX_RUNNING = toString cfg.autoDispatch.maxRunning;
             BOARD_ADVANCE_MAX_ACTIONS_PER_RUN = toString cfg.autoDispatch.maxActionsPerRun;
             BOARD_ADVANCE_MAX_ACTIONS_PER_DAY = toString cfg.autoDispatch.maxActionsPerDay;
             BOARD_ADVANCE_PER_HOST_CAPS_JSON = builtins.toJSON cfg.autoDispatch.perHostCaps;

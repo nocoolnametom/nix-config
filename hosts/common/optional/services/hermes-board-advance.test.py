@@ -93,11 +93,11 @@ class Harness:
             "FAKE_DIR": str(directory),
             "BOARD_ADVANCE_STATE": str(directory / "board-advance.log"),
             "BOARD_ADVANCE_NTFY": "",
-            "MAX_RUNNING": "3",
-            "PER_HOST_CAPS_JSON": '{"barliman":2,"bill":1}',
-            "PROFILE_HOSTS_JSON": '{"worker":"barliman","retro":"bill"}',
-            "MAX_ACTIONS_PER_RUN": "3",
-            "MAX_ACTIONS_PER_DAY": "10",
+            "BOARD_ADVANCE_MAX_RUNNING": "3",
+            "BOARD_ADVANCE_PER_HOST_CAPS_JSON": '{"barliman":2,"bill":1}',
+            "BOARD_ADVANCE_PROFILE_HOSTS_JSON": '{"worker":"barliman","retro":"bill"}',
+            "BOARD_ADVANCE_MAX_ACTIONS_PER_RUN": "3",
+            "BOARD_ADVANCE_MAX_ACTIONS_PER_DAY": "10",
             "HOME": str(directory),
             "HERMES_HOME": str(directory / "hermes"),
             "USER": "test",
@@ -281,7 +281,7 @@ def main():
             running = make_card("t_run1", "running", "running card", "worker", priority=5)
             ready = make_card("t_global", "ready", "ready card", "worker", priority=6)
 
-            h = Harness(d, [running, ready], {"MAX_RUNNING": "1"})
+            h = Harness(d, [running, ready], {"BOARD_ADVANCE_MAX_RUNNING": "1"})
             h.state["dry_spawn"] = ["t_global"]
             r = h.run()
             state = json.loads(h.state_path.read_text())
@@ -325,7 +325,7 @@ def main():
             (repo2 / "g").write_text("dirty\n")
             card1 = make_card("t_b1", "ready", "b1", "worker", workspace_path=str(repo1))
             card2 = make_card("t_b2", "ready", "b2", "worker", workspace_path=str(repo2))
-            h = Harness(d, [card1, card2], {"MAX_ACTIONS_PER_RUN": "1"})
+            h = Harness(d, [card1, card2], {"BOARD_ADVANCE_MAX_ACTIONS_PER_RUN": "1"})
             h.state["dry_spawn"] = []
             r = h.run()
             state = json.loads(h.state_path.read_text())
@@ -391,6 +391,99 @@ def main():
             state = json.loads(h.state_path.read_text())
             check("duplicate held: not archived", "t_helddup" not in state["archived"])
 
+
+    def combined_caps_defaults_zero_scenario():
+        """bill running + 2 barliman + 1 barliman ready (default caps 2/1, global 3):
+        runs at the global cap and the barliman cap at the same time — 0 more."""
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            repo = d / "repo"
+            origin = init_repo(repo, "main", commits=1)
+            add_origin(repo, origin)
+            running_bill = make_card("t_0abc01", "running", "retro", "retro", model_override="bill.Qwen3.5-122B", priority=5)
+            running1 = make_card("t_0abc02", "running", "worker 1", "worker", priority=5)
+            running2 = make_card("t_0abc03", "running", "worker 2", "worker", priority=5)
+            ready = make_card("t_0abc04", "ready", "ready barliman", "worker", priority=6, workspace_path=str(repo))
+            h = Harness(d, [running_bill, running1, running2, ready])
+            h.state["dry_spawn"] = ["t_0abc04"]
+            r = h.run()
+            state = json.loads(h.state_path.read_text())
+            check("combined defaults: bill at cap + barliman at cap + global at cap: 0 dispatched",
+                  state.get("real_dispatch", 0) == 0, r.stdout.strip().splitlines()[-1] if r.stdout else "")
+
+    def combined_caps_exact_one_scenario():
+        """Same setup with per-host cap 3 and global 4: exactly 1 more dispatched."""
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            repo = d / "repo"
+            origin = init_repo(repo, "main", commits=1)
+            add_origin(repo, origin)
+            running_bill = make_card("t_0abc01", "running", "retro", "retro", model_override="bill.Qwen3.5-122B", priority=5)
+            running1 = make_card("t_0abc02", "running", "worker 1", "worker", priority=5)
+            running2 = make_card("t_0abc03", "running", "worker 2", "worker", priority=5)
+            ready = make_card("t_0abc04", "ready", "ready barliman", "worker", priority=6, workspace_path=str(repo))
+            h = Harness(d, [running_bill, running1, running2, ready],
+                        {"BOARD_ADVANCE_MAX_RUNNING": "4",
+                         "BOARD_ADVANCE_PER_HOST_CAPS_JSON": '{"barliman":3,"bill":1}'})
+            h.state["dry_spawn"] = ["t_0abc04"]
+            r = h.run()
+            state = json.loads(h.state_path.read_text())
+            check("combined caps (barliman 3, global 4): exactly 1 more dispatched",
+                  state.get("real_dispatch", 0) == 1, r.stdout.strip().splitlines()[-1] if r.stdout else "")
+
+    def per_day_budget_scenario():
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            repo = d / "repo"
+            origin = init_repo(repo, "main", commits=1)
+            add_origin(repo, origin)
+            today = __import__("datetime").datetime.now().strftime("%Y-%m-%d")
+            with open(d / "board-advance.log", "w") as f:
+                for i in range(10):
+                    f.write(f'{{"ts":"{today}T01:00:00Z","card":"t_x","action":"comment","reason":"r"}}\n')
+            card = make_card("t_0abc06", "ready", "day budget card", "worker", priority=6, workspace_path=str(repo))
+            h = Harness(d, [card])
+            h.state["dry_spawn"] = ["t_0abc06"]
+            r = h.run()
+            state = json.loads(h.state_path.read_text())
+            check("per-day budget: day full (10/10): no dispatch",
+                  state.get("real_dispatch", 0) == 0, r.stdout.strip().splitlines()[-1] if r.stdout else "")
+            check("per-day budget: day full: 0 comments", len(state["comments"]) == 0,
+                  f"comments={len(state['comments'])}")
+            check("per-day budget: no spurious priority-drift finding",
+                  "priority for t_0abc06" not in r.stdout, r.stdout.strip().splitlines()[-1] if r.stdout else "")
+
+    def duplicate_with_children_not_archived_scenario():
+        """A completed twin exists but the dup has children: never archived."""
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            completed = make_card("t_0abc08", "completed", "twin", "worker", workspace_path="/ws/yc")
+            dup = make_card("t_0abc07", "ready", "twin", "worker", workspace_path="/ws/yc",
+                            children=[{"id": "t_0abc09"}])
+            h = Harness(d, [completed, dup])
+            h.state["dry_spawn"] = []
+            r = h.run()
+            state = json.loads(h.state_path.read_text())
+            check("duplicate with children: not archived", "t_0abc07" not in state["archived"],
+                  json.dumps(state))
+
+    def tomorrow_word_not_hold_scenario():
+        """'tomorrow' mentions no human hold; the card dispatches."""
+        with tempfile.TemporaryDirectory() as td:
+            d = Path(td)
+            repo = d / "repo"
+            origin = init_repo(repo, "main", commits=1)
+            add_origin(repo, origin)
+            card = make_card("t_0abc05", "ready", "card", "worker", priority=6,
+                             workspace_path=str(repo),
+                             comments=[{"author": "lead", "body": "tomorrow should think about this"}])
+            h = Harness(d, [card])
+            h.state["dry_spawn"] = ["t_0abc05"]
+            r = h.run()
+            state = json.loads(h.state_path.read_text())
+            check("tomorrow mention: not a human hold (dispatches)",
+                  state.get("real_dispatch", 0) == 1, r.stdout.strip().splitlines()[-1] if r.stdout else "")
+
     ff_scenario()
     dirty_scenario()
     needs_reconcile_scenario()
@@ -403,6 +496,11 @@ def main():
     priority_reorder_comment_scenario()
     duplicate_scenario()
     duplicate_no_children_not_archived()
+    combined_caps_defaults_zero_scenario()
+    combined_caps_exact_one_scenario()
+    per_day_budget_scenario()
+    duplicate_with_children_not_archived_scenario()
+    tomorrow_word_not_hold_scenario()
 
     print()
     if failures:

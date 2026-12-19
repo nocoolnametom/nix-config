@@ -5,11 +5,11 @@
 #
 # Caps and mappings are injected by Nix (services.hermes-system.autoDispatch)
 # as environment variables, with defaults so the script is testable standalone:
-#   MAX_RUNNING          global cap on running cards (default 3)
-#   PER_HOST_CAPS_JSON  {"<host>": <cap>, ...} (default {"barliman":2,"bill":1})
-#   PROFILE_HOSTS_JSON  {"<profile>": "<host>", ...} (default: worker->barliman)
-#   MAX_ACTIONS_PER_RUN per-run action budget (default 3)
-#   MAX_ACTIONS_PER_DAY per-day action budget (default 10)
+#   BOARD_ADVANCE_MAX_RUNNING          global cap on running cards (default 3)
+#   BOARD_ADVANCE_PER_HOST_CAPS_JSON  {"<host>": <cap>, ...} (default {"barliman":2,"bill":1})
+#   BOARD_ADVANCE_PROFILE_HOSTS_JSON  {"<profile>": "<host>", ...} (default: worker->barliman)
+#   BOARD_ADVANCE_MAX_ACTIONS_PER_RUN per-run action budget (default 3)
+#   BOARD_ADVANCE_MAX_ACTIONS_PER_DAY per-day action budget (default 10)
 #   BOARD_ADVANCE_STATE log file for every action (default ~/.hermes/board-advance.log)
 #   BOARD_ADVANCE_NTFY  ntfy topic to page the owner on cap-reached findings (default: none)
 #
@@ -20,14 +20,14 @@
 # No merges, pushes, deploys, restarts, card creation or secrets anywhere.
 set -euo pipefail
 
-MAX_RUNNING="${MAX_RUNNING:-3}"
-MAX_ACTIONS_PER_RUN="${MAX_ACTIONS_PER_RUN:-3}"
-MAX_ACTIONS_PER_DAY="${MAX_ACTIONS_PER_DAY:-10}"
-if [ -z "${PER_HOST_CAPS_JSON:-}" ]; then
-	PER_HOST_CAPS_JSON='{"barliman":2,"bill":1}'
+BOARD_ADVANCE_MAX_RUNNING="${BOARD_ADVANCE_MAX_RUNNING:-3}"
+BOARD_ADVANCE_MAX_ACTIONS_PER_RUN="${BOARD_ADVANCE_MAX_ACTIONS_PER_RUN:-3}"
+BOARD_ADVANCE_MAX_ACTIONS_PER_DAY="${BOARD_ADVANCE_MAX_ACTIONS_PER_DAY:-10}"
+if [ -z "${BOARD_ADVANCE_PER_HOST_CAPS_JSON:-}" ]; then
+	BOARD_ADVANCE_PER_HOST_CAPS_JSON='{"barliman":2,"bill":1}'
 fi
-if [ -z "${PROFILE_HOSTS_JSON:-}" ]; then
-	PROFILE_HOSTS_JSON='{"worker":"barliman"}'
+if [ -z "${BOARD_ADVANCE_PROFILE_HOSTS_JSON:-}" ]; then
+	BOARD_ADVANCE_PROFILE_HOSTS_JSON='{"worker":"barliman"}'
 fi
 BOARD_ADVANCE_STATE="${BOARD_ADVANCE_STATE:-$HOME/.hermes/board-advance.log}"
 BOARD_ADVANCE_NTFY="${BOARD_ADVANCE_NTFY:-}"
@@ -64,7 +64,7 @@ day_actions() {
 		"$BOARD_ADVANCE_STATE" | jq -crs 'length'
 }
 budget_ok() {
-	[ "$actions" -lt "$MAX_ACTIONS_PER_RUN" ] && [ "$(day_actions)" -lt "$MAX_ACTIONS_PER_DAY" ]
+	[ "$actions" -lt "$BOARD_ADVANCE_MAX_ACTIONS_PER_RUN" ] && [ "$(day_actions)" -lt "$BOARD_ADVANCE_MAX_ACTIONS_PER_DAY" ]
 }
 
 page() {
@@ -105,7 +105,7 @@ safe_comment() {
 # host; an unmapped profile -> unknown (never guessed).
 host_of() {
 	local json="$1"
-	jq -r --argjson p "$PROFILE_HOSTS_JSON" '
+	jq -r --argjson p "$BOARD_ADVANCE_PROFILE_HOSTS_JSON" '
     if .model_override then
       ( .model_override
         | if startswith("bill.") then "bill"
@@ -124,7 +124,7 @@ human_hold() {
 	text=$(hermes kanban show "$id" --json 2>/dev/null |
 		jq -r '(.comments[]? | "\(.author // "") \(.body // "")"), (.events[]? | .reason // "")' \
 			2>/dev/null || true)
-	printf '%s' "$text" | grep -qiE 'tom|held|hold|blocked.?by.?tom'
+	printf '%s' "$text" | grep -qiE '\btom\b|held|hold|blocked.?by.?tom'
 }
 
 # ---- reclaim ----------------------------------------------------------------
@@ -179,7 +179,9 @@ drift=""
 new_priorities='{}'
 for id in $(jq -r '.[] | select(.status == "ready" or .status == "running" or .status == "blocked") | .id' <<<"$board"); do
 	prio=$(jq -r --arg id "$id" '.[] | select(.id == $id) | .priority // 0' <<<"$board")
-	old=$(jq -r --arg id "$id" '.[$id] // -1' <<<"$priorities_state")
+	old=$(jq -r --arg id "$id" '.[$id] // -1' <<<"${priorities_state:-'{}'}" 2>/dev/null || true)
+	old="${old:--1}"
+
 	if [ "$old" != "-1" ] && [ "$old" != "$prio" ]; then
 		comments=$(hermes kanban show "$id" --json | jq -r '.comments[]?.body // empty')
 		if ! grep -qiE "reorder|priority|queue" <<<"$comments"; then
@@ -234,7 +236,7 @@ done
 # that set before the real run; a mismatch refuses and pages.
 running_cards=$(jq -c '[.[] | select(.status == "running")]' <<<"$board")
 running_count=$(jq 'length' <<<"$running_cards")
-running_by_host=$(jq -c --argjson p "$PROFILE_HOSTS_JSON" '[.[] | {id: .id, host: (if .model_override then (if .model_override|startswith("bill.") then "bill" elif ( .model_override|startswith("barliman.") or contains("Inkling") ) then "barliman" else "unknown" end) else (.assignee as $a | $p[$a] // "unknown") end)}]' <<<"$running_cards")
+running_by_host=$(jq -c --argjson p "$BOARD_ADVANCE_PROFILE_HOSTS_JSON" '[.[] | {id: .id, host: (if .model_override then (if .model_override|startswith("bill.") then "bill" elif ( .model_override|startswith("barliman.") or contains("Inkling") ) then "barliman" else "unknown" end) else (.assignee as $a | $p[$a] // "unknown") end)}]' <<<"$running_cards")
 
 allowed_ids=()
 while IFS=$'\t' read -r id; do
@@ -251,7 +253,7 @@ while IFS=$'\t' read -r id; do
 			"board-advance: no model-host mapping for this card — not dispatched; add a model/profile row to the declared mapping." || true
 		continue
 	fi
-	cap=$(jq --arg h "$host" --argjson c "$PER_HOST_CAPS_JSON" '$c[$h] // 0' <<<"{}")
+	cap=$(jq --arg h "$host" --argjson c "$BOARD_ADVANCE_PER_HOST_CAPS_JSON" '$c[$h] // 0' <<<"{}")
 	used=$(jq --arg h "$host" '[.[] | select(.host == $h)] | length' <<<"$running_by_host")
 	if [ "$used" -ge "$cap" ]; then
 		echo "hermes-board-advance: $id: $host at cap ($used/$cap); not dispatched"
@@ -265,7 +267,7 @@ done < <(jq -r '.[] | select(.status == "ready") | .id' <<<"$board")
 findings=""
 dispatched_ids=""
 allowed_count=${#allowed_ids[@]}
-global_free=$((MAX_RUNNING - running_count))
+global_free=$((BOARD_ADVANCE_MAX_RUNNING - running_count))
 if [ "$allowed_count" -gt 0 ] && [ "$global_free" -gt 0 ]; then
 	n=$((allowed_count < global_free ? allowed_count : global_free))
 	dry=$(hermes kanban dispatch --dry-run --max "$n" || true)
