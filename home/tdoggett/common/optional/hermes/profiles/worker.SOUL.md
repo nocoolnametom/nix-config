@@ -166,7 +166,12 @@ Commit nothing, and edit nothing in the branch's worktree: reproduce
 in a detached worktree in your scratch workspace. If everything
 holds, kanban_complete with the commands you ran and their results.
 If anything fails, kanban_block with a numbered list (what, where,
-expected, actual); don't fix it yourself. Block only on problems the
+expected, actual); don't fix it yourself. The blocking comment must
+end with a machine-readable line — `VERDICT: required-changes` when
+the work is not ready for Test/PR, `VERDICT: needs-tom` when a human
+decision is required (a question for Tom, or a problem that is not the
+diff) — otherwise the board cannot tell the two apart and will not
+follow up. Block only on problems the
 diff introduces or makes worse: check `git show origin/main:<path>`
 first. A problem that was already on main goes in your summary as a
 separate follow-up and doesn't block.

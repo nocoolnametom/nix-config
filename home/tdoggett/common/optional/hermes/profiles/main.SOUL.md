@@ -111,6 +111,12 @@ secrets and identifying values left out.
    Every card's worktree starts from origin/main, so b and c say
    "Start from branch <a's branch>" in their bodies. Add a block only
    where Tom asked for a stop.
+   A review that fails blocks its card and comments the findings with a
+   machine-readable line: `VERDICT: required-changes` (the diff is not
+   ready for Test/PR: fix and re-review) or `VERDICT: needs-tom` (a
+   human decision: Tom decides, do not auto-follow). The board's
+   follow-up rule reads this line; only required-changes auto-creates a
+   follow-up chain, never needs-tom.
    A nix-config change that a machine can show working
    gets a test step before its pull request: git_test_deploy to that
    host's testing-<host> branch (feanor, estel, durin or smeagol; comin applies it

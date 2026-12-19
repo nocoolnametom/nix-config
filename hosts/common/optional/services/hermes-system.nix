@@ -100,6 +100,14 @@ let
     ];
     text = builtins.readFile ./hermes-board-resume.sh;
   };
+  boardFollowUp = pkgs.writeShellApplication {
+    name = "hermes-board-follow-up";
+    runtimeInputs = [
+      pkgs.jq
+      svc.package
+    ];
+    text = builtins.readFile ./hermes-board-follow-up.sh;
+  };
   scratchEnvArgs = lib.concatStringsSep " " (lib.mapAttrsToList (n: v: "${n}=${v}") scratchEnv);
 
   # The user's sops templates, rendered again by the system's sops-nix for
@@ -461,6 +469,17 @@ in
           card runs again with the comment in view, without anyone having to
           unblock it by hand. A later comment by Hermes itself keeps the card
           blocked. Empty: blocked cards wait for `hermes kanban unblock`.
+        '';
+      };
+      reviewGraceMinutes = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 10;
+        description = ''
+          How long a review card must stay blocked before the follow-up rule
+          creates a follow-up chain for it: the operator gets this window to
+          answer first. The follow-up rule runs after hermes-board-resume, so
+          a card a person has answered is already resumed and never followed
+          up.
         '';
       };
     };
@@ -865,6 +884,14 @@ in
             # dispatch below can start them. Its failure must not stop dispatch.
             ${lib.getExe boardResume} ${lib.escapeShellArgs cfg.autoDispatch.resumeOnCommentFrom} \
               || echo "board-advance: resuming answered cards failed" >&2
+
+            # A required-changes review that is not a human decision gets a
+            # follow-up chain, not a stall: the old review stays blocked as
+            # the record. After the resume steps, so a person who answered
+            # is not double-handled. Its failure must not stop dispatch.
+            ${lib.getExe boardFollowUp} --grace-minutes ${toString cfg.autoDispatch.reviewGraceMinutes} \
+              ${lib.escapeShellArgs cfg.autoDispatch.resumeOnCommentFrom} \
+              || echo "board-advance: follow-up rule failed" >&2
 
             # Every time, even with the board full or nothing ready: dispatch is
             # also what notices a "running" card whose worker died (crashed,
