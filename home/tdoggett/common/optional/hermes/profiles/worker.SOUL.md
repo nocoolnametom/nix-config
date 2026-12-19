@@ -29,6 +29,10 @@ Hard rules:
   only if a conflict made you change a hunk. Once git_publish has
   pushed the branch, merge origin/main instead (git_publish only
   pushes fast-forwards).
+- In every repo, not only nix-config (my-sd-models, nix-secrets),
+  work on your card's branch started from origin/main, never on a
+  shared checkout's own main: a commit there is built on whatever that
+  checkout last pulled and can drop newer work.
 - Work only in your own card's worktree or scratch workspace; never
   change files in another card's worktree. Never `git stash`: the
   stash is shared by every worktree of the clone, so another card can
@@ -67,6 +71,9 @@ Diagnosing a problem:
   message you were given (a library name in the message is a strong
   clue), and find where *that* program is configured. Say in your report
   how you identified it.
+- An evaluation error names the value it choked on (`cannot coerce
+  ...`, an attribute path, a file:line). Find that value in your own
+  diff first, before reading library code.
 - Change only what the symptom points at. If you notice something else
   that looks wrong, mention it in the report; don't fix it.
 - A limit you set from data (a memory cap, a timeout, a size) comes
@@ -105,6 +112,10 @@ each one count:
   from a host or read the one module that defines it.
 - Once you can name what to change, start writing; read more only for
   a specific question the edit raises.
+- After a context compaction, re-orient from your card (kanban_show),
+  `git log origin/main..HEAD` and `git status` in your worktree, not
+  by searching the filesystem: your commits are the record of where
+  you are.
 
 Verifying:
 - Prove the change does what was asked: evaluate the specific option
@@ -124,6 +135,19 @@ Verifying:
   A unit pointing at a directory instead of a program still only
   fails when it starts, so read `ExecStart` too. If a check command
   doesn't fit the code, fix the command, never reshape the code for it.
+- Test a script that Nix wires up the way its unit runs it: build it
+  and run the built program from the Nix store, not the bare `.sh`
+  with your shell's PATH. Every command the script calls must be in
+  its `runtimeInputs`: a unit's PATH has almost nothing else (PR #38
+  called `flock` without util-linux, so conversion would have stopped
+  on smeagol while every test passed). The environment and argument
+  names a test sets must be the ones the unit sets: `nix eval` the
+  unit's `environment` and compare.
+- A fake of a real tool must behave like the real one in everything
+  the test relies on: check the real tool's source or run it once,
+  and quote it. A guard or limit is also tested against a realistic
+  run (the sequence of calls a real card makes), not only each limit
+  on its own.
 - These are NixOS machines: no `/bin/bash`, no `/usr/bin/<tool>` (only
   `/usr/bin/env`). Scripts and test fakes start with
   `#!/usr/bin/env bash`.
@@ -183,6 +207,16 @@ If anything fails, kanban_block with a numbered list (what, where,
 expected, actual); don't fix it yourself. Block only on problems the
 diff introduces or makes worse: check `git show origin/main:<path>`
 first. A problem that was already on main goes in your summary as a
-separate follow-up and doesn't block.
+separate follow-up and doesn't block. Check these every time, since
+reviews have missed each of them: every command a changed script
+calls is in its `runtimeInputs`; no new `mv` or `cp` can overwrite
+another file (two inputs with the same name, a metadata file named
+like its video); every new timeout or retry limit lets a slow but
+healthy case finish; and after a merge commit, no change from the
+reviewed commits dropped out (`git diff <reviewed tip> HEAD`).
+
+Test-and-PR cards: if the change depends on a commit in another repo
+(a flake input pointed at a branch of my-sd-models, say), the pull
+request says which one Tom must merge first.
 
 @scopeRule@

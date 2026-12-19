@@ -22,6 +22,22 @@ larger budget (EXTRA_WORK_FALLBACK_BUDGET, default 60) with the same
 reminders but no edit blocking, since the plugin can't tell whether every
 part of the task is done. Either way the run ends in a report.
 
+Two reminders ride on tool results in every phase (2026-12-19: the SOUL's
+prose rules for both were ignored by every card that needed them):
+
+  commit  After EXTRA_WORK_COMMIT_EVERY file writes (default 10) with no
+          `git commit`, and every as many writes after: commit now, as wip
+          if tests still fail. t_98629718 lost a crashed run's session and
+          then sat 1.5 h on ~1700 uncommitted lines.
+  reading On a card that must change files (Implement / Follow-up / Fix /
+          Review follow-up / Merge conflicts), EXTRA_WORK_READ_LIMIT tool
+          calls (default 30) without writing any file, and every 15 after:
+          start writing, or comment the plan and start its first step.
+          t_fba0d811 read for 85 minutes before writing.
+
+A write is a patch/write_file, or a terminal command that writes a file
+(sed -i, a redirect to a path outside /tmp, write_text, tee, git apply).
+
 State lives in this process, per session; nothing is written to disk.
 """
 
@@ -84,6 +100,24 @@ def _int_env(name: str, default: int) -> int:
         return default
 
 
+COMMIT_EVERY = _int_env("EXTRA_WORK_COMMIT_EVERY", 10)
+READ_LIMIT = _int_env("EXTRA_WORK_READ_LIMIT", 30)
+READ_REMIND_EVERY = 15
+
+# Terminal commands that write a file. A redirect counts unless it goes to
+# /dev/null, /tmp or another descriptor (2>&1).
+WRITE_PATTERNS = (
+    re.compile(r"\bsed\s+(?:-\w*\s+)*-i"),
+    re.compile(r"\bperl\s+-\w*i"),
+    re.compile(r"(?<![0-9&>])>>?\s*(?!/dev/null|/tmp/|&)[\w./~$\"'-]"),
+    re.compile(r"\bwrite_(?:text|bytes)\("),
+    re.compile(r"\btee\s+(?:-a\s+)?(?!/dev/null|/tmp/)[\w./~$\"'-]"),
+    re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?apply\b"),
+)
+COMMIT_PATTERN = re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?commit\b")
+# Cards whose job is to change files; reviews and test-and-PR cards mostly read and run.
+WRITING_CARD = re.compile(r"^# Kanban task \S+: (?:Implement|Follow-up|Fix|Review follow-up|Merge conflicts)\b", re.M)
+
 FIXING_BUDGET = _int_env("EXTRA_WORK_FIXING_BUDGET", 150)
 BUDGET = _int_env("EXTRA_WORK_BUDGET", 25)
 FALLBACK_BUDGET = _int_env("EXTRA_WORK_FALLBACK_BUDGET", 60)
@@ -127,6 +161,10 @@ def _state(session_id: str) -> dict[str, Any]:
             "final_sent": False,
             # Hosts this session test-deployed to with git_test_deploy.
             "deployed_hosts": [],
+            # Commit and reading reminders (see the module docstring).
+            "writes_since_commit": 0,
+            "wrote": False,
+            "calls_without_write": 0,
         },
     )
 
@@ -338,6 +376,46 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "
     return None
 
 
+def _is_write(tool_name: str, args: Any) -> bool:
+    if tool_name in EDIT_TOOLS:
+        return True
+    if tool_name != "terminal" or not isinstance(args, dict):
+        return False
+    command = str(args.get("command", ""))
+    return any(pattern.search(command) for pattern in WRITE_PATTERNS)
+
+
+def _habit_note(tool_name: str, args: Any, succeeded: bool, state: dict[str, Any]) -> str:
+    """The commit and reading reminders for this tool result, or ""."""
+    if tool_name.startswith("kanban_") or tool_name == "fix_done" or state["phase"] == "closed":
+        return ""
+    command = str(args.get("command", "")) if tool_name == "terminal" and isinstance(args, dict) else ""
+    if succeeded and COMMIT_PATTERN.search(command):
+        state["writes_since_commit"] = 0
+    if succeeded and _is_write(tool_name, args):
+        state["wrote"] = True
+        state["writes_since_commit"] += 1
+        n = state["writes_since_commit"]
+        if n >= COMMIT_EVERY and n % COMMIT_EVERY == 0:
+            return (
+                f"[commit reminder] {n} file writes since your last commit. Commit now on your card's "
+                "branch, as `wip: <what>` if tests still fail: a crash, a restart or a context "
+                "compaction loses everything that isn't committed."
+            )
+        return ""
+    if state["wrote"] or not WRITING_CARD.search(state["task"]):
+        return ""
+    state["calls_without_write"] += 1
+    n = state["calls_without_write"]
+    if n >= READ_LIMIT and (n - READ_LIMIT) % READ_REMIND_EVERY == 0:
+        return (
+            f"[reading budget] {n} tool calls and no file changed yet. If you can name what to change, "
+            "start writing it now. If you can't, write your plan in a card comment (kanban_comment) and "
+            "start its first step: more reading rarely settles it."
+        )
+    return ""
+
+
 def _on_transform_tool_result(
     tool_name: str = "", args: Any = None, result: Any = None, session_id: str = "", status: str = "", **_: Any
 ) -> Optional[str]:
@@ -394,6 +472,8 @@ def _on_transform_tool_result(
                 + unfinished + "\n" + _summary(state)
             )
 
+    habit = _habit_note(tool_name, args, succeeded, state)
+    note = "\n\n".join(n for n in (note, habit) if n)
     if not note or not isinstance(result, str):
         return None
     return result + "\n\n" + note

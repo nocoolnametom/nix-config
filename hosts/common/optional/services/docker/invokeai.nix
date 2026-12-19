@@ -58,7 +58,7 @@ in
 {
   imports = [
     # This module depends on arion for Docker Compose management
-    inputs.arion.nixosModules.arion
+    ./arion.nix
   ];
 
   options.services.invokeai = with types; {
