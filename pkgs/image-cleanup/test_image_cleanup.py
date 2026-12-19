@@ -52,7 +52,7 @@ def make_compressed_itxt_chunk(keyword, text):
 
 def make_jpeg(width=4, height=3):
     soi = b"\xff\xd8"
-    jfif = b"\xff\xe0" + struct.pack(">H", 16) + b"JFIF\x00" + b"\x10\x00\x01\x00\x00\x01\x00\x01\x00\x00"
+    jfif = b"\xff\xe0" + struct.pack(">H", 15) + b"JFIF\x00" + b"\x10\x00\x01\x00\x00\x01\x00\x01\x00\x00"
     sof = (b"\xff\xc0" + struct.pack(">H", 17) + b"\x08"
            + struct.pack(">HH", height, width)
            + b"\x03\x01\x11\x00\x02\x11\x00\x03\x11\x00" + b"\x00\x00\x00")
@@ -73,6 +73,27 @@ def write_file(path, content):
         path.write_bytes(content)
     else:
         path.write_text(content, encoding="utf-8")
+
+
+def _localhost_reachable():
+    """Probe: 127.0.0.1 may be refused entirely in sandboxes (no loopback)."""
+    try:
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        s.listen(1)
+        port = s.getsockname()[1]
+        c = socket.socket()
+        c.settimeout(0.5)
+        c.connect(("127.0.0.1", port))
+        c.close()
+        s.close()
+        return True
+    except Exception:
+        return False
+
+
+_LOCALHOST_OK = _localhost_reachable()
+LO = unittest.skipUnless(_LOCALHOST_OK, "localhost connections unavailable in this sandbox")
 
 
 def free_port():
@@ -149,6 +170,19 @@ class FakeStashHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+
+def wait_for_server(port, timeout=5.0):
+    import time as _time
+    from urllib import request as _urlrequest
+    deadline = _time.time() + timeout
+    while _time.time() < deadline:
+        try:
+            with _urlrequest.urlopen(f"http://127.0.0.1:{port}/", timeout=1) as resp:
+                return
+        except Exception:
+            _time.sleep(0.05)
+    raise RuntimeError(f"fake server on port {port} never came up")
 
 
 def serve_in_thread(handler, port):
@@ -333,10 +367,12 @@ class TestManifestPNG(TmpImageTest):
 
 
 class TestManifestInvokeAI(TmpImageTest):
+    @LO
     def test_invokeai_annotation(self):
         png = self.write_png("img.png", 4, 4, [make_text_chunk("prompt", comfyui_prompt_json("from png"))])
         port = free_port()
         server = serve_in_thread(FakeInvokeAIHandler, port)
+        wait_for_server(port)
         self.addCleanup(server.shutdown)
         os.environ["FAKE_INVOKEAI_PATH"] = str(png)
         out = self.outdir / "manifest.csv"
@@ -368,10 +404,12 @@ class TestManifestInvokeAI(TmpImageTest):
 
 
 class TestManifestStash(TmpImageTest):
+    @LO
     def test_stash_annotation(self):
         png = self.write_png("img.png", 4, 4)
         port = free_port()
         server = serve_in_thread(FakeStashHandler, port)
+        wait_for_server(port)
         self.addCleanup(server.shutdown)
         os.environ["FAKE_STASH_PATH"] = str(png)
         os.environ["IMAGE_CLEANUP_TEST_KEY"] = "test-key"
@@ -423,7 +461,7 @@ class FakeManifestTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
 
     def write_manifest(self, rows):
-        out = self.outdir / "manifest.csv"
+        out = self.tmp / "manifest.csv"
         out.parent.mkdir(parents=True, exist_ok=True)
         import csv as _csv
         with open(out, "w", newline="", encoding="utf-8") as fh:
@@ -556,6 +594,7 @@ class TestReviewGrouping(FakeManifestTest):
         self.assertEqual(list(parsed[0].keys()), ["path", "sha256", "source", "id", "action"])
         self.assertEqual([p["action"] for p in parsed], ["delete"] * 3)
 
+    @LO
     def test_serve_confinement(self):
         img = self.tmp / "img.png"
         img.write_bytes(b"png\x00")
