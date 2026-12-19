@@ -323,7 +323,7 @@ class Tools:
                         break
                     f = state["files"][i]
                     try:
-                        prompt, orig_data, orig_ctype, name = await self._prompt_for(
+                        prompt, data_uri, ctype, name = await self._prompt_for(
                             f, state["direction"], state["seconds"], request, user,
                             self.valves.prompt_model or (state.get("model_id") or ""),
                         )
@@ -340,12 +340,27 @@ class Tools:
                             cookies,
                             connection_model,
                             prompt,
-                            seconds,
+                            state["seconds"],
                             data_uri,
                             ctype,
                             name,
                         )
-                    except aiohttp.ClientResponseError as e:
+                    except Exception as e:
+                        # If it's an HTTP error with a status, handle permanent errors
+                        status_code = getattr(e, 'status', None)
+                        if status_code in (400, 404):
+                            state["files"][i].update({
+                                "status": "failed",
+                                "error": f"Permanent error {status_code}: {getattr(e, 'message', str(e))}",
+                                "last_error": str(e),
+                            })
+                            log.warning("video_batch_files: permanent error for %s: %s", f["name"], e)
+                            continue
+                        else:
+                            # Transient errors – keep pending for retry
+                            state["files"][i].update({"last_error": str(e)})
+                            log.warning("video_batch_files: queueing %s failed (will retry): %s", f["name"], e)
+                            continue
                         # Permanent errors should fail the file
                         if e.status in (400, 404):
                             state["files"][i].update({
