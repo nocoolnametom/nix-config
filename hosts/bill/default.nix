@@ -136,19 +136,25 @@
     enableVllm = false; # llama.cpp only, as on barliman (see there)
 
     lemonade.settings = {
-      # Two chat models at a time (per model type: audio models don't count).
-      # Was 3 until 2026-12-08: the Hermes 27B, Qwen4-35B Q8 and the Unbound
-      # Q6 loaded together left the OS too little of the 188 GB. The kernel
-      # thrashed for ~20 min at a time (journald missed its watchdog, every
-      # llama-server stalled, in-flight requests dropped) until idle eviction
-      # killed the models. Pressure eviction below never fired.
+      # One large model (122B or 35B) at a time, for every client. Was 2: the
+      # Hermes 27B and the Qwen4-35B Q8 loaded together left the OS too little
+      # of the 188 GB (the kernel thrashed for ~20 min; llama-server stalled,
+      # in-flight requests dropped), and a 35B loading behind the 122B + pinned
+      # Clef OOM-killed the llama-server within a second of starting.
+      # Clef (decision model) is no longer pinned or preloaded: it is declared
+      # and downloaded, and its on-demand load is subject to this cap like any
+      # other model, so a load behind the 122B must wait/evict rather than run
+      # beside it. Verified here is only evaluation (the setting evaluates to
+      # 1 and no lemonade-preload is declared); how Lemonade actually treats an
+      # on-demand Clef load against max_loaded_models = 1 is not verified
+      # offline and is left to live bill.
       #
       # Untested, but they might also help with this kind of stall:
       #  * a lower auto_evict_threshold_pct (e.g. 0.75). It may measure GPU
       #    memory, not system RAM, so it may not help at all.
       #  * a smaller hardware.amdUnifiedMemory.gpuMemoryGiB (above), leaving
       #    the OS more than ~20 GiB. Caps the largest models' context.
-      max_loaded_models = 2;
+      max_loaded_models = 1;
       auto_evict = true;
       auto_evict_threshold_pct = 0.90;
       # nix-amd-ai seeds 0 ("no cutoff" for llama.cpp requests), but the Gufo
