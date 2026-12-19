@@ -16,6 +16,12 @@
 
 .PHONY: help check check-fast check-eval fmt ship
 
+# NIX_SECRETS_PATH (set for the sandboxed agent-worker, which can't download):
+# take the nix-secrets input from that local checkout instead of the locked
+# revision, which an older branch may pin to one the store doesn't have.
+# nix-config-eval-all reads the same variable.
+NIX_DEVELOP := nix develop $(if $(NIX_SECRETS_PATH),--override-input nix-secrets path:$(NIX_SECRETS_PATH))
+
 # Auto-derive the per-system `eval-*` hook IDs so `check-fast`/`check` skip
 # the serial pre-commit eval-* hooks (we run them in parallel via
 # nix-config-eval-all instead). Tracks added/removed hosts automatically.
@@ -38,16 +44,16 @@ help:
 check: check-fast check-eval
 
 check-fast:
-	SKIP="$(SLOW_HOOKS)" nix develop -c pre-commit run --hook-stage pre-push --all-files
+	SKIP="$(SLOW_HOOKS)" $(NIX_DEVELOP) -c pre-commit run --hook-stage pre-push --all-files
 
 # Parallel eval of every nixos + darwin configuration. See shell.nix
 # (`nix-config-eval-all`) for the runner.
 check-eval:
-	nix develop -c nix-config-eval-all
+	$(NIX_DEVELOP) -c nix-config-eval-all
 
 fmt:
 	nix fmt -- .
-	-nix develop -c pre-commit run --hook-stage pre-push --all-files shfmt
+	-$(NIX_DEVELOP) -c pre-commit run --hook-stage pre-push --all-files shfmt
 
 # "It's good, ship it": the manual pre-push hook. jj still has no hook support
 # (jj-vcs/jj#405), so this chains what would otherwise be typed by hand and stops

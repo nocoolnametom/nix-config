@@ -27,7 +27,7 @@ let
   gid = 1000;
 in
 {
-  imports = [ inputs.arion.nixosModules.arion ];
+  imports = [ ./arion.nix ];
 
   options.services.open-resume = {
     port = lib.mkOption {

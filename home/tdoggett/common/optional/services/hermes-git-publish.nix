@@ -14,12 +14,17 @@
 #      `repos`, and only a branch starting with `branchPrefix` or a card
 #      branch Hermes named (`projectBranchPrefixes`) (so never the
 #      default branch);
+#    - runs the tests in the directories the branch changes, on the worker
+#      at the branch tip, and refuses a branch that breaks one
+#      (hermes-branch-tests.sh);
 #    - pulls the branch's commits out of the sandbox as a git bundle over the
 #      worker SSH login (the sandbox gets nothing back);
 #    - pushes them without --force (a branch that diverged on GitHub is
 #      refused) using a one-hour token of the GitHub App
 #      (configVars.github.app, key in sops), never the user's own keys;
-#    - opens a pull request, or reports the open one for that branch.
+#    - opens a pull request, or reports the open one for that branch, and
+#      (copilotReview) asks Copilot to review a new one with the owner's
+#      token (hermes-copilot-review.sh).
 #
 #  With --test-host (the `git_test_deploy` tool) it instead pushes the branch
 #  to `testing-<host>` for comin to apply with `nixos-rebuild test`: only for
@@ -69,6 +74,18 @@ let
     worker.home
   ]
   ++ lib.optional systemMode osConfig.services.hermes-system.projects.root;
+
+  # Requests Copilot's review of a new pull request with the owner's token
+  # (copilotReview); the App's own request is silently ignored by GitHub.
+  copilotReview = pkgs.writeShellApplication {
+    name = "hermes-copilot-review";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.curl
+      pkgs.jq
+    ];
+    text = builtins.readFile ./hermes-copilot-review.sh;
+  };
 
   publish = pkgs.writeShellApplication {
     name = "hermes-git-publish";
@@ -243,6 +260,21 @@ let
         exit 0
       fi
 
+      # The tests next to what the branch changes, run on the worker at the
+      # branch tip (hermes-branch-tests.sh). A test the branch breaks stops
+      # the push; one already failing on the merge base is only reported. A
+      # card's "all checks pass" covered check-fast/check-eval, which run no
+      # test file (2026-12-19: PR #31's follow-up pushed 8 failing scenarios).
+      if tests_out=$(in_worker "bash -s -- '$repo_path' '$tip' 'refs/remotes/origin/$base'" <${./hermes-branch-tests.sh} 2>&1); then
+        tests_summary=$(tail -n 1 <<<"$tests_out")
+      else
+        tests_rc=$?
+        [ "$tests_rc" -ne 1 ] \
+          || fail "a test next to the files '$branch' changes fails at ''${tip:0:8} (and passes on the merge base, or is new). Fix it, commit, and publish again; this is not a reason to block for the human. Output (run on the worker, from a clean export of the branch):
+      $tests_out"
+        tests_summary="Tests: could not be run ($(tail -n 1 <<<"$tests_out")); nothing was checked"
+      fi
+
       mirror=$state/repos/''${slug//\//__}.git
       [ -d "$mirror" ] || git init -q --bare "$mirror"
       git -C "$mirror" fetch -q "$remote" "+refs/heads/$base:refs/remotes/origin/$base" \
@@ -302,6 +334,7 @@ let
         fi
         echo "$(git -C "$mirror" rev-parse "refs/publish/$branch") $branch" >"$holder"
         sha=$(git -C "$mirror" rev-parse --short "refs/publish/$branch")
+        echo "$tests_summary."
         echo "Pushed '$branch' ($sha, $ahead commit(s) on top of main) to $testing. comin on $test_host applies it within a few minutes with nixos-rebuild test (a reboot, or the daily reset of $testing to main, undoes it). Verify on the host over SSH: \`journalctl -u comin --since -30min | grep -E 'commit $sha|deployment ended|error'\` must show the commit deployed without error, then check the change itself. Nothing is merged: open the pull request with git_publish when the test passes."
         exit 0
       fi
@@ -346,8 +379,8 @@ let
            | .profile = (.profile // (if $profile == "" then null else $profile end))
            | .created = (.created // $now)' >"$f.tmp" && mv "$f.tmp" "$f"
       }
-      note=""
-      [ -n "$dirty" ] && note=" Uncommitted changes in the clone were not published."
+      note=" $tests_summary."
+      [ -n "$dirty" ] && note="$note Uncommitted changes in the clone were not published."
       if [ -n "$existing" ]; then
         track "$(jq -r .number <<<"$existing")" "$(jq -r .html_url <<<"$existing")"
         assign_pr "$(jq -r .number <<<"$existing")"
@@ -362,6 +395,9 @@ let
         || fail "pushed $branch, but opening the pull request failed: $(jq -r '.message // .' <<<"$response" 2>/dev/null | head -3)"
       track "$(jq -r .number <<<"$response")" "$(jq -r .html_url <<<"$response")"
       assign_pr "$(jq -r .number <<<"$response")"
+      ${lib.optionalString cfg.copilotReview.enable ''
+        note="$note $(${lib.getExe copilotReview} ${lib.escapeShellArg cfg.copilotReview.tokenFile} "$slug" "$(jq -r .number <<<"$response")")"
+      ''}
       echo "$pushed and opened $(jq -r .html_url <<<"$response").$note${lib.optionalString cfg.prWatch.enable " Review comments (from ${lib.concatStringsSep ", " cfg.prWatch.reviewers}) come back to the board as a follow-up card about ${toString cfg.prWatch.quietMinutes} minutes after the last push; nothing to wait for here."}"
     '';
   };
@@ -782,8 +818,11 @@ in
       };
       priority = lib.mkOption {
         type = lib.types.int;
-        default = 10;
-        description = "Priority of the conflict and review follow-up cards. Above ordinary work, so a pull request waiting on its rework is dealt with before new cards start.";
+        # Was 10, meant as "high", but the dispatcher starts the highest number
+        # first and the foreman gives its cards 50-99 (up to 880): on 2026-12-19
+        # the follow-ups for PRs #31-#36 and #38 waited hours behind new work.
+        default = 1000;
+        description = "Priority of the conflict and review follow-up cards (the dispatcher starts higher numbers first). Above ordinary work, so a pull request waiting on its rework is dealt with before new cards start.";
       };
       maxRounds = lib.mkOption {
         type = lib.types.ints.positive;
@@ -806,6 +845,30 @@ in
         default = prWatch;
         defaultText = lib.literalMD "the `hermes-pr-watch` script";
         description = "The watch script.";
+      };
+    };
+    copilotReview = {
+      enable = lib.mkEnableOption ''
+        asking GitHub Copilot to review each pull request git_publish opens.
+        The request uses the repository owner's own token (`tokenSecret`),
+        because GitHub silently ignores one from the App, and the owner's
+        "request Copilot review" ruleset skips App-opened pull requests.
+        Best effort: a failed request never fails the publish; the review
+        effort follows the owner's Copilot settings'';
+      tokenSecret = lib.mkOption {
+        type = lib.types.str;
+        default = "homelab/hermes/github-copilot-review-token";
+        description = "sops key holding the owner's GitHub token (fine-grained, Pull requests: read and write on `repos`).";
+      };
+      tokenFile = lib.mkOption {
+        type = lib.types.str;
+        default =
+          if systemMode then
+            osConfig.sops.secrets.${cfg.copilotReview.tokenSecret}.path
+          else
+            config.sops.secrets.${cfg.copilotReview.tokenSecret}.path;
+        defaultText = lib.literalExpression "the decrypted tokenSecret (the system's copy when services.hermes-system is on)";
+        description = "Path of the token at run time.";
       };
     };
     assignees = lib.mkOption {
@@ -862,7 +925,12 @@ in
 
   config = lib.mkIf cfg.enable {
     # In system mode hermes-system.nix decrypts the key for the service user.
-    sops.secrets = lib.mkIf (!systemMode) { ${cfg.appKeySecret} = { }; };
+    sops.secrets = lib.mkIf (!systemMode) (
+      {
+        ${cfg.appKeySecret} = { };
+      }
+      // lib.optionalAttrs cfg.copilotReview.enable { ${cfg.copilotReview.tokenSecret} = { }; }
+    );
 
     services.hermes-agent.hermesHomeFiles = lib.mkMerge (
       map (

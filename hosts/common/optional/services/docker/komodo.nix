@@ -47,7 +47,7 @@ let
 in
 {
   imports = [
-    inputs.arion.nixosModules.arion
+    ./arion.nix
     ../komodo-periphery.nix # this host's own agent
   ];
 

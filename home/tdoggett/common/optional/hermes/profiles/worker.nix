@@ -57,8 +57,12 @@ in
             ssh_host = "127.0.0.1";
             ssh_user = osConfig.services.agent-worker.user;
             ssh_key = agentWorkerKey;
-            # Path on the worker's side; the clone is made there by hand.
-            cwd = "${osConfig.services.agent-worker.home}/nix-config";
+            # No `cwd` on purpose. Hermes's kanban dispatcher sets TERMINAL_CWD
+            # to the card's worktree, but an explicit terminal.cwd here would
+            # override it: until 2026-12-19 it pointed at a shared clone in
+            # the worker's home, so every card's relative paths (patch,
+            # write_file, terminal) landed in that one clone, not the card's
+            # worktree. Without a card the ssh backend starts in `~`.
           };
           approvals.mode = "off";
           memory.provider = if hindsightEnabled then "hindsight" else "";
@@ -129,6 +133,17 @@ in
           # time than is left. It counts GPU waits too, so it sits well above what
           # the extra-work-budget plugin's tool-call caps normally allow.
           agent.run_budget_seconds = 28800;
+
+          # How long one compaction may take in total before Hermes gives up on
+          # it. This changes neither how often compaction happens nor what it
+          # keeps; only the time allowed. The default 600 s is too short here:
+          # after a cache miss, re-reading ~98k tokens takes ~200 s on Inkling,
+          # then the summary decodes at 7-12 tok/s (far slower when both slots
+          # are busy). t_98629718 crashed on 2026-12-19 with "Context
+          # compression timed out". The no-progress limit
+          # (context_timeout_seconds) stays at its default, so a stuck
+          # compaction still fails early.
+          compression.context_total_ceiling_seconds = 2400;
         };
 
     # Each rule below answers a failure seen in the PLAN.md evaluation runs

@@ -111,5 +111,90 @@ class RemoteGuard(unittest.TestCase):
         self.assertIsNone(run("ssh-keygen -l -f key.pub", "s"))
 
 
+OK = json.dumps({"output": "", "exit_code": 0})
+
+
+def tool(name, args, session="h", result=OK):
+    """One call through both hooks, as Hermes makes it; returns the result text."""
+    ewb._on_pre_tool_call(name, args, session_id=session)
+    out = ewb._on_transform_tool_result(name, args, result, session_id=session)
+    return out if out is not None else result
+
+
+def task(title, session="h"):
+    ewb._on_pre_llm_call(session_id=session, user_message=f"# Kanban task t_1: {title}\n\nBody")
+
+
+class CommitReminder(unittest.TestCase):
+    """2026-12-19: t_98629718 and t_fba0d811 ignored the SOUL's commit-at-every-
+    milestone rule and sat on 5 files / ~1700 lines uncommitted for over an
+    hour, after one of them had already lost a run to a crash."""
+
+    def setUp(self):
+        ewb._sessions.clear()
+        task("Implement: something")
+
+    def write(self, i):
+        return tool("patch", {"path": f"f{i}.py"})
+
+    def test_reminds_after_ten_writes_without_a_commit(self):
+        notes = [self.write(i) for i in range(1, 11)]
+        self.assertNotIn("[commit reminder]", "".join(notes[:9]))
+        self.assertIn("[commit reminder] 10 file writes", notes[9])
+
+    def test_a_commit_resets_the_count(self):
+        for i in range(9):
+            self.write(i)
+        tool("terminal", {"command": "git -C /w commit -am 'wip: x'"})
+        self.assertNotIn("[commit reminder]", self.write(10))
+
+    def test_a_failed_commit_does_not_reset(self):
+        for i in range(9):
+            self.write(i)
+        tool("terminal", {"command": "git commit -am x"}, result=json.dumps({"output": "hook failed", "exit_code": 1}))
+        self.assertIn("[commit reminder]", self.write(10))
+
+    def test_shell_writes_count(self):
+        for cmd in ("sed -i 's/a/b/' f.nix", "cat > f.sh <<'EOF'\nx\nEOF", "python3 - <<'EOF'\nPath('f').write_text('x')\nEOF",
+                    "echo x >> notes.md", "git apply fix.patch", "printf x | tee out.txt"):
+            self.assertTrue(ewb._is_write("terminal", {"command": cmd}), cmd)
+
+    def test_reads_and_scratch_redirects_dont_count(self):
+        for cmd in ("grep -rn foo . 2>&1 | head", "nix build .#x > /dev/null", "make check-eval > /tmp/eval.log 2>&1",
+                    "git diff --stat", "cat flake.nix", "[ $a -gt 1 ] && echo y"):
+            self.assertFalse(ewb._is_write("terminal", {"command": cmd}), cmd)
+
+
+class ReadingReminder(unittest.TestCase):
+    """2026-12-19: t_fba0d811 read for 60 + 25 minutes without changing a file,
+    though its SOUL says to start writing once it can name the change."""
+
+    def setUp(self):
+        ewb._sessions.clear()
+
+    def reads(self, n):
+        return [tool("read_file", {"path": f"f{i}"}) for i in range(n)]
+
+    def test_writing_card_reminded_at_the_limit_then_every_fifteen(self):
+        task("Implement: something")
+        notes = self.reads(45)
+        hits = [i + 1 for i, n in enumerate(notes) if "[reading budget]" in n]
+        self.assertEqual(hits, [30, 45])
+        # kanban_comment without task_id fails in a worker session (t_18de1297, 11:03).
+        self.assertIn("task_id t_1)", notes[29])
+
+    def test_no_reminder_once_a_file_was_written(self):
+        task("Follow-up: something")
+        self.reads(5)
+        tool("write_file", {"path": "x"})
+        self.assertFalse(any("[reading budget]" in n for n in self.reads(40)))
+
+    def test_review_cards_are_left_alone(self):
+        for title in ("Review: something", "Test and PR: something"):
+            ewb._sessions.clear()
+            task(title)
+            self.assertFalse(any("[reading budget]" in n for n in self.reads(40)), title)
+
+
 if __name__ == "__main__":
     sys.exit(unittest.main())

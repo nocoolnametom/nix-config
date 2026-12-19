@@ -284,6 +284,11 @@ in
     "estel"
   ];
   services.agent-worker.targetKeySecret = "homelab/agent-worker/ssh-key";
+  # The worker can't download, and a card branch older than main pins a
+  # nix-secrets revision the store doesn't have, so `make check-*` failed in
+  # it. The Makefile and nix-config-eval-all take the input from this clone
+  # instead (hermes-projects-sync keeps it fast-forwarded to origin/main).
+  services.agent-worker.sessionVariables.NIX_SECRETS_PATH = "${config.services.hermes-system.projects.root}/nix-secrets";
   # Hermes as the system `hermes` service instead of a user service in my
   # account (PLAN.md, Phase 6). State moved once with
   # `sudo hermes-migrate-to-system` (see the module's header); setting this

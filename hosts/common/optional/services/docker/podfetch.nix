@@ -51,7 +51,7 @@ let
   envFile = config.sops.templates."podfetch.env".path;
 in
 {
-  imports = [ inputs.arion.nixosModules.arion ];
+  imports = [ ./arion.nix ];
 
   options.services.podfetch = {
     podcastsDir = lib.mkOption {

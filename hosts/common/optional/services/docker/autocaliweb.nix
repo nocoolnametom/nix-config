@@ -46,7 +46,7 @@ let
   gid = config.users.groups.${cfg.group}.gid;
 in
 {
-  imports = [ inputs.arion.nixosModules.arion ];
+  imports = [ ./arion.nix ];
 
   options.services.autocaliweb = {
     libraryDir = lib.mkOption {

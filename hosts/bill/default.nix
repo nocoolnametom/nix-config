@@ -178,7 +178,13 @@
   # home/tdoggett/common/optional/hermes (billContextLength); keep the two equal.
   hardware.amd-npu.lemonade.recipeOptions = {
     "builtin.Qwen3.5-122B-A10B-MTP-GGUF".ctx_size = 131072;
-    "builtin.gpt-oss-120b-mxfp-GGUF".ctx_size = 131072;
+    # Hermes's worker model (billWorkerContextLength): two cards at once,
+    # each up to 131072, sharing one cache (Lemonade's default is one
+    # request at a time, so the second card would wait for the first).
+    "builtin.gpt-oss-120b-mxfp-GGUF" = {
+      ctx_size = 262144;
+      llamacpp_args = "--flash-attn on --parallel 2 --kv-unified";
+    };
     # Qwen4-35B-A3B: native 1M context, but 256K is a good default.
     # With 168 GiB GPU memory and ~60 GB for Q8_0 weights, 256K context
     # (~5.4 GB cache) leaves plenty of room. Can expand on-demand for

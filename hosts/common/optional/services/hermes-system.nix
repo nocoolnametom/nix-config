@@ -199,6 +199,50 @@ let
     }
   );
 
+  # The build team's shells (agent-worker) can't download, so a flake's
+  # inputs must already be in the store; the system keeps only its own
+  # lock's (agent-worker.nix, system.extraDependencies). A card branch older
+  # than main pins older revisions (2026-12-19: nix-secrets, every
+  # `make check-*` on a PR follow-up failed). This fetches each clone's and
+  # worktree's locked inputs as the service user, who has network and the
+  # private repos' deploy keys. Only flake.nix and flake.lock are copied (no
+  # input of this flake is a relative path). A lock done in the last 6 hours
+  # is skipped; the nightly GC may delete what isn't the system's, so after
+  # that it is fetched again. A lock that can't be fetched (a revision gone
+  # from GitHub, a stale narHash in an abandoned card's worktree) is logged
+  # and retried after the same 6 hours, without failing the unit.
+  worktreeInputs = pkgs.writeShellApplication {
+    name = "hermes-worktree-inputs";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.findutils
+      pkgs.git
+      pkgs.openssh
+      config.nix.package
+    ];
+    text = ''
+      done_dir=${cfg.stateDir}/.cache/hermes-worktree-inputs
+      mkdir -p "$done_dir"
+      find "$done_dir" -type f -mmin +360 -delete
+      shopt -s nullglob
+      for lock in ${cfg.projects.root}/*/flake.lock ${cfg.projects.root}/*/.worktrees/*/flake.lock; do
+        dir=''${lock%/flake.lock}
+        [ -f "$dir/flake.nix" ] || continue
+        sum=$(cat "$dir/flake.nix" "$lock" | sha256sum | cut -d' ' -f1)
+        [ -e "$done_dir/$sum" ] && continue
+        tmp=$(mktemp -d)
+        cp "$dir/flake.nix" "$lock" "$tmp/"
+        if out=$(nix flake archive --no-write-lock-file "path:$tmp" 2>&1); then
+          echo "hermes-worktree-inputs: $dir: inputs in the store"
+        else
+          echo "hermes-worktree-inputs: $dir: could not fetch its inputs: $(tail -n 3 <<<"$out")" >&2
+        fi
+        touch "$done_dir/$sum"
+        rm -rf "$tmp"
+      done
+    '';
+  };
+
   projectsSync = pkgs.writeShellApplication {
     name = "hermes-projects-sync";
     runtimeInputs = [
@@ -691,6 +735,10 @@ in
           // lib.optionalAttrs (cfg.github.appId != null) {
             ${cfg.github.appKeySecret}.owner = user;
           }
+          # git_publish's Copilot review request (hermes-git-publish.nix).
+          // lib.optionalAttrs (hmUser.services.hermes-git-publish.copilotReview.enable or false) {
+            ${hmUser.services.hermes-git-publish.copilotReview.tokenSecret}.owner = user;
+          }
           // lib.mapAttrs' (_: secret: lib.nameValuePair secret { owner = user; }) cfg.github.deployKeys;
         sops.templates = lib.mapAttrs' (
           kind: name:
@@ -1036,6 +1084,30 @@ in
           timerConfig = {
             OnActiveSec = "5min";
             OnUnitActiveSec = "15min";
+          };
+        };
+
+        # See worktreeInputs above. Often, so a new card's worktree has its
+        # inputs before the card's first `make check-*`.
+        systemd.services.hermes-worktree-inputs = {
+          description = "Fetch the flake inputs Hermes's clones and card worktrees pin, for the offline build team";
+          wants = [ "network-online.target" ];
+          after = [ "network-online.target" ];
+          environment.HOME = cfg.stateDir;
+          serviceConfig = {
+            Type = "oneshot";
+            User = user;
+            Group = cfg.projects.group;
+            UMask = "0007";
+            ExecStart = lib.getExe worktreeInputs;
+          };
+        };
+        systemd.timers.hermes-worktree-inputs = {
+          description = "Fetch the flake inputs Hermes's card worktrees pin";
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnActiveSec = "2min";
+            OnUnitActiveSec = "3min";
           };
         };
       })
