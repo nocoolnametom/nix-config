@@ -180,6 +180,8 @@ class ReadingReminder(unittest.TestCase):
         notes = self.reads(45)
         hits = [i + 1 for i, n in enumerate(notes) if "[reading budget]" in n]
         self.assertEqual(hits, [30, 45])
+        # kanban_comment without task_id fails in a worker session (t_18de1297, 11:03).
+        self.assertIn("task_id t_1)", notes[29])
 
     def test_no_reminder_once_a_file_was_written(self):
         task("Follow-up: something")

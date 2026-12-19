@@ -116,7 +116,7 @@ WRITE_PATTERNS = (
 )
 COMMIT_PATTERN = re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?commit\b")
 # Cards whose job is to change files; reviews and test-and-PR cards mostly read and run.
-WRITING_CARD = re.compile(r"^# Kanban task \S+: (?:Implement|Follow-up|Fix|Review follow-up|Merge conflicts)\b", re.M)
+WRITING_CARD = re.compile(r"^# Kanban task (\S+): (?:Implement|Follow-up|Fix|Review follow-up|Merge conflicts)\b", re.M)
 
 FIXING_BUDGET = _int_env("EXTRA_WORK_FIXING_BUDGET", 150)
 BUDGET = _int_env("EXTRA_WORK_BUDGET", 25)
@@ -408,10 +408,11 @@ def _habit_note(tool_name: str, args: Any, succeeded: bool, state: dict[str, Any
     state["calls_without_write"] += 1
     n = state["calls_without_write"]
     if n >= READ_LIMIT and (n - READ_LIMIT) % READ_REMIND_EVERY == 0:
+        card = WRITING_CARD.search(state["task"]).group(1)
         return (
             f"[reading budget] {n} tool calls and no file changed yet. If you can name what to change, "
-            "start writing it now. If you can't, write your plan in a card comment (kanban_comment) and "
-            "start its first step: more reading rarely settles it."
+            f"start writing it now. If you can't, write your plan in a card comment "
+            f"(kanban_comment with task_id {card}) and start its first step: more reading rarely settles it."
         )
     return ""
 
