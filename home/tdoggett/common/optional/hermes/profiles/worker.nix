@@ -1,5 +1,10 @@
 # The "worker" Hermes profile (its SOUL is worker.SOUL.md beside this file).
 # Shared values come from ../default.nix as the `hermes` module argument.
+#
+# Trial command (after merge): try the worker on bill's Qwen4-35B-A3B with
+#   hermes -p worker -m bill.Qwen4-35B-A3B-Q8_0-GGUF -q "<a small task>"
+# (the per-model reasoning_effort override is in config below; the main
+# profile and the worker's Inkling default keep the previous levels).
 {
   pkgs,
   lib,
@@ -124,6 +129,15 @@ in
           # How long a request may go without a token before Hermes gives up
           # and retries (cardStaleTimeout, shared with lab and researcher).
           agent.local_stream_stale_timeout = cardStaleTimeout;
+          # bill's Qwen4-35B-A3B rejects reasoning_effort=medium (400;
+          # supported: low, high, xhigh). The worker config otherwise inherits
+          # the "medium" default, so trial the worker on bill's Qwen4 with a
+          # per-model override. "high" is Unsloth's default for the model; use
+          # "low" if it is too slow. Only the worker profile carries this:
+          # the default Inkling model keeps the previous level.
+          agent.reasoning_overrides = {
+            "bill.Qwen4-35B-A3B-Q8_0-GGUF" = "high";
+          };
           # Last-resort backstop under that deadline: at 80% of 8 h Hermes tells the
           # worker to stop and deliver, and past it a model request gets no more
           # time than is left. It counts GPU waits too, so it sits well above what
