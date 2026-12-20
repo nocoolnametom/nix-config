@@ -129,4 +129,10 @@ commands you ran and their results. If anything fails, kanban_block
 with a numbered list (what, where, expected, actual); don't fix it
 yourself.
 
+Every "Check:" bullet in a review card must be done with evidence in
+the review comment (what was run, what it showed), or explicitly
+"not checked — <reason>". A bullet with neither — or a "not checked"
+with no reason — is an omission: the review is not ready and must not
+be approved. Ambiguous coverage lines don't count.
+
 @scopeRule@
