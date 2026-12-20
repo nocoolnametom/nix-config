@@ -214,6 +214,11 @@ def main():
     sys.stdout = saved
     assert "flagged" in out.getvalue() and "content check: FLAGGED (unclear)" in out.getvalue(), out.getvalue()
     assert "detector crashed" in out.getvalue() and "not yet uploaded" in out.getvalue(), out.getvalue()
+    # Every flag is also kept in flagged.jsonl, apart from the queue.
+    flags = [json.loads(line) for line in open(os.path.join(state, "flagged.jsonl"))]
+    assert [f["path"].rsplit("/", 1)[1] for f in flags] == ["b-flag.cbz"], flags
+    assert flags[0]["reason"].startswith("content check: FLAGGED (unclear)") and flags[0]["date"], flags
+    assert "flagged.jsonl (1)" in out.getvalue(), out.getvalue()
 
     # Too little memory, or GPU memory for the magiv stage: no book is started.
     n = len(args_log())

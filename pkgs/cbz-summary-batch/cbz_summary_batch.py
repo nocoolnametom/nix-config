@@ -30,7 +30,8 @@ the config says: it uploads nothing, neither what earlier runs left nor its own.
 Exit codes of build-cbz-summary (see its guard.py):
   3   the content check flagged the book: nothing about it is kept (its JSON, work folder, copy and
       sidecars, here and in the library, are deleted); its path and the reason are recorded with
-      status "flagged", and the magiv stage skips it
+      status "flagged", and the magiv stage skips it. Every flag is also added to
+      state_dir/flagged.jsonl (date, path, reason), which keeps it after the book is queued again
   75  low memory: the book stays queued and this run stops with 75 too, for systemd to start
       it again later
 Any other failure counts an attempt; after 3 the book is "failed" (in that stage).
@@ -433,6 +434,9 @@ def process(db, remote, mirror, cfg, path):
                 os.remove(jpath)
             mirror.forget(path)
             mirror.push(path, theirs)
+            # Kept apart from the queue, for review: a book queued again keeps its entry.
+            with open(os.path.join(state, "flagged.jsonl"), "a") as f:
+                f.write(json.dumps({"date": now(), "path": path, "reason": why}, ensure_ascii=False) + "\n")
             return "flagged", why
         if r.returncode:
             return failure(r)
@@ -457,7 +461,7 @@ def process(db, remote, mirror, cfg, path):
                 os.remove(p)
 
 
-def show_status(db):
+def show_status(db, state):
     for col, title in (("magiv", "magiv stage"), ("status", "screenplay stage")):
         print(f"{title}:")
         for status, n in db.execute(f"SELECT {col}, count(*) FROM books GROUP BY 1 ORDER BY 2 DESC"):
@@ -467,6 +471,11 @@ def show_status(db):
     for path, note in db.execute("SELECT path, note FROM books WHERE status IN ('flagged', 'failed') "
                                  "UNION ALL SELECT path, magiv_note FROM books WHERE magiv = 'failed' ORDER BY 1"):
         print(f"  {path}\n      {note}")
+    flags = os.path.join(state, "flagged.jsonl")
+    if os.path.exists(flags):
+        with open(flags) as f:
+            n = sum(1 for _ in f)
+        print(f"every flag so far, books queued again included: {flags} ({n})")
 
 
 def move_root(db, old, new):
@@ -502,7 +511,7 @@ def main(argv=None):
     os.makedirs(state, exist_ok=True)
     db = open_db(state)
     if a.status:
-        show_status(db)
+        show_status(db, state)
         return 0
     if a.move_root:
         move_root(db, *a.move_root)
