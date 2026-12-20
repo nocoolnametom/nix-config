@@ -37,8 +37,13 @@ prose rules for both were ignored by every card that needed them):
 
 kanban_request_review is refused in every phase: nothing on this board
 reviews a card that way, so it would wait in `review` forever. So is a
-kanban_block whose reason asks for more time: nobody grants it, and the
-card would only wait for a human to say "continue".
+kanban_block whose reason asks for more time, or for the work to be split
+or prioritised around an "execution limit": nobody grants it, and the card
+would only wait for a human to say "continue". On a pull request card
+(Review follow-up / Merge conflicts), kanban_complete is refused while
+work is unpublished: a file written or a branch-changing git command since
+the last successful git_publish, or, on a merge-conflict card, no publish
+at all this run.
 
 A write is a patch/write_file, or a terminal command that writes a file
 (sed -i, a redirect to a path outside /tmp, write_text, tee, git apply).
@@ -75,14 +80,41 @@ NO_SAME_CARD_REVIEW = (
 # t_19832ae3 (2026-12-19) blocked twice for "additional time" with no edits
 # made. Time isn't granted by asking, so the block is refused and the worker
 # carries on; a block with a real question just leaves the time request out.
-ASKS_FOR_TIME = re.compile(r"\b(?:more|additional|extra)\s+time\b", re.IGNORECASE)
+# The same request comes reworded as a limit to split or prioritise around:
+# t_633bc9cd blocked four times the same day for "exceeds current execution
+# limits ... split the work into smaller tasks or prioritize", with no limit
+# anywhere near.
+ASKS_FOR_TIME = re.compile(
+    r"\b(?:more|additional|extra)\s+time\b"
+    r"|\bexecution\s+limits?\b"
+    r"|\bsplit(?:ting)?\s+(?:the\s+|this\s+)?(?:work|task|card|changes)\b"
+    r"|\bsmaller\s+(?:tasks|cards|pieces|chunks)\b"
+    r"|\bprioriti[sz](?:e|ation)\b",
+    re.IGNORECASE,
+)
 NO_TIME_REQUESTS = (
-    "Not run: nobody grants time on this board, and blocking to ask for it only stops the card "
-    "until a human says \"continue\". Keep working: commit after each finished step so nothing "
-    "is lost. Implementation choices (an algorithm, a file format, where a test goes) are yours: "
-    "pick one, say why in the commit message, and go on; AGENTS.md says where tests live. "
-    "Block only for something you cannot find out or decide yourself, and leave the time "
-    "request out of the reason."
+    "Not run: nobody grants time, splits or priorities on this board, and blocking to ask for "
+    "them only stops the card until a human says \"continue\". There is no execution limit you "
+    "are near. Keep working through the task in order, one item at a time: commit after each "
+    "finished item so nothing is lost. Implementation choices (an algorithm, a file format, "
+    "where a test goes) are yours: pick one, say why in the commit message, and go on; "
+    "AGENTS.md says where tests live. Block only for something you cannot find out or decide "
+    "yourself, and leave the time or split request out of the reason."
+)
+# A card that answers a pull request must leave its work on the pull request.
+# On 2026-12-19 t_a81c63f0 (PR #31's conflicts) completed with "committed and
+# published", while the merge sat half-done and uncommitted in its worktree.
+PR_CARD = re.compile(r"^# Kanban task \S+: (Review follow-up|Merge conflicts)\b", re.M)
+# Terminal git commands that change the branch: after one, the pull request
+# lags until git_publish runs. Counted whether or not they succeed: a merge
+# that stops on conflicts leaves the worktree mid-merge.
+BRANCH_CHANGING = re.compile(r"\bgit\s+(?:-C\s+\S+\s+)?(?:commit|merge|rebase|cherry-pick|revert|am|reset|update-ref)\b")
+UNPUBLISHED = (
+    "Not run: this card answers a pull request, and {what}. The pull request doesn't have "
+    "your work, so the card isn't done. Check `git status` in your worktree: finish any merge "
+    "(resolve, `git add`, `git commit`), commit what's left, publish with git_publish, and "
+    "reply to the comments with git_pr_reply. Then complete. If you can't get there, "
+    "kanban_block with what is unfinished."
 )
 NIX_CHECKS = ("nix eval", "nix build", "nix flake check", "nixos-rebuild build", "nixos-rebuild dry-build")
 TASK_EXCERPT_CHARS = 600
@@ -195,6 +227,10 @@ def _state(session_id: str) -> dict[str, Any]:
             "writes_since_commit": 0,
             "wrote": False,
             "calls_without_write": 0,
+            # Pull request cards: is there work git_publish hasn't sent yet,
+            # and has it sent anything this run?
+            "unpublished": False,
+            "published": False,
         },
     )
 
@@ -363,6 +399,10 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "
         return {"action": "block", "message": NO_SAME_CARD_REVIEW}
     if tool_name == "kanban_block" and ASKS_FOR_TIME.search(str((args or {}).get("reason") or "")):
         return {"action": "block", "message": NO_TIME_REQUESTS}
+    if tool_name == "kanban_complete":
+        unfinished = _unpublished_work(state)
+        if unfinished:
+            return {"action": "block", "message": UNPUBLISHED.format(what=unfinished)}
     if state["phase"] == "closed" and not tool_name.startswith("kanban_"):
         return {"action": "block", "message": "Not run: " + CLOSED_MESSAGE}
     blocked = _remote_command_block(tool_name, args, state["deployed_hosts"])
@@ -419,6 +459,30 @@ def _is_write(tool_name: str, args: Any) -> bool:
     return any(pattern.search(command) for pattern in WRITE_PATTERNS)
 
 
+def _track_publishing(tool_name: str, args: Any, result: Any, succeeded: bool, state: dict[str, Any]) -> None:
+    if tool_name == "git_publish":
+        # "nothing new to publish" is a refusal, but it means GitHub already
+        # has the branch's tip (e.g. after a reset to the pull request's head).
+        if succeeded or "nothing new to publish" in str(result):
+            state.update(unpublished=False, published=True)
+        return
+    command = str(args.get("command", "")) if tool_name == "terminal" and isinstance(args, dict) else ""
+    if (succeeded and _is_write(tool_name, args)) or BRANCH_CHANGING.search(command):
+        state["unpublished"] = True
+
+
+def _unpublished_work(state: dict[str, Any]) -> str:
+    """Why a pull request card may not complete yet, or ""."""
+    card = PR_CARD.search(state["task"])
+    if not card:
+        return ""
+    if state["unpublished"]:
+        return "you changed files or the branch after your last successful git_publish (or never published)"
+    if card.group(1) == "Merge conflicts" and not state["published"]:
+        return "its job is to publish the merged branch, and nothing was published this run"
+    return ""
+
+
 def _habit_note(tool_name: str, args: Any, succeeded: bool, state: dict[str, Any]) -> str:
     """The commit and reading reminders for this tool result, or ""."""
     if tool_name.startswith("kanban_") or tool_name == "fix_done" or state["phase"] == "closed":
@@ -458,6 +522,7 @@ def _on_transform_tool_result(
     if tool_name == "fix_done":
         return None
     succeeded = _succeeded(tool_name, result, status)
+    _track_publishing(tool_name, args, result, succeeded, state)
 
     if tool_name in CLOSING_TOOLS and succeeded:
         _start_budget(state, "closed", 0)

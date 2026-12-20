@@ -83,9 +83,80 @@ class NoTimeRequests(unittest.TestCase):
             self.assertEqual(out["action"], "block", reason)
             self.assertIn("Keep working", out["message"])
 
+    def test_split_or_prioritise_request_refused(self):
+        # t_633bc9cd's four blocks on 2026-12-19, reworded each time.
+        for reason in (
+            "This exceeds the current execution limits. Requesting a split of the work into smaller incremental tasks.",
+            "Implementing all changes exceeds current execution limits. I need guidance on prioritization or splitting the work into smaller tasks.",
+            "Need clarification on priority: the review comments cannot all be implemented. Please specify which subset should be addressed first or split the work into smaller tasks.",
+            "Too many extensive review comments, exceeding current execution limits. Need task split or prioritization of specific comments.",
+        ):
+            out = self.block(reason)
+            self.assertEqual(out["action"], "block", reason)
+            self.assertIn("no execution limit", out["message"])
+
     def test_real_question_allowed(self):
         self.assertIsNone(self.block("The PR asks for a secret value; which sops key should hold it?"))
         self.assertIsNone(self.block("Timeout: nix eval exceeded the time limit on bill"))
+        self.assertIsNone(self.block("Comment 4989238099 asks for absolute paths, comment 4989238138 for relative ones; which wins?"))
+
+
+class PullRequestCardMustPublish(unittest.TestCase):
+    """2026-12-19: t_a81c63f0 (PR #31's conflicts) completed with "committed and
+    published to PR #31"; the merge was half-done and nothing was pushed."""
+
+    def setUp(self):
+        ewb._sessions.clear()
+
+    def complete(self):
+        return ewb._on_pre_tool_call("kanban_complete", {"summary": "done"}, session_id="h")
+
+    def test_merge_card_must_publish(self):
+        task("Merge conflicts: nocoolnametom/nix-config#31 (round 1)")
+        # The merge stops on a conflict (exit 1) and is never finished.
+        tool("terminal", {"command": "git -C /w merge origin/main"}, result=json.dumps({"output": "CONFLICT", "exit_code": 1}))
+        out = self.complete()
+        self.assertEqual(out["action"], "block")
+        self.assertIn("git_publish", out["message"])
+
+    def test_merge_card_with_nothing_published_refused(self):
+        task("Merge conflicts + review comments: nocoolnametom/nix-config#31 (round 2)")
+        self.assertEqual(self.complete()["action"], "block")
+
+    def test_publish_then_complete_allowed(self):
+        task("Merge conflicts: nocoolnametom/nix-config#35 (round 1)")
+        tool("terminal", {"command": "git merge origin/main"})
+        tool("terminal", {"command": "git commit --no-edit"})
+        tool("git_publish", {"branch": "b"})
+        self.assertIsNone(self.complete())
+
+    def test_edit_after_publish_refused(self):
+        task("Review follow-up: nocoolnametom/nix-config#40 (round 1)")
+        tool("git_publish", {"branch": "b"})
+        tool("patch", {"path": "/w/x.py"})
+        self.assertEqual(self.complete()["action"], "block")
+
+    def test_failed_publish_does_not_count(self):
+        task("Review follow-up: nocoolnametom/nix-config#40 (round 1)")
+        tool("patch", {"path": "/w/x.py"})
+        tool("git_publish", {"branch": "b"}, result=json.dumps({"error": "git_publish refused: a test fails"}))
+        self.assertEqual(self.complete()["action"], "block")
+
+    def test_nothing_new_to_publish_counts_as_published(self):
+        task("Review follow-up: nocoolnametom/nix-config#40 (round 1)")
+        tool("terminal", {"command": "git reset --hard 0db0a692"})
+        tool("git_publish", {"branch": "b"}, result=json.dumps({"error": "git_publish refused: nothing new to publish: 'b' is already at 0db0a692"}))
+        self.assertIsNone(self.complete())
+
+    def test_follow_up_answering_without_changes_allowed(self):
+        task("Review follow-up: nocoolnametom/nix-config#33 (round 2)")
+        tool("read_file", {"path": "/w/x.py"})
+        self.assertIsNone(self.complete())
+
+    def test_other_cards_untouched(self):
+        task("Implement: something")
+        tool("patch", {"path": "/w/x.py"})
+        self.assertIsNone(self.complete())
 
 
 class ClosedCard(unittest.TestCase):

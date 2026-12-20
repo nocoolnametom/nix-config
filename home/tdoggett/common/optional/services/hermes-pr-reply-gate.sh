@@ -35,3 +35,42 @@ reply_gate() {
 	fi
 	return 0
 }
+
+# reply_file_gate: does an inline reply describe a change the pull request has?
+#
+# On 2026-12-19 PR #39's follow-up answered four comments on
+# hermes-board-follow-up.sh with "fixed (commit 7772b5c)"; that commit touched
+# only hermes-board-watch.nix. A reply to an inline comment passes when a
+# commit since the comment changed the commented file, or a file the comment
+# names (Copilot often asks for the change elsewhere: "add it to the system
+# unit in hosts/.../hermes-system.nix"). A reply that changes nothing says so
+# up front with "No change:".
+#
+#   reply_file_gate REPLY PATH COMMENT CHANGED
+#     REPLY    the reply's text
+#     PATH     the file the inline comment is on ("" for none)
+#     COMMENT  the inline comment's text
+#     CHANGED  files changed between the comment's commit and the branch tip,
+#              one per line, or "unknown" if that couldn't be worked out
+#
+# Prints the refusal and returns 1, or returns 0.
+reply_file_gate() {
+	local reply=$1 path=$2 comment=$3 changed=$4 file
+	[ -n "$path" ] || return 0
+	[ "$changed" != unknown ] || return 0
+	shopt -s nocasematch
+	if [[ $reply =~ ^[[:space:]]*no\ change ]]; then
+		shopt -u nocasematch
+		return 0
+	fi
+	shopt -u nocasematch
+	while IFS= read -r file; do
+		[ -n "$file" ] || continue
+		[ "$file" = "$path" ] && return 0
+		[[ $comment == *"$file"* || $comment == *"${file##*/}"* ]] && return 0
+	done <<<"$changed"
+	printf '%s\n' "Not posted: no commit since this comment changes $path (or a file the comment names), so a reply saying it is fixed would be false." \
+		"If you fixed it, the fix isn't on the branch: make it in $path, commit, publish with git_publish, then reply naming the commit." \
+		'If you are deliberately changing nothing for this comment, start the reply with "No change:" and say why.'
+	return 1
+}

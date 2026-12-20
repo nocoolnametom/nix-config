@@ -260,6 +260,21 @@ let
         source ${./hermes-pr-reply-gate.sh}
         refusal=$(reply_gate "$dirty" "$tip" "$head" "$ahead" "$(jq -r '.[0].head.sha // empty' <<<"$open_pr")") \
           || fail "$refusal"
+        # An inline reply must match what the branch changed since the comment
+        # (reply_file_gate). The comment's commit may be gone after a rebase:
+        # then nothing can be compared and the reply goes through.
+        if [ -n "$reply_to" ]; then
+          review_comment=$(api "https://api.github.com/repos/$slug/pulls/comments/$reply_to") \
+            || fail "could not read review comment $reply_to (a reply needs the id of an inline review comment on this pull request)"
+          comment_commit=$(jq -r '.original_commit_id // empty' <<<"$review_comment")
+          changed=unknown
+          if [[ $comment_commit =~ ^[0-9a-f]{40}$ ]] \
+            && in_worker "git -C '$repo_path' cat-file -e '$comment_commit^{commit}'" 2>/dev/null; then
+            changed=$(in_worker "git -C '$repo_path' diff --name-only '$comment_commit' '$tip'") || changed=unknown
+          fi
+          refusal=$(reply_file_gate "$body" "$(jq -r '.path // empty' <<<"$review_comment")" \
+            "$(jq -r '.body // empty' <<<"$review_comment")" "$changed") || fail "$refusal"
+        fi
         if [ -n "$reply_to" ]; then
           endpoint="https://api.github.com/repos/$slug/pulls/$number/comments/$reply_to/replies"
         else
@@ -364,6 +379,20 @@ let
       published=$(git -C "$mirror" rev-parse "refs/publish/$branch")
       remote_tip=$(git -C "$mirror" ls-remote "$remote" "refs/heads/$branch" | cut -f1) \
         || fail "could not read '$branch' on $slug"
+      # An update to an open pull request must still change every file it
+      # changed before, unless a commit message says why (dropped_files_gate).
+      if [ -n "$existing" ] && [ -n "$remote_tip" ] && [ "$remote_tip" != "$published" ]; then
+        git -C "$mirror" cat-file -e "$remote_tip^{commit}" 2>/dev/null \
+          || git -C "$mirror" fetch -q "$remote" "+refs/heads/$branch:refs/remotes/origin/$branch" \
+          || fail "could not fetch '$branch' from $slug; nothing was pushed"
+        old_base=$(git -C "$mirror" merge-base "refs/remotes/origin/$base" "$remote_tip")
+        new_base=$(git -C "$mirror" merge-base "refs/remotes/origin/$base" "refs/publish/$branch")
+        # shellcheck source=/dev/null
+        source ${./hermes-pr-dropped-files.sh}
+        refusal=$(dropped_files_gate "$(git -C "$mirror" diff --name-only "$old_base" "$remote_tip")" \
+          "$(git -C "$mirror" diff --name-only "$new_base" "refs/publish/$branch")" \
+          "$(git -C "$mirror" log --format=%B "$remote_tip..refs/publish/$branch")") || fail "$refusal"
+      fi
       if [ "$remote_tip" = "$published" ]; then
         [ -z "$existing" ] \
           || fail "nothing new to publish: '$branch' on $slug is already at ''${published:0:8} and its pull request is open. Commit your changes on '$branch' first (git log -1 '$branch' shows what would be published)"
