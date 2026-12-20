@@ -452,12 +452,13 @@ in
         tester = fastModel;
       }
       // lib.optionalAttrs (billPrimaryLLMs != null) {
-        # The reviewer runs another model family (GPT-OSS) than the Qwen
-        # models that plan and build, so it tends to catch different things.
-        # Text only: screenshots go to the vision tool (visionModel).
+        # The reviewer runs another model family (bill's "reviewer", Gemma 4
+        # since 2026-12-20; GPT-OSS before) than the Qwen models that plan and
+        # build, so it tends to catch different things. Screenshots go to the
+        # vision tool (visionModel).
         qa = {
           provider = "lemonade-local";
-          model = viaBill billPrimaryLLMs.worker;
+          model = viaBill (billPrimaryLLMs.reviewer or billPrimaryLLMs.worker);
           # bill serves it with the same window (hosts/bill, recipeOptions).
           contextLength = billContextLength;
         };
