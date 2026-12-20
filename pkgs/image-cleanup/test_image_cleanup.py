@@ -427,6 +427,35 @@ class TestManifestPNG(TmpImageTest):
             self.run_inventory("--root", self.tmp, "--out", self.tmp / "manifest.csv")
         self.assertEqual(cm.exception.code, 3)
 
+    def test_relative_root_made_absolute(self):
+        import os as _os
+        img = self.write_png("img.png")
+        cwd = _os.getcwd()
+        try:
+            _os.chdir(self.tmp)
+            out = self.outdir / "manifest.csv"
+            self.run_inventory("--root", ".", "--out", out)
+        finally:
+            _os.chdir(cwd)
+        import csv as _csv
+        with open(out, newline="", encoding="utf-8") as fh:
+            rows = list(_csv.DictReader(fh))
+        self.assertEqual(rows[0]["path"], str(img))
+
+    def test_overlapping_roots_dedupe(self):
+        sub = self.tmp / "sub"
+        sub.mkdir()
+        write_file(sub / "img.png", make_png(4, 4))
+        write_file(self.tmp / "top.png", make_png(4, 4))
+        out = self.outdir / "manifest.csv"
+        self.run_inventory("--root", self.tmp, "--root", self.tmp / "sub", "--root", self.tmp, "--out", out)
+        import csv as _csv
+        with open(out, newline="", encoding="utf-8") as fh:
+            rows = list(_csv.DictReader(fh))
+        paths = [r["path"] for r in rows]
+        self.assertEqual(len(paths), 2)
+        self.assertEqual(len(set(paths)), 2)
+
     def test_out_written_via_temp_rename(self):
         self.write_png("img.png")
         out = self.outdir / "manifest.csv"
@@ -596,6 +625,43 @@ class TestReviewGrouping(FakeManifestTest):
         self.assertLess(idx_fox, idx_bear)
         self.assertIn("no seed", html)
         self.assertIn("file://", html)
+
+    def test_out_aliases_input_refused(self):
+        img = self.tmp / "img.png"
+        img.write_bytes(b"x")
+        self.write_manifest([self.row(img, "red fox", "1", "comfyui")])
+        terms = self.tmp / "terms.txt"
+        terms.write_text("fox\n", encoding="utf-8")
+        # out = the manifest itself
+        with self.assertRaises(SystemExit) as cm:
+            image_cleanup.review(["--manifest", str(self.tmp / "manifest.csv"),
+                                  "--out", str(self.tmp / "manifest.csv"),
+                                  "--terms", str(terms)])
+        self.assertEqual(cm.exception.code, 3)
+        # out = a listed image
+        with self.assertRaises(SystemExit) as cm:
+            image_cleanup.review(["--manifest", str(self.tmp / "manifest.csv"),
+                                  "--out", str(img),
+                                  "--terms", str(terms)])
+        self.assertEqual(cm.exception.code, 3)
+        # out = the terms file
+        with self.assertRaises(SystemExit) as cm:
+            image_cleanup.review(["--manifest", str(self.tmp / "manifest.csv"),
+                                  "--out", str(terms),
+                                  "--terms", str(terms)])
+        self.assertEqual(cm.exception.code, 3)
+
+    def test_filtered_paths_escaped_in_terms(self):
+        img = self.tmp / "img.png"
+        img.write_bytes(b"x")
+        self.write_manifest([self.row(img, "red fox", "1", "comfyui")])
+        terms = self.tmp / "terms.txt"
+        terms.write_text("<script>alert(1)</script>\n", encoding="utf-8")
+        out = self.tmp / "review.html"
+        image_cleanup.review(["--manifest", str(self.tmp / "manifest.csv"), "--out", str(out), "--terms", str(terms)])
+        html = out.read_text(encoding="utf-8")
+        self.assertNotIn("<script>alert(1)</script>", html)
+        self.assertIn("&lt;script&gt;", html)
 
     def test_terms_missing_file_fails_closed(self):
         img = self.tmp / "img.png"

@@ -523,7 +523,7 @@ def inventory(argv=None):
 
     roots = []
     for r in args.root:
-        root = Path(r)
+        root = Path(r).expanduser().resolve()
         if not root.is_dir():
             die(f"--root is not a directory: {r}", 2)
         roots.append(root)
@@ -532,8 +532,13 @@ def inventory(argv=None):
     out_real = os.path.realpath(out_path)
     for root in roots:
         root_real = os.path.realpath(root)
-        if out_real == root_real or out_real.startswith(root_real + os.sep):
+        if out_real == root_real:
             die(f"--out must not be written under a scan root: {root}", 3)
+        try:
+            if os.path.commonpath([out_real, root_real]) == root_real:
+                die(f"--out must not be written under a scan root: {root}", 3)
+        except ValueError:
+            pass
 
     files = []
     skipped_symlinks = []
@@ -554,6 +559,18 @@ def inventory(argv=None):
                         files.append(Path(full))
                 except Exception:
                     continue
+    # Deduplicate: overlapping or repeated roots must yield one row per file
+    seen_files = set()
+    deduped_files = []
+    for f in files:
+        key = os.path.realpath(str(f))
+        if key in seen_files:
+            continue
+        seen_files.add(key)
+        deduped_files.append(f)
+    files = deduped_files
+    skipped_symlinks = sorted({os.path.normpath(os.path.abspath(p)) for p in skipped_symlinks})
+
     for lst in skipped_symlinks:
         print(f"image-cleanup: skipping symlinked directory: {lst}", file=sys.stderr)
 
@@ -851,7 +868,7 @@ def _html_page(families, terms, serve=False):
                     "id": (int(r["invokeai_id"]) if r.get("invokeai_id", "").isdigit() else (r.get("invokeai_id") or None)),
                     "stash_id": int(r["stash_id"]) if r.get("stash_id", "").isdigit() else None,
                     "prompt": r.get("prompt", ""),
-                    "src": (f"/file/{idx}" if serve else f"file://{r['path']}"),
+                    "src": (f"/file/{idx}" if serve else Path(r["path"]).expanduser().resolve().as_uri()),
                 })
             fam_dict["groups"].append(g_dict)
         data.append(fam_dict)
@@ -909,7 +926,7 @@ def _html_page(families, terms, serve=False):
 </head>
 <body>
 <h1>image-cleanup review</h1>
-<div class="sub">{total_images} images &middot; {matched_families} matched families &middot; {len(families)} families &middot; terms: {', '.join(repr(t) for t in terms)} &middot; {env_note} &middot; not a thumbnail or copy: images are <code>file://</code>/served in place</div>
+<div class="sub">{total_images} images &middot; {matched_families} matched families &middot; {len(families)} families &middot; terms: {escape_html(', '.join(terms))} &middot; {env_note} &middot; not a thumbnail or copy: images are <code>file://</code>/served in place</div>
 <div class="toolbar">
   <button id="exportBtn" class="primary">Export delete list</button>
   <button id="selectAllBtn">Select all groups</button>
@@ -1000,7 +1017,11 @@ def _html_page(families, terms, serve=False):
     const grpIdx = +groupEl.dataset.grp;
     const gData = DATA[famIdx].groups[grpIdx];
     const toggle = groupEl.querySelector('.group-toggle');
-    toggle.addEventListener('click', () => toggleGroup(gData, groupEl));
+    toggle.addEventListener('click', (e) => {{
+      if (e.target.tagName === 'INPUT') return; // selection handled by change
+      e.preventDefault(); // don't forward the label click to the checkbox
+      toggleGroup(gData, groupEl);
+    }});
     const groupCheck = groupEl.querySelector('.group-check');
     groupCheck.addEventListener('change', () => {{
       if (groupCheck.indeterminate) {{ groupCheck.checked = true; groupCheck.indeterminate = false; }}
@@ -1013,12 +1034,14 @@ def _html_page(families, terms, serve=False):
   selectAllBtn.addEventListener('click', () => {{
     document.querySelectorAll('.group').forEach(groupEl => {{
       if (!groupEl.dataset.rendered) {{
-        // expand all groups for selection
-        const toggle = groupEl.querySelector('.group-toggle');
-        toggle.click();
+        const famIdx = +groupEl.dataset.fam;
+        const grpIdx = +groupEl.dataset.grp;
+        renderGroupImages(DATA[famIdx].groups[grpIdx], groupEl);
+        groupEl.querySelector('.img-list').style.display = '';
       }}
-      selectGroup(groupEl, true);
+      groupEl.querySelectorAll('.img-card input[type=checkbox]').forEach(cb => cb.checked = true);
     }});
+    updateCount();
   }});
 
   clearBtn.addEventListener('click', () => {{
@@ -1069,7 +1092,7 @@ def _family_html_skeleton(fam, idx):
       <div class="group-head">
         <label class="group-toggle" title="click to load this group">
           <input type="checkbox" class="group-check">
-          <span class="seed">seed: {seed_label}</span>
+          <span class="seed">seed: {escape_html(seed_label)}</span>
           <span class="muted">&middot; {g["count"]} image{"s" if g["count"] != 1 else ""}</span>
         </label>
       </div>
@@ -1154,6 +1177,20 @@ def review(argv=None):
     families = _group_manifest(rows, terms)
 
     out_path = Path(args.out)
+    out_real = os.path.realpath(out_path)
+
+    # Never write over an input: manifest, terms file, or any listed image
+    in_real = set()
+    in_real.add(os.path.realpath(args.manifest))
+    in_real.add(os.path.realpath(args.terms))
+    for r in rows:
+        if r.get("path"):
+            try:
+                in_real.add(os.path.realpath(r["path"]))
+            except Exception:
+                pass
+    if out_real in in_real:
+        die(f"--out must not be an input file: {out_path}", 3)
     out_dir = out_path.parent
     if not out_dir.is_dir():
         die(f"--out destination directory does not exist: {out_dir}", 3)
