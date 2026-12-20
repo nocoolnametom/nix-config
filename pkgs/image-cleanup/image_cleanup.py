@@ -436,11 +436,11 @@ def _stash_annotations(base_url, paths, api_key_env):
     while True:
         payload = {
             "query": (
-                "query PullImages($page: Int, $perPage: Int) { "
-                "findImages(page: $page, perPage: $perPage) { "
-                "images { id files { path } } total } }"
+                "query PullImages($filter: ImageFilterType) { "
+                "findImages(filter: $filter) { "
+                "images { id files { path } } total: count } }"
             ),
-            "variables": {"page": page, "perPage": STASH_LIMIT},
+            "variables": {"filter": {"page": page, "per_page": STASH_LIMIT}},
         }
         try:
             body = _fetch_json(graphql_url, payload=payload, headers=headers)
@@ -528,14 +528,16 @@ def inventory(argv=None):
             die(f"--root is not a directory: {r}", 2)
         roots.append(root)
 
-    # Never write under a root
-    out_real = os.path.realpath(out_path)
+    # Never write under a root. Resolve only the output's parent directory:
+    # the output itself may be a symlink (rename replaces the directory entry),
+    # and the entry's parent is what must not live in a root.
+    out_parent_real = os.path.realpath(out_path.parent)
     for root in roots:
         root_real = os.path.realpath(root)
-        if out_real == root_real:
+        if out_parent_real == root_real:
             die(f"--out must not be written under a scan root: {root}", 3)
         try:
-            if os.path.commonpath([out_real, root_real]) == root_real:
+            if os.path.commonpath([out_parent_real, root_real]) == root_real:
                 die(f"--out must not be written under a scan root: {root}", 3)
         except ValueError:
             pass
@@ -559,10 +561,14 @@ def inventory(argv=None):
                         files.append(Path(full))
                 except Exception:
                     continue
-    # Deduplicate: overlapping or repeated roots must yield one row per file
+    # Deduplicate: overlapping or repeated roots must yield one row per file.
+    # Filter before claiming realpaths so a non-image file cannot deduplicate
+    # a real image away (e.g. a preview.txt symlink to photo.png).
     seen_files = set()
     deduped_files = []
     for f in files:
+        if f.suffix.lower() not in IMAGE_EXTS:
+            continue
         key = os.path.realpath(str(f))
         if key in seen_files:
             continue
@@ -573,8 +579,6 @@ def inventory(argv=None):
 
     for lst in skipped_symlinks:
         print(f"image-cleanup: skipping symlinked directory: {lst}", file=sys.stderr)
-
-    files = [f for f in files if f.suffix.lower() in IMAGE_EXTS]
 
     # Optional sources
     invokeai_entries = {}
@@ -877,8 +881,10 @@ def _html_page(families, terms, serve=False):
     matched_families = sum(1 for f in families if f["matched"])
 
     data_json = json.dumps(data, ensure_ascii=False)
-    # Safe embedding inside <script>
-    data_json = data_json.replace("</", "<\\/")
+    # Safe embedding inside <script>: escape every '<' as a JSON Unicode escape
+    # (JSON.parse still recovers the original text). A literal '<' could end or
+    # desync the script block (e.g. '<!--<script>' double-escaped state).
+    data_json = data_json.replace("<", "\\u003c")
 
     env_note = "serve mode" if serve else "file:// mode"
 

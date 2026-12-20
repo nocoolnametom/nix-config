@@ -58,8 +58,10 @@ mtime (UTC, ISO8601), pixel width/height, and any known prompt metadata:
   skipped. On query failure: warns on stderr, emits rows with blank invokeai
   fields, exits 0.
 - **Stash** (`--stash-url` + the env var named by `--stash-api-key-env`,
-  default `STASH_API_KEY`): paginates `findImages` (page 1-based, size 50)
-  via `POST /graphql` with an `ApiKey` header. Entries are matched by exact
+  default `STASH_API_KEY`): paginates `findImages` via the `filter` argument
+  (`page` 1-based, `per_page` 50) through `POST /graphql` with an `ApiKey`
+  header, aliasing `count` as `total` to keep the existing response handling.
+  Entries are matched by exact
   path (`files[].path`) from the manifest rows; the basename fallback is used
   only when a basename occurs exactly once in both the scanned paths and the
   API images. The row keeps `source=stash` and records the Stash image `id`

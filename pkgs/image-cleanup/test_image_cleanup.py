@@ -169,9 +169,28 @@ class FakeStashHandler(http.server.BaseHTTPRequestHandler):
         raw = self.rfile.read(length)
         try:
             payload = json.loads(raw.decode())
-            page = (payload.get("variables") or {}).get("page", 1)
         except Exception:
-            page = 1
+            payload = {}
+        query = payload.get("query", "")
+        variables = payload.get("variables") or {}
+        filt = variables.get("filter")
+        # Reject queries that do not match the documented contract:
+        # pagination via filter {page, per_page}, count aliased as total.
+        if not (
+            "filter: $filter" in query
+            and "total: count" in query
+            and isinstance(filt, dict)
+            and isinstance(filt.get("page"), int)
+            and isinstance(filt.get("per_page"), int)
+        ):
+            body = json.dumps({"errors": [{"message": "GraphQL validation errors: unknown field 'page' on ImageFilterType / 'total' not found on ImageSearchResult"}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        page = filt["page"]
         if page > 1:
             body = json.dumps({
                 "data": {"findImages": {"images": [], "total": 1}},
@@ -427,6 +446,41 @@ class TestManifestPNG(TmpImageTest):
             self.run_inventory("--root", self.tmp, "--out", self.tmp / "manifest.csv")
         self.assertEqual(cm.exception.code, 3)
 
+    def test_out_symlink_inside_root_pointing_outside_refused(self):
+        # --out is a symlink inside the scan root pointing outside it: the
+        # symlink target is not what os.rename replaces, the directory entry
+        # is, so the parent must be checked against scan roots.
+        root = self.tmp / "root"
+        root.mkdir()
+        write_file(root / "img.png", make_png(2, 2))
+        outside = self.tmp / "outside.csv"
+        link = root / "manifest.csv"
+        os.symlink(outside, link)
+        with self.assertRaises(SystemExit) as cm:
+            self.run_inventory("--root", root, "--out", link)
+        self.assertEqual(cm.exception.code, 3)
+        self.assertFalse(outside.exists())
+
+    def test_non_image_file_does_not_dedupe_real_image(self):
+        # A preview.txt symlink in the first root pointing at photo.png in a
+        # later root must not deduplicate the PNG away before the extension
+        # filter runs.
+        root_a = self.tmp / "a"
+        root_b = self.tmp / "b"
+        root_b.mkdir(parents=True)
+        root_a.mkdir()
+        photo = root_b / "photo.png"
+        write_file(photo, make_png(2, 2))
+        os.symlink(photo, root_a / "preview.txt")
+        out = self.outdir / "manifest.csv"
+        self.run_inventory("--root", root_a, "--root", root_b, "--out", out)
+        import csv as _csv
+        with open(out, newline="", encoding="utf-8") as fh:
+            rows = list(_csv.DictReader(fh))
+        paths = [r["path"] for r in rows]
+        self.assertIn(str(photo), paths)
+        self.assertFalse(any(p.endswith(".txt") for p in paths))
+
     def test_relative_root_made_absolute(self):
         import os as _os
         img = self.write_png("img.png")
@@ -526,6 +580,26 @@ class TestManifestStash(TmpImageTest):
         r = rows[0]
         self.assertEqual(r["stash_id"], "77")
         self.assertEqual(r["source"], "stash")
+
+    @LO
+    def test_stash_fake_rejects_invalid_query(self):
+        # The fake must enforce the documented contract: pagination via
+        # filter {page, per_page}, count aliased as total. The old query shape
+        # (page/perPage variables, bare total) must be rejected.
+        port = free_port()
+        server = serve_in_thread(FakeStashHandler, port)
+        wait_for_server(port)
+        self.addCleanup(server.shutdown)
+        import urllib.request as _req
+        payload = json.dumps({
+            "query": "query PullImages($page: Int, $perPage: Int) { findImages(page: $page, perPage: $perPage) { images { id files { path } } total } }",
+            "variables": {"page": 1, "perPage": 50},
+        }).encode()
+        req = _req.Request(f"http://127.0.0.1:{port}/graphql", data=payload,
+                           headers={"ApiKey": "test-key", "Content-Type": "application/json"})
+        with _req.urlopen(req, timeout=5) as resp:
+            body = json.loads(resp.read().decode())
+        self.assertIn("errors", body)
 
     def test_stash_failure_continues(self):
         self.write_png("img.png", 4, 4)
@@ -662,6 +736,28 @@ class TestReviewGrouping(FakeManifestTest):
         html = out.read_text(encoding="utf-8")
         self.assertNotIn("<script>alert(1)</script>", html)
         self.assertIn("&lt;script&gt;", html)
+
+    def test_script_like_prompt_stays_inert_in_data_block(self):
+        # A prompt containing '<!--<script>' must not escape the script block;
+        # every '<' is embedded as a JSON unicode escape.
+        img = self.tmp / "img.png"
+        img.write_bytes(b"x")
+        prompt = "<!--<script>alert(1)</script>-->"
+        self.write_manifest([self.row(img, prompt, "1", "comfyui")])
+        terms = self.tmp / "terms.txt"
+        terms.write_text("fox\n", encoding="utf-8")
+        out = self.tmp / "review.html"
+        image_cleanup.review(["--manifest", str(self.tmp / "manifest.csv"), "--out", str(out), "--terms", str(terms)])
+        html = out.read_text(encoding="utf-8")
+        marker = '<script id="data" type="application/json">'
+        start = html.index(marker) + len(marker)
+        end = html.index("</script>", start)
+        data_block = html[start:end]
+        self.assertNotIn("<!--<script>", data_block)
+        self.assertNotIn("<", data_block)
+        data = json.loads(data_block)
+        flat = [r for fam in data for g in fam["groups"] for r in g["rows"]]
+        self.assertEqual(flat[0]["prompt"], prompt)
 
     def test_terms_missing_file_fails_closed(self):
         img = self.tmp / "img.png"
