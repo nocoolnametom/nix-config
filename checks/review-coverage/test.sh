@@ -83,6 +83,14 @@ cat >"$tmp/coverage-caveat-no-reason.txt" <<'COV'
 COV
 expect "not-checked without reason" 1 "MISSING 1" "$tmp/card-complete.txt" "$tmp/coverage-caveat-no-reason.txt"
 
+# "not checked" ending the line with no reason at all: also not a caveat
+# (a bare line must not pass as its own reason)
+cat >"$tmp/coverage-caveat-bare.txt" <<'COV'
+- Check: run the checks in the card. — not checked
+- Check: verify the unit builds. — evidence: nix build … succeeded
+COV
+expect "not-checked bare line is missing" 1 "MISSING 1" "$tmp/card-complete.txt" "$tmp/coverage-caveat-bare.txt"
+
 # false-positive guard: coverage for a different check must not cover this one
 cat >"$tmp/coverage-wrong.txt" <<'COV'
 - Check: the wording is completely unrelated. — evidence: something unrelated
@@ -100,6 +108,27 @@ cat >"$tmp/coverage-bold.txt" <<'COV'
 - **Check:** run the checks in the card. — evidence: make check-fast output
 COV
 expect "bold Check bullets" 0 "review coverage OK: 2 checks covered" "$tmp/card-bold.txt" "$tmp/coverage-bold.txt"
+
+# the "Check:" prefix matches case-insensitively on both card and coverage
+cat >"$tmp/card-unit.txt" <<'CARD'
+- Check: verify the unit builds.
+CARD
+cat >"$tmp/card-unit-lower.txt" <<'CARD'
+- check: verify the unit builds.
+CARD
+cat >"$tmp/coverage-unit-canonical.txt" <<'COV'
+- Check: verify the unit builds. — evidence: nix build … succeeded
+COV
+cat >"$tmp/coverage-unit-lower.txt" <<'COV'
+- check: verify the unit builds. — evidence: nix build … succeeded
+COV
+expect "lowercase card bullet matches canonical coverage" 0 "ok 1" "$tmp/card-unit-lower.txt" "$tmp/coverage-unit-canonical.txt"
+expect "canonical card matches lowercase coverage bullet" 0 "ok 1" "$tmp/card-unit.txt" "$tmp/coverage-unit-lower.txt"
+expect "lowercase bullets on both sides" 0 "ok 1" "$tmp/card-unit-lower.txt" "$tmp/coverage-unit-lower.txt"
+
+# a missing or unreadable input file is an error (exit 2), not a silent pass
+expect "missing card file errors" 2 "not found or unreadable" "$tmp/no-such-card.txt" "$tmp/coverage-complete.txt"
+expect "missing coverage file errors" 2 "not found or unreadable" "$tmp/card-complete.txt" "$tmp/no-such-coverage.txt"
 
 # no Check: bullets: nothing to verify (not a failure of the checker)
 cat >"$tmp/card-empty.txt" <<'CARD'

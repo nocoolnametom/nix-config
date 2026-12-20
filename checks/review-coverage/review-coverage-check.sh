@@ -48,14 +48,27 @@ if [ -z "$card" ] || [ -z "$coverage" ]; then
 	exit 2
 fi
 
+# A missing or unreadable input would make grep fail, and list_checks
+# discards that failure: the checker would report "nothing to verify" and
+# exit 0, passing a review whose checks were never read.
+for input in "$card" "$coverage"; do
+	if [ ! -f "$input" ] || [ ! -r "$input" ]; then
+		echo "error: input file not found or unreadable: $input" >&2
+		exit 2
+	fi
+done
+
 normalize() {
 	printf '%s' "$1" | tr '[:upper:]' '[:lower:]' | tr -c '[:alnum:]' ' ' | tr -s ' ' | xargs
 }
 
 list_checks() {
 	# Extract the text of every "Check:" bullet, one per line, skipping blanks.
+	# The grep above accepts "check:" case-insensitively, so the prefix
+	# strip must be too (sed /I): otherwise a lowercase bullet keeps its
+	# "check" word in the key and never matches canonical coverage.
 	grep -iE '^[[:space:]]*[-*][[:space:]]*(\*\*)?Check:(\*\*)?[[:space:]]*.+$' "$1" |
-		sed -E 's/^[[:space:]]*[-*][[:space:]]*(\*\*)?Check:(\*\*)?[[:space:]]*//; s/[[:space:]]*$//' |
+		sed -E 's/^[[:space:]]*[-*][[:space:]]*(\*\*)?Check:(\*\*)?[[:space:]]*//I; s/[[:space:]]*$//' |
 		tr -d '\r' ||
 		true
 }
@@ -76,13 +89,17 @@ while IFS= read -r check_text; do
 	verdict="missing"
 	caveat_reason=""
 	while IFS= read -r line; do
-		raw=$(printf '%s' "$line" | sed -E 's/^[[:space:]]*[-*][[:space:]]*(\*\*)?Check:(\*\*)?[[:space:]]*//')
+		raw=$(printf '%s' "$line" | sed -E 's/^[[:space:]]*[-*][[:space:]]*(\*\*)?Check:(\*\*)?[[:space:]]*//I')
 		before=$(printf '%s' "$raw" | sed -E 's/[[:space:]]*(—|–|-|:)[[:space:]]*evidence:.*$//I')
 		before=$(printf '%s' "$before" | sed -E 's/[[:space:]]*(—|–|-|:)[[:space:]]*not checked.*$//I')
 		[ "$(normalize "$before")" = "$key" ] || continue
 		lc=$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')
 		if printf '%s' "$lc" | grep -qE 'not checked'; then
-			reason=$(printf '%s' "$line" | sed -E 's/.*not checked[[:space:]]*(—|–|-|:)[[:space:]]*//I')
+			# Emit a reason only when one actually follows the separator: a
+			# failed substitution leaves the input unchanged, and a bare
+			# "... — not checked" line would then pass as its own reason.
+			# sed -n ... p prints only on a match, so no match means empty.
+			reason=$(printf '%s' "$line" | sed -nE 's/^.*not checked[[:space:]]*(—|–|-|:)[[:space:]]*(.+)$/\2/pI')
 			reason=$(printf '%s' "$reason" | tr -d '\r' | sed -E 's/^[[:space:]]*//; s/[[:space:]]*$//')
 			if [ -n "$reason" ]; then
 				verdict="caveat"

@@ -15,6 +15,7 @@ let
       pkgs.gnugrep
       pkgs.gnused
       pkgs.coreutils
+      pkgs.findutils # normalize() pipes through xargs
     ];
     text = builtins.readFile ./review-coverage/review-coverage-check.sh;
   };
