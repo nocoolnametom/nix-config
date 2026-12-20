@@ -66,6 +66,29 @@ in
       default = [ "datadat" ];
       description = "Groups for reading and writing the library (its files' group).";
     };
+    kavitaIgnore = {
+      folders = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "/srv/library/Manga/Books" ];
+        description = ''
+          Kavita library folders (the folders a Kavita library scans) that get a
+          .kavitaignore hiding the batch's sidecar folders (.magiv/, .screenplay/).
+          Kavita skips dot folders today; this keeps them out of the library if that
+          changes. The file is written at boot and on each switch.
+        '';
+      };
+      user = lib.mkOption {
+        type = lib.types.str;
+        default = "root";
+        description = "Owner of the .kavitaignore files (the library folders' owner).";
+      };
+      group = lib.mkOption {
+        type = lib.types.str;
+        default = "root";
+        description = "Group of the .kavitaignore files (the library folders' group).";
+      };
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -94,5 +117,12 @@ in
     # lists merge instead of replacing it.
     services.openssh.settings.AllowGroups = lib.mkDefault [ user ];
     services.openssh.settings.AllowUsers = map (ip: "${user}@${ip}") cfg.allowFrom;
+
+    # "f+": written (replaced) at boot and on each switch, so its content follows this file.
+    systemd.tmpfiles.rules = map (
+      folder:
+      "f+ '${folder}/.kavitaignore' 0660 ${cfg.kavitaIgnore.user} ${cfg.kavitaIgnore.group} - "
+      + "# build-cbz-summary sidecars (Magiv3 detections, screenplays): not books\\n**/.magiv/**\\n**/.screenplay/**\\n"
+    ) cfg.kavitaIgnore.folders;
   };
 }

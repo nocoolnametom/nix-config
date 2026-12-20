@@ -210,8 +210,12 @@ in
         "certain"
         "likely"
       ];
-      default = "likely";
-      description = "Add tags the model finds at this confidence or better (the pilot's likely ones were mostly right).";
+      default = "certain";
+      description = ''
+        Add tags the model finds at this confidence or better. "certain" (the owner's
+        choice after the pilot review): likely ones stay out of ComicInfo.xml and are
+        listed, marked "only likely", at the end of .screenplay/BOOK.md.
+      '';
     };
     removeTags = lib.mkOption {
       type = lib.types.bool;

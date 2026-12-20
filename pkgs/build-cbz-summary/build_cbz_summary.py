@@ -96,7 +96,7 @@ import screenplay  # noqa: E402
 import sidecar  # noqa: E402
 import tags  # noqa: E402
 
-VERSION = "0.6.3"
+VERSION = "0.6.4"
 
 # Overridable so tests never read the host's config.
 SYSTEM_CONFIG = os.environ.get("BUILD_CBZ_SUMMARY_SYSTEM_CONFIG", "/etc/build-cbz-summary/config.toml")
@@ -536,9 +536,25 @@ def restore_screenplay(a, work):
     return True
 
 
-def save_screenplay(a, cfg, work, summary, named, read_pages):
+def likely_tags_markdown(tag_answers, added):
+    """A section listing the tags the model found only "likely" and that the book did not get
+    (ComicInfo.xml takes only certain ones, unless --tags-min-confidence likely), each marked
+    as only likely, with its pages and evidence; "" when there are none."""
+    found = (tag_answers or {}).get("present") or {}
+    rows = [(t, f) for t, f in sorted(found.items()) if f.get("confidence") == "likely" and t not in added]
+    if not rows:
+        return ""
+    lines = ["", "## Tags found only likely", "",
+             "Not added to ComicInfo.xml: the model found these only likely, not certain.", ""]
+    for t, f in rows:
+        lines.append(f"- {t} (only likely; {f.get('pages') or 'no pages given'}): {f.get('evidence') or ''}".rstrip())
+    return "\n".join(lines) + "\n"
+
+
+def save_screenplay(a, cfg, work, summary, named, read_pages, change=None):
     """Write .screenplay/BOOK.json (the --json document plus what made it and the cached
-    answers) and, unless --no-sidecar-markdown, .screenplay/BOOK.md."""
+    answers) and, unless --no-sidecar-markdown, .screenplay/BOOK.md: the screenplay with its
+    summary, then the tags found only likely (not added)."""
     p = sidecar.paths(a.input)
     if read_pages:
         magiv = None if a.no_magi else {"revision": None if a.magi else cfg["magi"].get("revision"),
@@ -555,8 +571,9 @@ def save_screenplay(a, cfg, work, summary, named, read_pages):
         if os.path.exists(p["markdown"]):
             os.remove(p["markdown"])
     else:
+        added = set((change or {}).get("tags") or [])
         with open(os.path.join(work, "screenplay.md")) as f:
-            sidecar.write(p["markdown"], f.read())
+            sidecar.write(p["markdown"], f.read() + likely_tags_markdown(doc["tag_answers"], added))
     print(f"wrote {p['screenplay']}", file=sys.stderr)
 
 
@@ -628,7 +645,7 @@ def main(argv=None):
     elif write_info or a.write_tags:
         update_comicinfo(a, cfg, summary if write_info else None, named, change if a.write_tags else None)
     if a.sidecars and not a.limit and not summary.get("index_error"):
-        save_screenplay(a, cfg, work, summary, named, read_pages)
+        save_screenplay(a, cfg, work, summary, named, read_pages, change)
     if summary.get("index_error"):
         print(f"warning: the story summary failed ({summary['index_error']}); "
               "rerun with --summary-only to retry it", file=sys.stderr)

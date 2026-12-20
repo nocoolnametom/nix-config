@@ -256,12 +256,14 @@
   services.systemd-failure-alert.additional-services = [ "comfyui-rocm" ];
 
   # build-cbz-summary over feanor's manga library (cbz-summary-batch.nix): Magiv3
-  # on this GPU, the screenplays with this host's Lemonade. Report mode, 50 books
-  # per hand-started run of each stage, and sidecars only listed (dry run), until
-  # the reports look right.
+  # on this GPU, the screenplays with this host's Lemonade. Report mode (no
+  # ComicInfo.xml written back, no timers), 50 books per hand-started run of each
+  # stage. Sidecars (.magiv/, .screenplay/) are uploaded beside the books since
+  # 2026-12-20; the next run first uploads those earlier dry runs only listed.
   services.cbz-summary-batch = {
     enable = true;
     magivDevice = "gpu";
+    sidecars = "write";
   };
 
   services.agent-target = {

@@ -372,7 +372,14 @@ def main():
     assert sdoc["magiv"] == {"revision": "rev1", "file": "../.magiv/Tea Time 01.json"}, sdoc["magiv"]
     assert len(sdoc["pages"]) == 3 and sdoc["index"]["synopsis"] == "Ann and Bob share tea."
     assert {c["name"] for c in sdoc["cast"].values()} == {"ANN", "BOB"} and sdoc["tag_answers"]["present"]
-    assert open(side["markdown"]).read() == open(os.path.join(w[1], "screenplay.md")).read()
+    # BOOK.md is the screenplay with its summary, then the tags found only likely (not added to
+    # ComicInfo.xml), marked so; a certain one is not listed there.
+    md = open(side["markdown"]).read()
+    base = open(os.path.join(w[1], "screenplay.md")).read()
+    assert md.startswith(base), md[:200]
+    tail = md[len(base):]
+    assert "## Tags found only likely" in tail and "- Cooking (only likely; 002): a pot" in tail, tail
+    assert "Green Tea" not in tail, tail
 
     # With the cache gone, the .screenplay file restores the work folder exactly: the tag
     # answers still apply (no model call) and a full run reads no page again.

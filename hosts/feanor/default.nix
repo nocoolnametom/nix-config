@@ -518,6 +518,18 @@ in
   # so nothing syncs until the owner moves it in.
   services.agent-target.writablePaths = [ "/silmaril/syncthing/agent-inbox" ];
 
-  # The account bill's cbz-summary-batch copies library books and sidecars through.
-  services.cbz-summary-batch-target.enable = true;
+  # The account bill's cbz-summary-batch copies library books and sidecars through,
+  # and a .kavitaignore for its sidecar folders in each of Kavitan's manga libraries
+  # (the folders its database lists, through the writable path, not the bind;
+  # the list itself is in nix-secrets).
+  services.cbz-summary-batch-target = {
+    enable = true;
+    kavitaIgnore = {
+      folders = map (f: "${dataRoot}/syncthing/Sync/Library/Private/${f}") (
+        configVars.libraries.kavitanManga or [ ]
+      );
+      user = "syncthing";
+      group = "datadat";
+    };
+  };
 }

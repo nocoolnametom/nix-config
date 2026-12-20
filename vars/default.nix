@@ -28,6 +28,9 @@ in
   # GitHub App used by Hermes (app.id, app.installationId); its private key is
   # the sops secret homelab/hermes/github-app-key.
   github = inputs.nix-secrets.github or { };
+  # Library layout on feanor (libraries.kavitanManga: Kavitan's manga library
+  # folders, relative to the limited-access library folder).
+  libraries = inputs.nix-secrets.libraries or { };
 
   inherit username handle uid;
 
