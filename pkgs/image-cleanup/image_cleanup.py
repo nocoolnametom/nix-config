@@ -392,64 +392,97 @@ def _invokeai_annotations(base_url, paths, token=None):
 
 
 def _stash_annotations(base_url, paths, api_key_env):
-    """Return {absolute_path: entry} for the given paths."""
+    """Return {absolute_path: entry} for the given paths.
+
+    Uses the Stash GraphQL endpoint (POST /graphql) with an ApiKey header and
+    the paginated findImages query. Entries are matched by unique basename.
+    """
     api_key = os.environ.get(api_key_env)
     if not base_url or not api_key:
         if base_url and not api_key:
             print(f"image-cleanup: warn: stash api key env {api_key_env} not set; skipping stash", file=sys.stderr)
         return {}
     base = base_url.rstrip("/")
+    graphql_url = f"{base}/graphql"
+    headers = {"ApiKey": api_key, "Content-Type": "application/json"}
     images = []
-    offset = 0
+    page = 1
+    total = None
     while True:
-        url = f"{base}/api/v1/images?limit={STASH_LIMIT}&offset={offset}"
+        payload = {
+            "query": (
+                "query PullImages($page: Int, $perPage: Int) { "
+                "findImages(page: $page, perPage: $perPage) { "
+                "images { id files { path } } total } }"
+            ),
+            "variables": {"page": page, "perPage": STASH_LIMIT},
+        }
         try:
-            data = _fetch_json(url, headers={"Authorization": f"Bearer {api_key}"})
+            body = _fetch_json(graphql_url, payload=payload, headers=headers)
         except Exception as e:
             print(f"image-cleanup: warn: stash query failed: {e}", file=sys.stderr)
             return {}
-        if isinstance(data, dict):
-            page = data.get("images") or data.get("results") or []
-        elif isinstance(data, list):
-            page = data
-        else:
-            page = []
-        if not isinstance(page, list):
+        if not isinstance(body, dict):
+            print("image-cleanup: warn: stash query returned non-object", file=sys.stderr)
             return {}
-        for item in page:
-            if isinstance(item, dict):
-                images.append(item)
-        total = data.get("total") if isinstance(data, dict) else None
-        if len(page) < STASH_LIMIT:
+        if body.get("errors"):
+            print(f"image-cleanup: warn: stash query errors: {body.get('errors')}", file=sys.stderr)
+            return {}
+        data = body.get("data")
+        if not isinstance(data, dict):
+            print("image-cleanup: warn: stash query missing data", file=sys.stderr)
+            return {}
+        fi = data.get("findImages") or {}
+        page_images = fi.get("images") or []
+        if not isinstance(page_images, list):
+            print("image-cleanup: warn: stash images field not a list", file=sys.stderr)
+            return {}
+        images.extend(i for i in page_images if isinstance(i, dict))
+        t = fi.get("total")
+        total = t if isinstance(t, int) else total
+        if len(page_images) < STASH_LIMIT:
             break
-        if isinstance(total, int) and offset + STASH_LIMIT >= total:
+        if isinstance(total, int) and page * STASH_LIMIT >= total:
             break
-        offset += STASH_LIMIT
+        page += 1
+
     def entry_paths(item):
-        ps = item.get("paths") or ([item.get("path")] if item.get("path") else [])
-        if not isinstance(ps, list):
-            ps = [ps]
-        return [q for q in ps if isinstance(q, str)]
+        files = item.get("files")
+        if isinstance(files, list):
+            ps = [f.get("path") for f in files if isinstance(f, dict) and isinstance(f.get("path"), str)]
+            return [q for q in ps if q]
+        # tolerate a plain path field
+        if isinstance(item.get("path"), str):
+            return [item["path"]]
+        return []
+
+    by_path = {}
+    by_basename = {}
+    basename_counts = {}
+    for item in images:
+        for q in entry_paths(item):
+            by_path[_normalize_path(q)] = by_path.get(_normalize_path(q), item)
+            b = os.path.basename(q)
+            by_basename.setdefault(b, []).append(item)
+            basename_counts[b] = basename_counts.get(b, 0) + 1
+    scanned_counts = {}
+    for p in paths:
+        b = os.path.basename(p)
+        scanned_counts[b] = scanned_counts.get(b, 0) + 1
 
     annotations = {}
     for p in paths:
         norm = _normalize_path(p)
-        for item in images:
-            for q in entry_paths(item):
-                if _normalize_path(q) == norm:
-                    annotations[p] = item
-                    break
-            if p in annotations:
-                break
-        if p in annotations:
+        if norm in by_path:
+            annotations[p] = by_path[norm]
             continue
-        for item in images:
-            for q in entry_paths(item):
-                if os.path.basename(q) == os.path.basename(p):
-                    annotations[p] = item
-                    break
-            if p in annotations:
-                break
+        b = os.path.basename(p)
+        # basename fallback only when unique on both sides
+        if basename_counts.get(b, 0) != 1 or scanned_counts.get(b, 0) != 1:
+            continue
+        items = by_basename.get(b) or []
+        if len(items) == 1:
+            annotations[p] = items[0]
     return annotations
 
 

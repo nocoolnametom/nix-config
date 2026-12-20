@@ -7,6 +7,7 @@ Run from the package directory:
 import http.server
 import json
 import os
+import socket
 import shutil
 import struct
 import sys
@@ -16,6 +17,7 @@ import unittest
 import zlib
 from http.client import HTTPConnection
 from pathlib import Path
+from urllib import error as urlerror
 from urllib import request as urlrequest
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -97,7 +99,8 @@ LO = unittest.skipUnless(_LOCALHOST_OK, "localhost connections unavailable in th
 
 
 def free_port():
-    import socket
+    if not _LOCALHOST_OK:
+        raise unittest.SkipTest("localhost connections unavailable in this sandbox")
     s = socket.socket()
     s.bind(("127.0.0.1", 0))
     port = s.getsockname()[1]
@@ -153,32 +156,43 @@ class FakeStashHandler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
 
-    def do_GET(self):
-        key = self.headers.get("Authorization", "")
-        if not key.startswith("Bearer "):
+    def do_POST(self):
+        key = self.headers.get("ApiKey", "")
+        if not key.startswith("test-"):
             self.send_response(401)
             self.end_headers()
             return
-        query = self.path.split("?")[1] if "?" in self.path else ""
-        offset = 0
-        for part in query.split("&"):
-            if part.startswith("offset="):
-                offset = int(part.split("=", 1)[1])
-        if offset > 0:
-            body = json.dumps({"total": 1, "images": []}).encode()
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length)
+        try:
+            payload = json.loads(raw.decode())
+            page = (payload.get("variables") or {}).get("page", 1)
+        except Exception:
+            page = 1
+        if page > 1:
+            body = json.dumps({
+                "data": {"findImages": {"images": [], "total": 1}},
+            }).encode()
         else:
             body = json.dumps({
-                "total": 1,
-                "images": [{
-                    "id": 77,
-                    "paths": [os.environ.get("FAKE_STASH_PATH", "")],
-                }],
+                "data": {"findImages": {
+                    "images": [{
+                        "id": 77,
+                        "files": [{"path": os.environ.get("FAKE_STASH_PATH", "")}],
+                    }],
+                    "total": 1,
+                }},
             }).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def do_GET(self):
+        # any response (incl. 401) proves the server is listening
+        self.send_response(401)
+        self.end_headers()
 
 
 def wait_for_server(port, timeout=5.0):
@@ -189,7 +203,10 @@ def wait_for_server(port, timeout=5.0):
         try:
             with _urlrequest.urlopen(f"http://127.0.0.1:{port}/", timeout=1) as resp:
                 return
-        except Exception:
+        except Exception as e:
+            # any HTTP response (incl. 401) proves the server is listening
+            if isinstance(e, urlerror.HTTPError):
+                return
             _time.sleep(0.05)
     raise RuntimeError(f"fake server on port {port} never came up")
 
