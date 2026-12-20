@@ -17,6 +17,7 @@ import unittest
 import zlib
 from http.client import HTTPConnection
 from pathlib import Path
+from unittest import mock
 from urllib import error as urlerror
 from urllib import request as urlrequest
 
@@ -955,12 +956,19 @@ class RecordingStashDeleteHandler(http.server.BaseHTTPRequestHandler):
 class RecordingInvokeAIDeleteHandler(http.server.BaseHTTPRequestHandler):
     calls = []
     ok = True
+    empty = False  # no body, 204 status — the regression case
 
     def log_message(self, *a):
         pass
 
     def do_DELETE(self):
         type(self).calls.append(("DELETE", self.path, None))
+        if self.empty:
+            # 204 No Content without a body at all; the client must treat
+            # this as a successful delete, not a JSON parse failure.
+            self.send_response(204)
+            self.end_headers()
+            return
         if self.ok:
             body = b"{}"
             self.send_response(200)
@@ -971,6 +979,46 @@ class RecordingInvokeAIDeleteHandler(http.server.BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+
+class FakeDeleteResponse:
+    """urlopen contract for a response with a status and an (optional) body."""
+
+    def __init__(self, status, body=b""):
+        self.status = status
+        self._body = body
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+
+class TestInvokeAIDeleteResponse(unittest.TestCase):
+    """Unit-level coverage of the DELETE status/result mapping, no network.
+
+    The committed loopback tests skip in sandboxes; this verifies the same
+    contract against the exact fake an empty 204 response behaves as.
+    """
+
+    def test_empty_204_counts_as_success(self):
+        with mock.patch("image_cleanup.urlrequest.urlopen",
+                        new=lambda *a, **kw: FakeDeleteResponse(204)):
+            ok, detail = image_cleanup._invokeai_delete("http://127.0.0.1:1", "token", "img.png")
+        self.assertTrue(ok)
+        self.assertEqual(detail, "")
+
+    def test_http_error_counts_as_failure(self):
+        def boom(*a, **kw):
+            raise urlerror.HTTPError("http://127.0.0.1:1", 500, "boom", None, None)
+
+        with mock.patch("image_cleanup.urlrequest.urlopen", new=boom):
+            ok, _detail = image_cleanup._invokeai_delete("http://127.0.0.1:1", "token", "img.png")
+        self.assertFalse(ok)
 
 
 class DeleteTestBase(unittest.TestCase):
@@ -1233,6 +1281,92 @@ class TestDeleteLocal(DeleteTestBase):
         code, _, err = self.run_delete("--list", self.list_file, "--root", self.tmp, "--log", self.list_file)
         self.assertEqual(code, 2)
 
+    def test_log_hardlinked_to_list_file_refused(self):
+        img = self.write_image()
+        self.write_list([self.entry_for(img)])
+        log = self.tmp / "run.jsonl"
+        os.link(self.list_file, log)
+        original = self.list_file.read_bytes()
+        code, _, _ = self.run_delete("--list", self.list_file, "--root", self.tmp, "--log", log)
+        self.assertEqual(code, 2)
+        self.assertEqual(self.list_file.read_bytes(), original)
+
+    def test_log_hardlinked_to_listed_image_refused(self):
+        img = self.write_image()
+        self.write_list([self.entry_for(img)])
+        log = self.tmp / "run.jsonl"
+        os.link(img, log)
+        before = img.read_bytes()
+        # dry run is not safe either: the guard must refuse before writing
+        code, _, _ = self.run_delete("--list", self.list_file, "--root", self.tmp, "--log", log)
+        self.assertEqual(code, 2)
+        self.assertEqual(img.read_bytes(), before)
+        self.assertTrue(img.exists())
+
+    def test_parent_directory_swapped_after_validation_fails_closed(self):
+        # root/sub/img.png validates against a real parent; the parent is then
+        # replaced by a symlink pointing at a directory outside the root with
+        # a victim file, and the list entry's hash is the victim's own hash
+        # (the attacker controls the swap and the victim). Hashing and the
+        # unlink must anchor to the validated path and refuse.
+        root = self.tmp / "root"
+        sub = root / "sub"
+        sub.mkdir(parents=True)
+        img = sub / "img.png"
+        img.write_bytes(b"\x89PNG reviewed file")
+        with tempfile.TemporaryDirectory(prefix="image-cleanup-victim-") as outside:
+            victim = Path(outside) / "img.png"
+            victim.write_bytes(b"victim content")
+            victim_sha = hashlib.sha256(b"victim content").hexdigest()
+            self.write_list([self.entry_for(img, sha256=victim_sha)])
+            original_check = image_cleanup._check_entry_paths
+            fired = []
+
+            def check_then_swap(entries, roots):
+                valid = original_check(entries, roots)
+                if not fired:
+                    fired.append(True)
+                    os.rename(str(sub), str(root / "sub.moved"))
+                    os.symlink(outside, str(sub))
+                return valid
+
+            image_cleanup._check_entry_paths = check_then_swap
+            try:
+                code, stdout, _stderr = self.run_delete(
+                    "--list", self.list_file, "--root", root, "--apply")
+            finally:
+                image_cleanup._check_entry_paths = original_check
+
+            self.assertEqual(code, 1)
+            self.assertTrue(victim.exists(), "symlink-swap must not delete the victim outside the root")
+            self.assertTrue((root / "sub.moved" / "img.png").exists(), "reviewed file must survive")
+            lines = recorded_paths(stdout)
+            self.assertEqual(lines[0]["action"], "error")
+
+    def test_apply_deletes_file_under_symlinked_parent(self):
+        # A symlinked parent resolving inside the root is valid and must still delete.
+        real_dir = self.tmp / "real-dir"
+        real_dir.mkdir()
+        img = real_dir / "img.png"
+        img.write_bytes(b"\x89PNG fake")
+        (self.tmp / "linked-dir").symlink_to(real_dir)
+        self.write_list([self.entry_for(self.tmp / "linked-dir" / "img.png")])
+        code, stdout, _stderr = self.run_delete("--list", self.list_file, "--root", self.tmp, "--apply")
+        self.assertEqual(code, 0)
+        self.assertFalse(img.exists())
+
+    def test_apply_deletes_sidecar_by_anchored_name(self):
+        # The sidecar unlink must target the sidecar next to the reviewed file,
+        # not a mutable path: both are deleted through the anchored descriptor.
+        img = self.write_image()
+        sidecar = Path(str(img).removesuffix(".png") + ".json")
+        sidecar.write_text("{}", encoding="utf-8")
+        self.write_list([self.entry_for(img)])
+        code, _, _ = self.run_delete("--list", self.list_file, "--root", self.tmp, "--apply")
+        self.assertEqual(code, 0)
+        self.assertFalse(img.exists())
+        self.assertFalse(sidecar.exists())
+
 
 @LO
 class TestDeleteStash(DeleteTestBase):
@@ -1322,6 +1456,7 @@ class TestDeleteInvokeAI(DeleteTestBase):
         super().setUp()
         RecordingInvokeAIDeleteHandler.calls = []
         RecordingInvokeAIDeleteHandler.ok = True
+        RecordingInvokeAIDeleteHandler.empty = False
         port = free_port()
         server = serve_in_thread(RecordingInvokeAIDeleteHandler, port)
         wait_for_server(port)
@@ -1348,6 +1483,17 @@ class TestDeleteInvokeAI(DeleteTestBase):
         code, _, _ = self.run_invokeai()
         self.assertEqual(code, 0)
         self.assertEqual(RecordingInvokeAIDeleteHandler.calls, [])
+        self.assertTrue(img.exists())
+
+    def test_empty_204_response_counts_as_success(self):
+        RecordingInvokeAIDeleteHandler.empty = True
+        img = self.write_image()
+        self.write_list([self.entry_for(img, source="invokeai", ident="img.png")])
+        code, stdout, stderr = self.run_invokeai("--apply")
+        self.assertEqual(code, 0)
+        lines = recorded_paths(stdout)
+        self.assertEqual(lines[0]["action"], "delete")
+        self.assertIn("deleted 1", stderr)
         self.assertTrue(img.exists())
 
     def test_api_failure_leaves_file_and_exits_1(self):

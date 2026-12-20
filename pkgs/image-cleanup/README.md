@@ -161,6 +161,16 @@ directory, any line is malformed, or any `action` is not `delete`. Entries
 are canonicalized with `os.path.realpath` before the containment check, so a
 symlinked root and a sibling symlink escape both fail closed.
 
+Safety notes: hashing and deletion are anchored to the validated path
+through a no-follow directory descriptor, so a symlink swapped into the path
+after preflight cannot redirect them outside every `--root` (the run fails
+closed with `cannot anchor path`). The log file is refused if it is a hard
+link to the list or to any listed file (`os.path.samefile`, not just
+realpath compare), in dry run as well. The audit log is only opened once
+this guard passes. InvokeAI delete success is decided from the HTTP response
+alone (any 2xx, including an empty `204 No Content` body), never from JSON
+parsing.
+
 Per entry (in list order):
 
 - Duplicate paths are logged as `skip` (`duplicate path`).
@@ -213,8 +223,13 @@ no network, no secrets. The `delete` subcommand is covered by offline tests:
 dry run leaves everything and makes no API call, `--apply` deletes the file
 (and sidecar for local entries), `--keep-prompts` keeps the sidecar,
 outside-root and symlink-escape refusals delete nothing, sha mismatch skips,
-API failure leaves the file and exits 1, duplicates skip, and a missing file
-with an id still calls the API.
+API failure leaves the file and exits 1, duplicates skip, missing file with
+an id still calls the API. Hard-linked logs (to the list or to a listed
+image) are refused in dry run as well, a parent directory swapped to a
+symlink after validation fails closed and touches neither the victim outside
+the root nor the reviewed file, InvokeAI treats an empty `204 No Content`
+response as a successful delete, and a regular sidecar next to the reviewed
+file is deleted through the same anchored descriptor.
 
 ## Notes
 

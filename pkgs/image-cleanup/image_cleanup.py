@@ -17,6 +17,7 @@ import io
 import json
 import os
 import re
+import stat
 import struct
 import sys
 import tempfile
@@ -127,6 +128,46 @@ def _sha256_file(path):
             if not block:
                 break
             h.update(block)
+    return h.hexdigest()
+
+
+def _open_parent_dir_nofollow(real_path):
+    """Open the directory containing a validated real file path, no-follow.
+
+    Walks every component from the filesystem root with O_NOFOLLOW and
+    O_DIRECTORY. A symlink swapped into the path after validation fails this
+    open instead of redirecting later operations outside every --root, and
+    operations through the returned descriptor cannot be redirected by a
+    later swap either. Returns (dir_fd, basename); caller owns dir_fd.
+    """
+    path = os.path.abspath(real_path)
+    head, name = os.path.split(path)
+    dir_fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for component in head.split(os.sep):
+            if not component:
+                continue
+            next_fd = os.open(component, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+            os.close(dir_fd)
+            dir_fd = next_fd
+        return dir_fd, name
+    except Exception:
+        os.close(dir_fd)
+        raise
+
+
+def _sha256_file_fd(dir_fd, name):
+    """Hash `name` inside an anchored directory, no symlinks followed."""
+    h = hashlib.sha256()
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    try:
+        while True:
+            block = os.read(fd, 65536)
+            if not block:
+                break
+            h.update(block)
+    finally:
+        os.close(fd)
     return h.hexdigest()
 
 
@@ -335,7 +376,12 @@ def _normalize_path(p):
         return p
 
 
-def _fetch_json(url, timeout=HTTP_TIMEOUT, payload=None, headers=None, method=None):
+def _fetch_http(url, timeout=HTTP_TIMEOUT, payload=None, headers=None, method=None):
+    """Perform one HTTP request; return (status, raw body bytes).
+
+    Raises on transport errors and on non-2xx responses (urlopen raises
+    HTTPError). The caller decides what the response means.
+    """
     if method is None:
         method = "POST" if payload is not None else "GET"
     req = urlrequest.Request(url, method=method)
@@ -347,6 +393,12 @@ def _fetch_json(url, timeout=HTTP_TIMEOUT, payload=None, headers=None, method=No
         req.add_header("Content-Type", "application/json")
     with urlrequest.urlopen(req, data=data, timeout=timeout) as resp:
         body = resp.read()
+        status = resp.status
+    return status, body
+
+
+def _fetch_json(url, timeout=HTTP_TIMEOUT, payload=None, headers=None, method=None):
+    _status, body = _fetch_http(url, timeout=timeout, payload=payload, headers=headers, method=method)
     return json.loads(body.decode("utf-8", errors="replace"))
 
 
@@ -1255,6 +1307,14 @@ def review(argv=None):
 STASH_DELETE_QUERY = "mutation ImageDestroy($input: ImageDestroyInput!) { imageDestroy(input: $input) }"
 
 
+def _same_file(a, b):
+    """True if two paths refer to the same file (hard links included)."""
+    try:
+        return os.path.lexists(a) and os.path.lexists(b) and os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def _now_iso():
     return datetime.now(timezone.utc).isoformat()
 
@@ -1288,13 +1348,19 @@ def _stash_delete(base_url, api_key, entry_id):
 
 
 def _invokeai_delete(base_url, token, image_name):
-    """Delete one image via the InvokeAI REST delete endpoint (by image name)."""
+    """Delete one image via the InvokeAI REST delete endpoint (by image name).
+
+    Success is decided from the HTTP response alone: the endpoint may answer
+    with an empty body (e.g. 204 No Content), which is not parseable as JSON.
+    """
     url = f"{base_url.rstrip('/')}/api/v1/images/i/{urlquote(str(image_name), safe='')}"
     headers = {"Authorization": f"Bearer {token}"} if token else None
     try:
-        _fetch_json(url, method="DELETE", headers=headers)
+        status, _body = _fetch_http(url, method="DELETE", headers=headers)
     except Exception as e:
         return False, str(e)
+    if not 200 <= status < 300:
+        return False, f"unexpected HTTP status: {status}"
     return True, ""
 
 
@@ -1401,6 +1467,14 @@ def delete(argv=None):
                 die(f"--log must not be a symlink: {log_path}", 2)
             if not os.path.isfile(log_path):
                 die(f"--log must be a regular file: {log_path}", 2)
+            # Realpath comparison cannot see hard links: an existing log that
+            # shares an inode with the list or a listed file would be appended
+            # to, corrupting the input even in dry run.
+            if _same_file(log_path, list_path):
+                die(f"--log must not be the --list file (hard link): {log_path}", 2)
+            for e in valid:
+                if _same_file(log_path, e["path"]):
+                    die(f"--log must not be a listed path (hard link): {log_path}", 2)
         try:
             logf = open(log_path, "a", encoding="utf-8")
         except Exception as e:
@@ -1437,43 +1511,110 @@ def delete(argv=None):
         needs_api = e["source"] in ("stash", "invokeai")
         file_missing = not os.path.lexists(raw_path)
 
-        sha_bad = False
-        if not file_missing and e["sha256"]:
+        # Anchor hashing and deletion to the preflight-validated real path
+        # through a no-follow directory descriptor: a symlink swapped into
+        # the path afterwards must not redirect them outside every --root.
+        anchor = None
+        if not file_missing:
             try:
-                actual = _sha256_file(raw_path)
-            except Exception:
-                actual = None
-            if actual != e["sha256"]:
-                sha_bad = True
-
-        if needs_api and e["id"] is None:
-            failed += 1
-            emit("error", raw_path, e["sha256"], e["source"], e["id"], "",
-                 f"{e['source']} entry has no id")
-            continue
-
-        if sha_bad:
-            failed += 1
-            emit("error", raw_path, e["sha256"], e["source"], e["id"], "sha256 mismatch",
-                 "sha256 mismatch")
-            continue
-
-        if not args.apply:
-            if file_missing and not needs_api:
-                skipped += 1
-                emit("skip", raw_path, e["sha256"], e["source"], e["id"], "missing file")
+                anchor = _open_parent_dir_nofollow(real)
+            except Exception as ex:
+                failed += 1
+                emit("error", raw_path, e["sha256"], e["source"], e["id"], "",
+                     f"cannot anchor path: {ex}")
                 continue
-            would_delete += 1
-            emit("would-delete", raw_path, e["sha256"], e["source"], e["id"], "planned")
-            continue
+        try:
+            sha_bad = False
+            if anchor is not None and e["sha256"]:
+                anchor_fd, anchor_name = anchor
+                try:
+                    actual = _sha256_file_fd(anchor_fd, anchor_name)
+                except Exception:
+                    actual = None
+                if actual != e["sha256"]:
+                    sha_bad = True
 
-        # apply mode
-        if file_missing:
-            if not needs_api:
-                skipped += 1
-                emit("skip", raw_path, e["sha256"], e["source"], e["id"], "missing file")
+            if needs_api and e["id"] is None:
+                failed += 1
+                emit("error", raw_path, e["sha256"], e["source"], e["id"], "",
+                     f"{e['source']} entry has no id")
                 continue
-            # The record may outlive the file: still attempt the API delete.
+
+            if sha_bad:
+                failed += 1
+                emit("error", raw_path, e["sha256"], e["source"], e["id"], "sha256 mismatch",
+                     "sha256 mismatch")
+                continue
+
+            if not args.apply:
+                if file_missing and not needs_api:
+                    skipped += 1
+                    emit("skip", raw_path, e["sha256"], e["source"], e["id"], "missing file")
+                    continue
+                would_delete += 1
+                emit("would-delete", raw_path, e["sha256"], e["source"], e["id"], "planned")
+                continue
+
+            # apply mode
+            if file_missing:
+                if not needs_api:
+                    skipped += 1
+                    emit("skip", raw_path, e["sha256"], e["source"], e["id"], "missing file")
+                    continue
+                # The record may outlive the file: still attempt the API delete.
+                if e["source"] == "stash":
+                    base = os.environ.get("STASH_URL")
+                    key = os.environ.get("STASH_API_KEY")
+                else:
+                    base = os.environ.get("INVOKEAI_URL")
+                    key = os.environ.get("INVOKEAI_TOKEN")
+                if not base or (e["source"] == "stash" and not key):
+                    failed += 1
+                    emit("error", raw_path, e["sha256"], e["source"], e["id"], "",
+                         "missing env: STASH_URL/STASH_API_KEY" if e["source"] == "stash" else "missing env: INVOKEAI_URL")
+                    continue
+                ok, detail = _stash_delete(base, key, e["id"]) if e["source"] == "stash" else _invokeai_delete(base, key, e["id"])
+                if ok:
+                    deleted += 1
+                    emit("delete", raw_path, e["sha256"], e["source"], e["id"], "API delete ok")
+                else:
+                    failed += 1
+                    emit("error", raw_path, e["sha256"], e["source"], e["id"], "", detail)
+                continue
+
+            # apply mode, file exists
+            if e["source"] == "comfyui":
+                anchor_fd, anchor_name = anchor
+                try:
+                    os.unlink(anchor_name, dir_fd=anchor_fd)
+                except Exception as ex:
+                    failed += 1
+                    emit("error", raw_path, e["sha256"], e["source"], e["id"], "", f"unlink failed: {ex}")
+                    continue
+                sidecar_name = os.path.splitext(anchor_name)[0] + ".json"
+                result = "deleted"
+                if args.keep_prompts:
+                    result = "deleted (prompts kept)"
+                else:
+                    try:
+                        st = os.stat(sidecar_name, dir_fd=anchor_fd, follow_symlinks=False)
+                        if not stat.S_ISREG(st.st_mode):
+                            result = "deleted (kept symlinked/non-regular sidecar)"
+                        else:
+                            os.unlink(sidecar_name, dir_fd=anchor_fd)
+                            result = "deleted (file + sidecar)"
+                    except FileNotFoundError:
+                        pass
+                    except Exception as ex:
+                        failed += 1
+                        emit("error", raw_path, e["sha256"], e["source"], e["id"], result,
+                             f"sidecar unlink failed: {ex}")
+                        continue
+                deleted += 1
+                emit("delete", raw_path, e["sha256"], e["source"], e["id"], result)
+                continue
+
+            # API sources: the API owns the file; never unlink locally.
             if e["source"] == "stash":
                 base = os.environ.get("STASH_URL")
                 key = os.environ.get("STASH_API_KEY")
@@ -1492,56 +1633,13 @@ def delete(argv=None):
             else:
                 failed += 1
                 emit("error", raw_path, e["sha256"], e["source"], e["id"], "", detail)
-            continue
-
-        # apply mode, file exists
-        if e["source"] == "comfyui":
-            try:
-                os.unlink(raw_path)
-            except Exception as ex:
-                failed += 1
-                emit("error", raw_path, e["sha256"], e["source"], e["id"], "", f"unlink failed: {ex}")
                 continue
-            sidecar = Path(raw_path).with_suffix(".json")
-            result = "deleted"
-            if args.keep_prompts:
-                result = "deleted (prompts kept)"
-            else:
+        finally:
+            if anchor is not None:
                 try:
-                    if os.path.lexists(sidecar) and not os.path.islink(sidecar) and os.path.isfile(sidecar):
-                        os.unlink(sidecar)
-                        result = "deleted (file + sidecar)"
-                    elif os.path.lexists(sidecar):
-                        result = "deleted (kept symlinked/non-regular sidecar)"
-                except Exception as ex:
-                    failed += 1
-                    emit("error", raw_path, e["sha256"], e["source"], e["id"], result,
-                         f"sidecar unlink failed: {ex}")
-                    continue
-            deleted += 1
-            emit("delete", raw_path, e["sha256"], e["source"], e["id"], result)
-            continue
-
-        # API sources: the API owns the file; never unlink locally.
-        if e["source"] == "stash":
-            base = os.environ.get("STASH_URL")
-            key = os.environ.get("STASH_API_KEY")
-        else:
-            base = os.environ.get("INVOKEAI_URL")
-            key = os.environ.get("INVOKEAI_TOKEN")
-        if not base or (e["source"] == "stash" and not key):
-            failed += 1
-            emit("error", raw_path, e["sha256"], e["source"], e["id"], "",
-                 "missing env: STASH_URL/STASH_API_KEY" if e["source"] == "stash" else "missing env: INVOKEAI_URL")
-            continue
-        ok, detail = _stash_delete(base, key, e["id"]) if e["source"] == "stash" else _invokeai_delete(base, key, e["id"])
-        if ok:
-            deleted += 1
-            emit("delete", raw_path, e["sha256"], e["source"], e["id"], "API delete ok")
-        else:
-            failed += 1
-            emit("error", raw_path, e["sha256"], e["source"], e["id"], "", detail)
-            continue
+                    os.close(anchor[0])
+                except Exception:
+                    pass
 
     print(f"image-cleanup delete: deleted {deleted}, would-delete {would_delete}, skipped {skipped}, failed {failed}",
           file=sys.stderr)
