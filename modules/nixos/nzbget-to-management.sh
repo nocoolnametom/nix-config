@@ -191,9 +191,11 @@ process_files() {
 	local pass=0
 	while true; do
 		# Find finished video files, excluding _unpack directories
-		mapfile -t files < <(find "$INPUT_ROOT" -type f \( -iname '*.mp4' -o -iname '*.mkv' \) \
+		mapfile -t files < <(find "$INPUT_ROOT" \
+			\( -type d -name '.*' ! -path "$INPUT_ROOT" \) -prune \
+			-o -type f \( -iname '*.mp4' -o -iname '*.mkv' \) \
 			-not -path "*/$UNPACKING_DIR_NAME/*" \
-			-not -path "*/.*" \
+			! -name '.*' \
 			-print | sort)
 
 		if [[ ${#files[@]} -eq 0 ]]; then
