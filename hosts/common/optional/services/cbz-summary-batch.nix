@@ -26,7 +26,8 @@
 #     has its model loaded or a free slot, so it never makes it evict another
 #     model (build-cbz-summary --share free-slot).
 #
-#  Content check: a book the age check (the [check] prompt, from nix-secrets)
+#  Content check: a book the age check (the [check] prompt, from nix-secrets,
+#  asked of programs.build-cbz-summary.checkModel, a strict model)
 #  flags is set aside instead: nothing about it is written or kept (its
 #  sidecars are deleted, here and in the library), and its path and the
 #  reason are listed by `cbz-summary-batch-status` for review.

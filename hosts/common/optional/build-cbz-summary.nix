@@ -56,6 +56,16 @@ in
       defaultText = lib.literalExpression "pkgs.my-sd-models.machinePrimaryLLMs.<llmHost>.comicReader";
       description = "Vision model, as `llmUrl`'s /models lists it.";
     };
+    checkModel = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = pkgs.my-sd-models.machinePrimaryLLMs.${cfg.llmHost}.critic or null;
+      defaultText = lib.literalExpression "pkgs.my-sd-models.machinePrimaryLLMs.<llmHost>.critic or null";
+      description = ''
+        Model for the content check ([check] model), on `llmUrl`. A model that
+        judges strictly, kept apart from the vision model, which may be tuned
+        to describe everything. null: the vision model checks its own summaries.
+      '';
+    };
     hfHubCache = lib.mkOption {
       type = lib.types.str;
       default = "${lemonadeCache}/hf/hub";
@@ -136,8 +146,12 @@ in
                 prompt_rules = cfg.prompts.tag_prompt_rules;
               };
           }
-          // lib.optionalAttrs (cfg.prompts.content_check_prompt != null) {
-            check.prompt = cfg.prompts.content_check_prompt;
+          // {
+            check =
+              lib.optionalAttrs (cfg.prompts.content_check_prompt != null) {
+                prompt = cfg.prompts.content_check_prompt;
+              }
+              // lib.optionalAttrs (cfg.checkModel != null) { model = cfg.checkModel; };
           }
         );
   };

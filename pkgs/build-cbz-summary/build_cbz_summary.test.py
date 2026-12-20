@@ -273,6 +273,21 @@ def main():
     os.remove(os.path.join(work, "content-check.json"))
     build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--content-check", "--json", f"{out}/ok.json"])
     assert os.path.exists(f"{out}/ok.json") and not json.load(open(os.path.join(work, "content-check.json")))["flagged"]
+    # The check can use its own model; a new model or a new question asks again, else the
+    # cached answer stands.
+    n = len(CALLS)
+    build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--content-check", "--check-model", "checker"])
+    assert [c["model"] for c in CALLS[n:]] == ["checker"], CALLS[n:]
+    assert json.load(open(os.path.join(work, "content-check.json")))["model"] == "checker"
+    build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--content-check", "--check-model", "checker"])
+    assert len(CALLS) - n == 1
+    stricter = os.path.join(tmp, "stricter.toml")
+    with open(stricter, "w") as f:
+        f.write('[check]\nprompt = "Check it for one thing only: whether anyone is under 18 or of unstated age."\n'
+                'model = "checker"\n')
+    build_cbz_summary.main(["-i", book, "--config", cfg, "--config", stricter, "--comicinfo-only", "--content-check"])
+    assert [c["model"] for c in CALLS[n:]] == ["checker", "checker"], CALLS[n:]
+    assert "unstated age" in json.dumps(CALLS[-1]), CALLS[-1]
 
     # Without a vocabulary it says what to set.
     try:

@@ -96,7 +96,7 @@ import screenplay  # noqa: E402
 import sidecar  # noqa: E402
 import tags  # noqa: E402
 
-VERSION = "0.6.4"
+VERSION = "0.6.5"
 
 # Overridable so tests never read the host's config.
 SYSTEM_CONFIG = os.environ.get("BUILD_CBZ_SUMMARY_SYSTEM_CONFIG", "/etc/build-cbz-summary/config.toml")
@@ -212,6 +212,7 @@ def parse_args(argv):
                     help="stop (exit 75, resumable) when this machine has less memory available")
     sh.add_argument("--content-check", action="store_true",
                     help="run the [check] prompt's age check: a flagged book gets nothing written, exit 3")
+    sh.add_argument("--check-model", help="model for the content check (default: [check] model, else the vision model)")
 
     ap.add_argument("--config", action="append", default=[], help="extra config file (TOML), may repeat")
     return ap.parse_args(argv)
@@ -396,14 +397,28 @@ def check_content(a, cfg, work, summary):
     if os.path.exists(path):
         with open(path) as f:
             result = json.load(f)
-    if not result or result.get("summary_sha") != sha:
-        question = cfg["check"].get("prompt") or ""
-        if not question.strip():
-            raise SystemExit("the content check needs [check] prompt in the config; refusing to skip it")
-        args = llm_args(a, cfg)
-        result = guard.content_check(summary, screenplay.cast_line(screenplay.named_cast(summary.get("cast") or {})),
-                                     json_caller(args, CHECK_SYSTEM), question)
-        result.update(summary_sha=sha, model=args.model, date=datetime.date.today().isoformat())
+    question = cfg["check"].get("prompt") or ""
+    if not question.strip():
+        raise SystemExit("the content check needs [check] prompt in the config; refusing to skip it")
+    args = llm_args(a, cfg)
+    # The check may use its own model ([check] model): one that judges strictly, not the one
+    # that wrote the summary. A change of model or question runs the check again.
+    args.model = a.check_model or cfg["check"].get("model") or args.model
+    question_sha = hashlib.sha1(question.strip().encode()).hexdigest()[:10]
+    if not result or (result.get("summary_sha"), result.get("model"), result.get("question_sha")) != (
+            sha, args.model, question_sha):
+        gate, model = screenplay.BEFORE_REQUEST, None
+        if gate is not None:
+            model, gate.model = gate.model, args.model
+        try:
+            result = guard.content_check(
+                summary, screenplay.cast_line(screenplay.named_cast(summary.get("cast") or {})),
+                json_caller(args, CHECK_SYSTEM), question)
+        finally:
+            if gate is not None:
+                gate.model = model
+        result.update(summary_sha=sha, model=args.model, question_sha=question_sha,
+                      date=datetime.date.today().isoformat())
         with open(path, "w") as f:
             json.dump(result, f, indent=1)
     if result["flagged"]:
