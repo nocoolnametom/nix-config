@@ -211,12 +211,13 @@ let
     default = hostPrimaryLLMs.hermes or hermesModel;
     context_length = inklingContextLength;
   };
-  # Window bill serves gpt-oss-120b with, per request (hosts/bill/default.nix,
-  # recipeOptions: two slots sharing twice this); keep the two equal.
+  # Window each worker session is told for bill's worker model (Qwen4 since
+  # 2026-12-20: my-sd-models serves it four requests at once from one shared
+  # 262K cache, and Hermes compresses at half this, so four sessions fit).
   billWorkerContextLength = 131072;
   # The worker profile's model, which runs every Implement / Review / Test and
-  # PR card: bill's "worker" role (gpt-oss-120b, ~5B active, 25-50 tok/s), else
-  # Inkling. From 2026-12-11 to 2026-12-19 the worker shared barliman's Inkling
+  # PR card: bill's "worker" role (the stock Qwen4 since 2026-12-20, 55-70
+  # tok/s alone; gpt-oss-120b from 2026-12-19), else Inkling. From 2026-12-11 to 2026-12-19 the worker shared barliman's Inkling
   # with main chat, vision and titles: with two cards and a chat running it fell
   # to 0.2-12 tok/s while bill sat idle.
   workerModel =
