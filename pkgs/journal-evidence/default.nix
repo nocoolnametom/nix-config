@@ -14,7 +14,7 @@ writeShellApplication {
   ];
 
   text = ''
-    exec ${python3.interpreter} ${builtins.readFile ./journal_evidence.py} "$@"
+    exec ${python3.interpreter} ${./journal_evidence.py} "$@"
   '';
 
   meta = {
