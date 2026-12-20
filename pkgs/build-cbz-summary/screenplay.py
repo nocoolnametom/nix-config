@@ -145,15 +145,40 @@ _NLINE = re.compile(r"^NAME\s+(\w+)\s+(.+?)\s+who=(\S+)\s+by=(\S+)\s*(?:\|\s*(.*
 PAGE_KINDS = ("story", "cover", "chapter_title", "credits", "ad", "blank", "other")
 
 
+# How many more times a page the model left out of its answer is sent again before it is
+# recorded as unanswered (a later --resume tries it again).
+MISSING_PAGE_RETRIES = 2
+
+
 def fix_page_labels(pages, labels):
-    """Give each answered page the label of the page sent in its place when the answer's label is not
-    one that was sent (a model may garble a long label); pages with a label that was sent keep it."""
+    """Match an answer's pages to the labels of the pages sent; returns the pages kept, in order.
+    A label that was not sent (a model may garble a long label) takes the label of the page sent in
+    its place. A label given twice is, when a sent page is missing and the answer has no more pages
+    than were sent, that missing page; otherwise it is the same page split in two, and the second
+    record's panels, names and people are added to the first."""
+    pages = [p for p in pages if isinstance(p, dict)]
     used = {str(p.get("page")) for p in pages} & set(labels)
     for i, p in enumerate(pages):
         if str(p.get("page")) not in labels and i < len(labels) and labels[i] not in used:
             p["page"] = labels[i]
             used.add(labels[i])
-    return pages
+    out, first = [], {}
+    for i, p in enumerate(pages):
+        lab = str(p.get("page"))
+        if lab in first:
+            left = [x for x in labels if x not in used]
+            if left and len(pages) <= len(labels):
+                p["page"] = labels[i] if i < len(labels) and labels[i] in left else left[0]
+                used.add(p["page"])
+            else:
+                keep = first[lab]
+                keep["panels"] = (keep.get("panels") or []) + (p.get("panels") or [])
+                keep["name_evidence"] = (keep.get("name_evidence") or []) + (p.get("name_evidence") or [])
+                keep["people"] = {**(p.get("people") or {}), **(keep.get("people") or {})}
+                continue
+        first[str(p.get("page"))] = p
+        out.append(p)
+    return out
 
 
 def parse_compact(text):
@@ -1040,10 +1065,12 @@ def main(argv=None):
     jl = open(jpath, "w")
     for p in pages:
         jl.write(json.dumps(p, ensure_ascii=False) + "\n")
-    names_todo = [n for n in names if page_label(n) not in done]
-    for i in range(0, len(names_todo), args.pages_per_call):
+    queue = [n for n in names if page_label(n) not in done]
+    missed = {}
+    while queue:
+        chunk, queue = queue[: args.pages_per_call], queue[args.pages_per_call:]
         batch = []
-        for n in names_todo[i: i + args.pages_per_call]:
+        for n in chunk:
             mrec = magi.get(page_label(n))
             b64, size = encode_page(zf.read(n), args.max_edge, args.quality, mrec)
             batch.append({"name": n, "label": page_label(n), "b64": b64, "size": size, "magi": mrec})
@@ -1080,7 +1107,23 @@ def main(argv=None):
                 if r.get("role"):
                     c["role"] = r["role"]
         story = data.get("story_so_far") or story
-        for p in fix_page_labels(data.get("pages") or [], [b["label"] for b in batch]):
+        answered = fix_page_labels(data.get("pages") or [], [b["label"] for b in batch])
+        got = {str(p.get("page")) for p in answered}
+        # A page the answer left out is sent again (at the front of the queue, so pages stay in
+        # order); after MISSING_PAGE_RETRIES it is recorded as unanswered.
+        again = []
+        for b in batch:
+            if b["label"] in got:
+                continue
+            missed[b["label"]] = missed.get(b["label"], 0) + 1
+            if missed[b["label"]] <= MISSING_PAGE_RETRIES:
+                again.append(b["name"])
+            else:
+                answered.append({"page": b["label"], "kind": "other", "panels": [], "error": "unanswered"})
+        if again:
+            print(f"  answer left out {[page_label(n) for n in again]}; sending again", file=sys.stderr)
+            queue = again + queue
+        for p in answered:
             for pan in p.get("panels") or []:
                 pan["dialogue"] = [d for d in pan.get("dialogue") or [] if isinstance(d, dict) and (d.get("text") or "").strip()]
             pages.append(p)
@@ -1095,6 +1138,9 @@ def main(argv=None):
         print(f"  {st}", file=sys.stderr)
         json.dump({"cast": cast, "story": story, "stats": stats}, open(spath, "w"), ensure_ascii=False)
     jl.close()
+    # Book order (a page sent again comes back after the page sent with it).
+    order = {page_label(n): k for k, n in enumerate(names)}
+    pages.sort(key=lambda p: order.get(str(p.get("page")), len(order)))
 
     remap, merge_log = find_merges(args, pages, cast) if not args.no_merge else ({}, [])
     if remap:

@@ -28,6 +28,7 @@ import build_cbz_summary  # noqa: E402
 
 CALLS = []
 HEALTH_GETS = []
+LEAVE_OUT = set()  # page labels the fake model leaves out of its next answer that has them
 CHECK = {"minor": "no", "reason": "adults only"}
 
 
@@ -51,7 +52,9 @@ class Fake(http.server.BaseHTTPRequestHandler):
         c = body["messages"][-1]["content"]
         if isinstance(c, list):
             labels = re.search(r"labels in order: ([^.]*)\.", c[0]["text"]).group(1).split(", ")
-            text = page_answer(labels)
+            left_out = LEAVE_OUT & set(labels)
+            LEAVE_OUT.difference_update(left_out)
+            text = page_answer([x for x in labels if x not in left_out])
         elif "Check it for one thing only" in c:
             text = json.dumps(CHECK)
         elif c.startswith("You tag a manga"):
@@ -165,6 +168,16 @@ def main():
     build_cbz_summary.main(["-i", book, "--config", cfg, "--magi", magi, "-o", f"{out}/again.md"])
     pages = [json.loads(ln)["page"] for ln in open(os.path.join(work, "pages.jsonl"))]
     assert len(pages) == 3 and "[Aoba" not in pages, pages
+    # A page the model leaves out of its answer is sent again, and the book keeps its page order
+    # (it used to be dropped: the screenplay skipped it).
+    LEAVE_OUT.add("001")
+    n = len(CALLS)
+    build_cbz_summary.main(["-i", book, "--config", cfg, "--magi", magi, "--fresh", "-o", f"{out}/leftout.md"])
+    sent = [re.search(r"labels in order: ([^.]*)\.", c["messages"][-1]["content"][0]["text"]).group(1)
+            for c in CALLS[n:] if isinstance(c["messages"][-1]["content"], list)]
+    assert sent == ["001, 002", "001, 003"], sent
+    pages = [json.loads(ln)["page"] for ln in open(os.path.join(work, "pages.jsonl"))]
+    assert pages == ["001", "002", "003"], pages
     n = len(CALLS)
     build_cbz_summary.main(["-i", book, "--config", cfg, "--summary-only", "-o", f"{out}/resummary.md"])
     assert len(CALLS) - n == 2 and "Ann and Bob share tea." in open(f"{out}/resummary.md").read()

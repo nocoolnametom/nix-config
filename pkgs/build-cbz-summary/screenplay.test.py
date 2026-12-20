@@ -68,6 +68,15 @@ sent = ["[Aoba Q Madou] Joint Practice 1.1 - 001 (x3200)", "[Aoba Q Madou] Joint
         "[Aoba Q Madou] Joint Practice 1.1 - 003 (x3200)"]
 got = fix_page_labels([{"page": "[Aoba"}, {"page": sent[1]}, {"page": "?"}, {"page": "extra"}], sent)
 assert [p["page"] for p in got] == [sent[0], sent[1], sent[2], "extra"], got
+# A label given twice: with a sent page missing, the second is that page; with more pages than
+# were sent, it is one page split in two and is merged into the first.
+got = fix_page_labels([{"page": sent[0], "panels": [1]}, {"page": sent[0], "panels": [2]}], sent[:2])
+assert [(p["page"], p["panels"]) for p in got] == [(sent[0], [1]), (sent[1], [2])], got
+got = fix_page_labels([{"page": sent[0], "panels": [1], "people": {"A": "C1"}},
+                       {"page": sent[0], "panels": [2], "people": {"A": "C9", "B": "C2"}},
+                       {"page": sent[1], "panels": [3]}], sent[:2])
+assert [(p["page"], p["panels"]) for p in got] == [(sent[0], [1, 2]), (sent[1], [3])], got
+assert got[0]["people"] == {"A": "C1", "B": "C2"}, got[0]
 try:
     parse_compact("I can't help with that.")
     raise SystemExit("refusal should not parse")
