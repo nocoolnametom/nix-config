@@ -136,10 +136,10 @@ in
   services.open-webui.declaredSkills.video-batch = import "${inputs.my-sd-models}/prompts/owu-video-batch-skill.nix";
   # Workspace models (their prompts and settings live in my-sd-models).
   services.open-webui.declaredModels = import "${inputs.my-sd-models}/open-webui/models.nix";
-  # Bill's largest model keeps the story bibles: it reads more carefully than
-  # the writers (it caught facts the smaller models got wrong in testing).
+  # The story bibles' keeper: Hermes's planning model on bill (Qwen4 Q8 since
+  # 2026-12-20; the 122B before), so keeping them loads no extra model.
   services.open-webui.declaredFunctions.story_keeper.valves.keeper_model =
-    "bill.Qwen3.5-122B-A10B-MTP-GGUF";
+    "bill.${lib.removePrefix "user." billPrimaryLLMs.planning}";
   # Hermes's "hermesFast" role, as Lemonade lists it (no `user.`).
   services.open-webui.defaultChatModel = lib.removePrefix "user." primaryLLMs.hermesFast;
 
