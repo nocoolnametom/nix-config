@@ -45,6 +45,12 @@ work is unpublished: a file written or a branch-changing git command since
 the last successful git_publish, or, on a merge-conflict card, no publish
 at all this run.
 
+kanban_attach with inline content is refused on a card: the model has to
+type the bytes as base64 itself, and on 2026-12-19 review t_6323bb68's
+patch arrived with "excluding" turned into "exgluding" on two lines, which
+nothing noticed. A file goes in the `artifacts` list of kanban_complete or
+kanban_block as a path, so the bytes are read from disk.
+
 A terminal call on a card that names no `workdir` runs in the card's
 workspace (the "Workspace: <kind> @ <path>" line of the card): the worker's
 SSH shell otherwise starts in an empty placeholder, because Hermes's
@@ -130,6 +136,12 @@ UNPUBLISHED = (
     "(resolve, `git add`, `git commit`), commit what's left, publish with git_publish, and "
     "reply to the comments with git_pr_reply. Then complete. If you can't get there, "
     "kanban_block with what is unfinished."
+)
+NO_TYPED_ATTACHMENTS = (
+    "Not run: kanban_attach takes the file's bytes from you as base64, and bytes typed by a "
+    "model get corrupted without any error (t_6323bb68's patch, 2026-12-19). Write the file in "
+    "your worktree or scratch workspace instead, and name its path in the `artifacts` list of "
+    "kanban_complete or kanban_block; text for a person goes in a kanban_comment."
 )
 WORKTREE_UNFINISHED = (
     "Not run: your card's worktree isn't finished: {what}. Your work is what is committed on "
@@ -472,6 +484,8 @@ def _decide(tool_name: str, args: Any, session_id: str) -> Optional[dict[str, st
         return None
     if tool_name == "kanban_request_review":
         return {"action": "block", "message": NO_SAME_CARD_REVIEW}
+    if tool_name == "kanban_attach" and state["task"].startswith("# Kanban task"):
+        return {"action": "block", "message": NO_TYPED_ATTACHMENTS}
     if tool_name == "kanban_block" and ASKS_FOR_TIME.search(str((args or {}).get("reason") or "")):
         return {"action": "block", "message": NO_TIME_REQUESTS}
     if tool_name == "kanban_complete":

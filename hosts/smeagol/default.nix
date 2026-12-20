@@ -43,6 +43,7 @@ in
     "hosts/common/optional/services/agent-target.nix" # SSH account for the homelab's agents
     "hosts/common/optional/services/comfyui/default.nix"
     "hosts/common/optional/services/comfyui-video-api.nix" # Open WebUI's video generation, rendered by ComfyUI
+    "hosts/common/optional/services/transcode-memory-boost.nix" # more memory for an encode while ComfyUI is idle
     "hosts/common/optional/services/docker.nix"
     "hosts/common/optional/services/komodo-periphery.nix" # containers visible in Komodo (feanor)
     "hosts/common/optional/services/docker/invokeai.nix"
@@ -172,6 +173,10 @@ in
   services.stash-video-conversion.memoryHigh = "28G";
   services.stash-video-conversion.memoryMax = "29G";
   services.stash-video-conversion.sharedLockPath = "/var/lib/video-transcode.lock";
+  # 8K VR sources can need more than 29 GiB (one was OOM-killed at the cap on
+  # 2026-12-19): while ComfyUI is idle, unload its models and let the encode
+  # use what is free. Back to the caps above when ComfyUI gets work.
+  services.transcode-memory-boost.enable = true;
 
   users.groups.media = { };
   users.users."${configVars.username}".extraGroups = [

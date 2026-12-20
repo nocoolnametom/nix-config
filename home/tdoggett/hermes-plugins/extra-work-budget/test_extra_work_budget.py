@@ -351,6 +351,24 @@ class WorktreeMustBeFinished(unittest.TestCase):
         self.assertIsNone(self.complete())
 
 
+class NoTypedAttachments(unittest.TestCase):
+    """2026-12-19: review t_6323bb68 attached a patch as model-typed base64;
+    it was accepted with "excluding" turned into "exgluding"."""
+
+    def setUp(self):
+        ewb._sessions.clear()
+
+    def test_refused_on_a_card(self):
+        task("Review: smeagol hang follow-up")
+        out = ewb._on_pre_tool_call("kanban_attach", {"content_base64": "ZXhnbHVkaW5n"}, session_id="h")
+        self.assertEqual(out["action"], "block")
+        self.assertIn("artifacts", out["message"])
+
+    def test_chat_session_not_affected(self):
+        ewb._on_pre_llm_call(session_id="c", user_message="please attach the log to t_1")
+        self.assertIsNone(ewb._on_pre_tool_call("kanban_attach", {"content_base64": "eA=="}, session_id="c"))
+
+
 class CommitReminder(unittest.TestCase):
     """2026-12-19: t_98629718 and t_fba0d811 ignored the SOUL's commit-at-every-
     milestone rule and sat on 5 files / ~1700 lines uncommitted for over an
