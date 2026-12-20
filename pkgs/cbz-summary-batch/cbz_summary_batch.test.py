@@ -225,6 +225,19 @@ def main():
     assert len(args_log()) == n
     assert batch.gpu_free_gib(os.path.join(tmp, "no-drm")) == float("inf")
 
+    # --no-upload with sidecars = "write": a run uploads nothing, not even what earlier runs left
+    # unsynced (a run used to sync those first); they wait for a later run or --sync.
+    waiting = batch.open_db(state).execute("SELECT count(*) FROM books WHERE unsynced = 1").fetchone()[0]
+    assert waiting > 0
+    assert batch.main(["--config", config("report", sidecars="write"), "--no-upload"]) == 0
+    assert dot_dirs(lib) == [], dot_dirs(lib)
+    assert batch.open_db(state).execute("SELECT count(*) FROM books WHERE unsynced = 1").fetchone()[0] == waiting
+    try:
+        batch.main(["--config", config("report", sidecars="write"), "--sync", "--no-upload"])
+        raise SystemExit("--sync --no-upload should be refused")
+    except SystemExit as e:
+        assert e.code == 2, e
+
     # --sync with sidecars = "write": the dry run's files go up; a new folder takes the book
     # folder's mode, a file the book's.
     assert batch.main(["--config", config("report", sidecars="write"), "--sync"]) == 0

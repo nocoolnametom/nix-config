@@ -2,6 +2,7 @@
 
   cbz-summary-batch --config CONFIG.toml [--stage magiv|screenplay] [--limit N]
   cbz-summary-batch --config CONFIG.toml --status | --discover | --sync | --move-root OLD NEW
+  cbz-summary-batch --config CONFIG.toml [--stage magiv|screenplay] [--limit N] [--no-upload]
 
 Two stages, each its own process (they share the queue, state_dir/state.db):
   magiv       Magiv3 only (build-cbz-summary --magi-only, on a GPU if magiv_args say so): the
@@ -23,7 +24,8 @@ mirror's are compared with the library's, and with sidecars = "write" the differ
 uploaded (a temporary file, then a rename; a new folder copies the book folder's mode, a new file
 the book's mode). With "dry-run" nothing is uploaded: state_dir/sidecars-dry-run.jsonl lists what
 would be, and the book is marked unsynced. Every run with "write" first uploads what earlier runs
-left unsynced; --sync does only that.
+left unsynced; --sync does only that. --no-upload makes one run a dry run for sidecars whatever
+the config says: it uploads nothing, neither what earlier runs left nor its own.
 
 Exit codes of build-cbz-summary (see its guard.py):
   3   the content check flagged the book: nothing about it is kept (its JSON, work folder, copy and
@@ -483,12 +485,18 @@ def main(argv=None):
     ap.add_argument("--status", action="store_true", help="show the queue and exit")
     ap.add_argument("--discover", action="store_true", help="look for new books now, then exit")
     ap.add_argument("--sync", action="store_true", help="upload sidecars earlier runs left unsynced, then exit")
+    ap.add_argument("--no-upload", action="store_true",
+                    help='upload no sidecars this run (as sidecars = "dry-run"): they stay listed and unsynced')
     ap.add_argument("--move-root", nargs=2, metavar=("OLD", "NEW"),
                     help="the library moved: rename the queue's paths under OLD to NEW, then exit")
     a = ap.parse_args(argv)
+    if a.sync and a.no_upload:
+        ap.error("--sync uploads; it cannot go with --no-upload")
     with open(a.config, "rb") as f:
         cfg = tomllib.load(f)
     batch = cfg.setdefault("batch", {})
+    if a.no_upload:
+        batch["sidecars"] = "dry-run"
     state = batch.setdefault("state_dir", "/var/lib/cbz-summary-batch")
     cfg.setdefault("tools", {})
     os.makedirs(state, exist_ok=True)
