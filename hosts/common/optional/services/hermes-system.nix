@@ -100,6 +100,18 @@ let
     ];
     text = builtins.readFile ./hermes-board-resume.sh;
   };
+  # Pauses board-advance's dispatch with a file deploys can't undo
+  # (hermes-board-pause.sh). On the system PATH for Tom and Claude:
+  # `sudo hermes-board-pause 5h "reason"`, `... off`, `... status`.
+  boardPauseFile = "${cfg.stateDir}/board-pause";
+  boardPause = pkgs.writeShellApplication {
+    name = "hermes-board-pause";
+    runtimeInputs = [ pkgs.coreutils ];
+    text = ''
+      export HERMES_BOARD_PAUSE_FILE=''${HERMES_BOARD_PAUSE_FILE:-${boardPauseFile}}
+    ''
+    + builtins.readFile ./hermes-board-pause.sh;
+  };
   scratchEnvArgs = lib.concatStringsSep " " (lib.mapAttrsToList (n: v: "${n}=${v}") scratchEnv);
 
   # The user's sops templates, rendered again by the system's sops-nix for
@@ -921,6 +933,13 @@ in
             # barliman ran out of memory). --max is the dispatcher's cap on
             # running cards (the ones already running included), not a count
             # of new ones, so it never starts more than that.
+            # Not while the board is paused (hermes-board-pause): the steps above
+            # only put cards back to ready, and a dead "running" card waits for
+            # the pause to end.
+            if pause=$(${lib.getExe boardPause} --active); then
+              echo "board-advance: $pause; not dispatching"
+              exit 0
+            fi
             hermes kanban dispatch --max ${toString cfg.autoDispatch.maxRunning}
           '';
           serviceConfig = {
@@ -995,6 +1014,7 @@ in
         environment.systemPackages = [
           migrate
           cli
+          boardPause
           # Read-only journal evidence tool (bill/smeagol only), on the
           # service's system PATH for the board/triage workers.
           pkgs.journal-evidence

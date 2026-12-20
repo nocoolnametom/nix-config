@@ -193,6 +193,13 @@ let
           default = role.model or cfg.model;
           context_length = role.contextLength or cfg.contextLength;
         };
+        # Where requests go when the role's model can't answer (roleModels'
+        # fallbackModel), like the worker profile's fallback.
+        fallback_providers = lib.optional ((role.fallbackModel or null) != null) {
+          provider = "custom";
+          model = role.fallbackModel;
+          base_url = cfg.providerUrl;
+        };
         terminal = {
           backend = "ssh";
           ssh_host = "127.0.0.1";
@@ -860,6 +867,16 @@ in
               default = cfg.contextLength;
               defaultText = lib.literalExpression "services.hermes-build-team.contextLength";
               description = "Context window that provider gives the model.";
+            };
+            fallbackModel = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              example = "user.Inkling-2-Mini-GGUF-hermes";
+              description = ''
+                Model on providerUrl to use when this role's model can't
+                answer (its host is down, or the model is reloading). null:
+                no fallback, so the request fails and is retried.
+              '';
             };
             reasoningEffort = lib.mkOption {
               type = lib.types.nullOr lib.types.str;

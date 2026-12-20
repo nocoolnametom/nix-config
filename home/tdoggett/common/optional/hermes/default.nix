@@ -463,6 +463,9 @@ in
           # bill serves it with the same window (hosts/bill, recipeOptions).
           contextLength = billContextLength;
           reasoningEffort = "high";
+          # barliman's Inkling when bill can't answer, as for the worker: a
+          # weaker review beats a stalled board (Copilot still reviews the PR).
+          fallbackModel = fastModel.model;
         };
       }
       // lib.genAttrs [ "lead" "retro" ] (
@@ -476,6 +479,8 @@ in
             # at "low" after a failed request, so this keeps that level
             # without the failure.
             reasoningEffort = "low";
+            # barliman's Inkling when bill can't answer, as for the worker.
+            fallbackModel = fastModel.model;
           }
         else
           fastModel
