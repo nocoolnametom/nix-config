@@ -397,7 +397,9 @@ class Tools:
 
                 await asyncio.sleep(self.valves.poll_seconds)
 
-
+                # Check status of queued jobs
+                for i in outstanding():
+                    f = state["files"][i]
                     try:
                         status = await self._get(f"{base}/{f['job_id']}", headers, cookies)
                     except Exception as e:  # noqa: BLE001 - try again next round
@@ -527,7 +529,11 @@ class Tools:
 
         user = UserModel(**__user__) if isinstance(__user__, dict) else __user__
 
-        # ---- select ----------------------------------------------------------------
+        # Ensure a fresh start for select to avoid stale state from previous runs
+        try:
+            os.remove(_state_path(__chat_id__))
+        except FileNotFoundError:
+            pass
         if action == "select":
             existing = _load_state(__chat_id__)
             if existing and existing.get("owner_id") != user.id:
@@ -566,7 +572,7 @@ class Tools:
                 f"Nothing renders until you confirm. To start, call this tool with action \"confirm\" and the same pattern/since/before/limit/seconds/direction"
                 f" (default {seconds} s per video, {min(len(shown), self.valves.max_batch)} max)."
             )
-            _save_state(__chat_id__, {"chat_id": __chat_id__, "owner_id": user.id, "preview_files": shown, "created": int(time.time())})
+            return "\n".join(lines)
 
         # ---- confirm / resume ------------------------------------------------------
         state = _load_state(__chat_id__)
