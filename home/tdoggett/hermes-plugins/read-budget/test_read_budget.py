@@ -138,6 +138,17 @@ class ReadBudget(unittest.TestCase):
         self.assertIsNone(read_file("/repo/r.nix"))
         self.assertIsNone(read_file("/repo/r.nix"))
         self.assertEqual(read_file("/repo/r.nix")["action"], "block")
+    def test_30_iteration_edit_and_reread_loop(self):
+        # Perform 30 edit+read cycles on distinct files to ensure counters reset each time.
+        for i in range(30):
+            path = f"/repo/loop{i}.nix"
+            edit(path)  # successful edit resets budgets
+            # After edit, two reads are allowed, third blocked.
+            self.assertIsNone(read_file(path))
+            self.assertIsNone(read_file(path))
+            blocked = read_file(path)
+            self.assertIsNotNone(blocked)
+            self.assertEqual(blocked["action"], "block")
 
 
 if __name__ == "__main__":
