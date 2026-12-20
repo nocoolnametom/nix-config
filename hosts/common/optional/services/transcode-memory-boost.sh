@@ -7,7 +7,7 @@
 # been empty for IDLE_SECONDS and an encode is running, this asks ComfyUI to
 # unload its models (POST /free: 30.4 -> 17.6 GB on 2026-12-20) and raises the
 # units' MemoryHigh/MemoryMax to what is actually free, less RESERVE_GIB, at
-# most CEILING_GIB. As soon as ComfyUI has work (or can't be asked), the caps
+# most CEILING_GIB, but only while exactly one encode runs. As soon as ComfyUI has work (or can't be asked), the caps
 # go back to the base, which kills an encode above it: ComfyUI wins, as with
 # the plain caps.
 #
@@ -45,17 +45,19 @@ set_caps() { # high max reason
 	echo "caps $1/$2: $3"
 }
 
-encode_bytes() { # memory the transcoder units use now, in bytes
-	local unit total=0 used
+encode_usage() { # "<bytes the transcoder units use> <units encoding (>= 1 GiB)>"
+	local unit total=0 busy=0 used
 	for unit in $UNITS; do
 		used=$(systemctl show -p MemoryCurrent --value "$unit" 2>/dev/null)
-		[[ $used =~ ^[0-9]+$ ]] && total=$((total + used))
+		[[ $used =~ ^[0-9]+$ ]] || continue
+		total=$((total + used))
+		[ "$used" -lt "$GIB" ] || busy=$((busy + 1))
 	done
-	echo "$total"
+	echo "$total $busy"
 }
 
 check() {
-	local now queue used avail cap
+	local now queue used busy avail cap
 	now=$(date +%s)
 	if ! queue=$(curl -fsS -m 3 "$COMFYUI_URL/queue" 2>/dev/null) ||
 		! jq -e '(.queue_running | length) == 0 and (.queue_pending | length) == 0' <<<"$queue" >/dev/null 2>&1; then
@@ -64,9 +66,15 @@ check() {
 		return
 	fi
 	[ -f "$STATE_DIR/idle-since" ] || echo "$now" >"$STATE_DIR/idle-since"
-	used=$(encode_bytes)
-	if [ "$used" -lt "$GIB" ]; then
+	read -r used busy <<<"$(encode_usage)"
+	if [ "$busy" -eq 0 ]; then
 		set_caps "$BASE_HIGH" "$BASE_MAX" "no encode running"
+		return
+	fi
+	# The raised cap applies to every unit, so two encodes could each grow to
+	# it and fill memory together. The shared lock normally prevents that.
+	if [ "$busy" -gt 1 ]; then
+		set_caps "$BASE_HIGH" "$BASE_MAX" "more than one encode running"
 		return
 	fi
 	[ $((now - $(cat "$STATE_DIR/idle-since"))) -ge "$IDLE_SECONDS" ] || return 0

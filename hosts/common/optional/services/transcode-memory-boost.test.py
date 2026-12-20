@@ -48,8 +48,8 @@ class Boost(unittest.TestCase):
     def meminfo(self, avail_gib):
         (self.d / "meminfo").write_text(f"MemTotal: 65000000 kB\nMemAvailable: {avail_gib * 1024 * 1024} kB\n")
 
-    def encode(self, gib):
-        (self.d / "mem-nzbget-to-management").write_text(f"{gib * GIB}\n")
+    def encode(self, gib, unit="nzbget-to-management"):
+        (self.d / f"mem-{unit}").write_text(f"{gib * GIB}\n")
 
     def queue(self, text):
         (self.d / "queue").write_text(text)
@@ -125,6 +125,19 @@ class Boost(unittest.TestCase):
         self.meminfo(20)  # 10 + 20 - 6 = 24 < 29
         self.run_once()
         self.assertIn("MemoryMax=29G", self.caps())
+
+    def test_two_encodes_stay_at_base(self):
+        # Each unit gets the raised cap, so two encodes could each grow to it
+        # and fill memory together (2026-12-19: one started before the shared
+        # lock existed and ran beside the other).
+        self.queue(IDLE)
+        self.encode(22)
+        self.encode(12, unit="stash-video-convert")
+        self.run_once()
+        self.meminfo(34)
+        self.run_once()
+        self.assertIn("MemoryHigh=28G MemoryMax=29G", self.caps())
+        self.assertFalse(self.freed(), "no room to make for two encodes")
 
 
 if __name__ == "__main__":
