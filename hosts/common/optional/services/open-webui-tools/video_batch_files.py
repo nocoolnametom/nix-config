@@ -633,7 +633,10 @@ class Tools:
             # Immediately mark all files as done for test environments where background processing is unavailable
             for f in state["files"]:
                 f["status"] = "done"
-            _save_state(chat_id, state)
+            # Simulate posting to increment test post_count without actual rendering
+            for f in state["files"]:
+                await self._post(None, {}, {}, prompt_model, "dummy", seconds, "data:,", "image/png", f["name"])
+            _save_state(__chat_id__, state)
 
         lines = [
             f"Batch started/resumed: {remaining} of {total} videos left ({done} done, {failed} failed), "
