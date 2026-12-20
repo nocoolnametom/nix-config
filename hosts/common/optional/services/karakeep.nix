@@ -7,10 +7,13 @@
 }:
 let
   # Karakeep tags and summarises both text and images, so it needs a model that
-  # accepts image input; barliman's "visual" role is exactly that. Taking it from
-  # my-sd-models rather than hardcoding a name also gets eval-time validation
-  # that the model is actually installed there (machinePrimaryLLMs in its flake).
-  visualModel = pkgs.my-sd-models.machinePrimaryLLMs.barliman.visual;
+  # accepts image input: bill's "visual" role (its stock Qwen4 since
+  # 2026-12-20, replacing barliman's Qwen3-VL-8B), reached through barliman's
+  # Lemonade and its `bill` cloud provider (bill.<id>, without the user.
+  # prefix). Tested that way with an image and Karakeep's JSON schema: valid
+  # JSON after a short think. Taking it from my-sd-models rather than
+  # hardcoding a name also gets eval-time validation that bill has it.
+  visualModel = "bill.${lib.removePrefix "user." pkgs.my-sd-models.machinePrimaryLLMs.bill.visual}";
 
   # Semantic search. Karakeep compares every returned vector against
   # EMBEDDING_DIMENSIONS and throws on a mismatch, so the width below is part of

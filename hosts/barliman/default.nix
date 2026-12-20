@@ -79,9 +79,11 @@ in
     "hosts/common/users/${configVars.username}"
   ]);
 
-  # Caption and critic models come from my-sd-models' machinePrimaryLLMs/barliman.nix.
+  # Caption model from my-sd-models' machinePrimaryLLMs/barliman.nix; the
+  # critic is bill's (its stock Qwen4 since 2026-12-20, replacing barliman's
+  # Qwen3-VL-8B), through this Lemonade's `bill` cloud provider.
   programs.image-prompt-loop.captionModel = primaryLLMs.caption;
-  programs.image-prompt-loop.criticModel = primaryLLMs.critic;
+  programs.image-prompt-loop.criticModel = "bill.${lib.removePrefix "user." billPrimaryLLMs.critic}";
   # Hermes runs it too (its image-restyle skill), with a shared batch folder
   # inside its state directory, the only place its sandbox can write.
   programs.image-prompt-loop.users = [ "hermes" ];

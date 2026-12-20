@@ -211,6 +211,10 @@ let
         # costs minutes, not the ~40 it did twice on 2026-12-08 at 12 h. Same
         # as the other card profiles (cardStaleTimeout in home/tdoggett/common/optional/hermes).
         agent.local_stream_stale_timeout = 1200;
+        # The role's reasoning level for its own model (roleModels), when set.
+        agent.reasoning_overrides = lib.optionalAttrs ((role.reasoningEffort or null) != null) {
+          ${role.model} = role.reasoningEffort;
+        };
         # Explicit list, so toolsets added by future Hermes updates stay off. No
         # web or browser: the brief forbids network loads, and Hermes's own
         # browser runs outside the sandbox and can't see the project files.
@@ -856,6 +860,17 @@ in
               default = cfg.contextLength;
               defaultText = lib.literalExpression "services.hermes-build-team.contextLength";
               description = "Context window that provider gives the model.";
+            };
+            reasoningEffort = lib.mkOption {
+              type = lib.types.nullOr lib.types.str;
+              default = null;
+              example = "high";
+              description = ''
+                Reasoning level for this model (agent.reasoning_overrides).
+                null keeps Hermes's default, "medium", which some chat
+                templates reject (Qwen4 takes only low, high and xhigh;
+                Hermes then retries at low after a failed request).
+              '';
             };
           };
         }

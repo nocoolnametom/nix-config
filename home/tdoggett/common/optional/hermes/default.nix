@@ -452,15 +452,16 @@ in
         tester = fastModel;
       }
       // lib.optionalAttrs (billPrimaryLLMs != null) {
-        # The reviewer runs another model family (bill's "reviewer", Gemma 4
-        # since 2026-12-20; GPT-OSS before) than the Qwen models that plan and
-        # build, so it tends to catch different things. Screenshots go to the
-        # vision tool (visionModel).
+        # The reviewer: bill's "reviewer" (the stock Qwen4 since 2026-12-20,
+        # after a review test where it found the most known defects; Gemma 4
+        # and GPT-OSS before), thinking at "high", the level tested.
+        # Screenshots go to the vision tool (visionModel).
         qa = {
           provider = "lemonade-local";
           model = viaBill (billPrimaryLLMs.reviewer or billPrimaryLLMs.worker);
           # bill serves it with the same window (hosts/bill, recipeOptions).
           contextLength = billContextLength;
+          reasoningEffort = "high";
         };
       }
       // lib.genAttrs [ "lead" "retro" ] (
@@ -470,6 +471,10 @@ in
             provider = "lemonade-local";
             model = viaBill billPrimaryLLMs.planning;
             contextLength = billContextLength;
+            # Qwen4 rejects Hermes's default "medium"; Hermes used to retry
+            # at "low" after a failed request, so this keeps that level
+            # without the failure.
+            reasoningEffort = "low";
           }
         else
           fastModel
