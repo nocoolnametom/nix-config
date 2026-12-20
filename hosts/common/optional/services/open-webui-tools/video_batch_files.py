@@ -449,18 +449,6 @@ class Tools:
                             })
                             log.warning("video_batch_files: %s failed: render lost after %d re-queue(s)", f["name"], requeues)
                         _save_state(chat_id, state)
-                        continue\n                    # duplicated block removedn                        # Only requeue if not making progress (i.e., still queued)\n                        requeues = f.get("requeue_count", 0)\n                        if requeues < self.valves.max_job_requeues:\n                            state["files"][i].update({\
-                                "status": "pending",\
-                                "job_id": None,\
-                                "prompt": None,\
-                                "queued_since": None,\
-                                "requeue_count": requeues + 1,\
-                                "last_error": "render lost; re-queued after deadline",\
-                            })\n                            log.warning("video_batch_files: %s re-queued after %ds queued", f["name"], self.valves.job_deadline_seconds)\n                        else:\n                            state["files"][i].update({\
-                                "status": "failed",\
-                                "error": f"lost render after {requeues} re-queue(s)",\
-                                "last_error": "lost render",\
-                            })\n                            log.warning("video_batch_files: %s failed: render lost after %d re-queue(s)", f["name"], requeues)\n                        _save_state(chat_id, state)\n                        continue
                     if f.get("queued_since") and time.time() - f["queued_since"] >= self.valves.job_deadline_seconds:
                         # Only requeue if not making progress (i.e., still queued)
                         requeues = f.get("requeue_count", 0)
