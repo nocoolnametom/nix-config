@@ -52,22 +52,33 @@ WHITESPACE_RE = re.compile(r"[\x85\u2028\u2029\u200b\u200c\u200d\ufeff]")
 # never reach the model. Known limitation: only obvious `key=value`-style
 # patterns are redacted; it is not a general secret detector (e.g. HTTP Basic
 # credentials are not covered).
-# Order matters: the private-key block pattern runs first so no other pattern
-# can partially consume its boundaries (a `key=value` match would otherwise
+# Order matters: the private-key block patterns run first so no other pattern
+# can partially consume their boundaries (a `key=value` match would otherwise
 # eat into a -----BEGIN header sitting on the same line); the
 # Authorization-bearer pattern runs before the generic key=value pattern,
 # which would otherwise redact "Bearer" as the value of "authorization" and
 # leave the token itself behind.
 SECRET_PATTERNS = [
+    # Complete PEM blocks (one or more in a row).
     re.compile(
         r"(?i)(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)+"
+    ),
+    # Unterminated PEM block: the capture cap can cut a block off before its
+    # END marker, and a pattern that needs both markers would then not match
+    # at all, leaving the captured key body in the output. Redact from the
+    # BEGIN marker through EOF instead. Runs right after the closed-block
+    # pattern so complete blocks are consumed first.
+    re.compile(
+        r"(?i)(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*)"
     ),
     re.compile(
         r"(?i)(authorization:\s*bearer\s+)([^\s\"']+)"
     ),
     re.compile(
-        r"(?i)((?:password|passwd|secret|token|api[_-]?key|private[_-]?key|"
-        r"credential|authorization|bearer|cookie|session)\s*[=:]\s*)"
+        # Key: bare or quoted — structured journal messages (JSON) quote the
+        # key, so a quote can sit between the key and the colon.
+        r"(?i)((?:[\"']?(?:password|passwd|secret|token|api[_-]?key|private[_-]?key|"
+        r"credential|authorization|bearer|cookie|session)[\"']?\s*[=:]\s*))"
         # Value: bare, double-quoted (backslash escapes allowed inside), or
         # single-quoted. An unterminated quote consumes to the end of the
         # line, so a quoted credential can never survive redaction partially.
@@ -516,9 +527,16 @@ def main():
     try:
         out_b, err_b, out_capped, err_capped, rc = run_capped(argv, MAX_BYTES, 120)
     except FileNotFoundError as exc:
+        # The query passed validation and already consumed rate-limit
+        # state: record the failure (metadata only, no output) before
+        # exiting, so it still shows up in the audit log.
+        log_query(caller, args.host, args, 0, "ssh-not-found")
         print(f"journal-evidence: ssh not found: {exc}", file=sys.stderr)
         sys.exit(1)
     except subprocess.TimeoutExpired:
+        # Same as above: the accepted query consumed rate-limit state even
+        # though no output was ever captured.
+        log_query(caller, args.host, args, 0, "timeout")
         print("journal-evidence: query timed out", file=sys.stderr)
         sys.exit(1)
 

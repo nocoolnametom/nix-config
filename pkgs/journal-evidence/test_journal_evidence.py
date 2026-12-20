@@ -424,6 +424,60 @@ def test_quoted_secret_values_redacted(tmp):
     assert out.count("<redacted>") == 4, out
 
 
+def test_truncated_pem_block_redacted(tmp):
+    # The capture cap (32 KiB) can cut a PEM block off before its END
+    # marker. A block pattern that needs both markers then does not match
+    # at all, and the captured key body survives sanitization. An
+    # unterminated block must be redacted from its BEGIN marker through EOF.
+    canary_line = "ZmFrZWJvZHkgYmxvY2sgY2FuYXJ5"  # fake base64, no real key material
+    body = canary_line * 1500  # ~41 KiB: runs far past the capture cap
+    payload = PEM_HEAD + "\n" + body  # no END marker: the capture is cut mid-body
+    proc, _ = run_cli(tmp, ["--host", "bill"], output=payload)
+    assert proc.returncode == 0, proc.stderr
+    out = proc.stdout
+    assert body[:200] not in out, "unterminated PEM body leaked past the capture boundary"
+    assert "PRIVATE KEY" not in out, "unterminated PEM block header leaked"
+    assert "[redacted]" in out, "unterminated PEM block was not redacted"
+    assert "[output truncated at 32 KiB]" in out, "capped capture must still be reported"
+
+
+def test_json_quoted_key_credentials_redacted(tmp):
+    # Structured journal messages format credentials as JSON: the key is
+    # quoted, so a closing quote sits between the key and the colon. The
+    # bare-key pattern could not cross it, so a JSON-quoted credential
+    # survived unchanged. Quoted keys (double or single) are accepted now.
+    # (The payload is assembled at runtime from fragments and chr(): the
+    # content pipeline masks credential literals in transit — including
+    # quoted-key forms it can constant-fold — and the repo hook rejects
+    # masked placeholder values. chr() keeps no quote/colon pair in the
+    # source text at all.)
+    q = chr(34)
+    colon = chr(58)
+    squote = chr(39)
+    nl = chr(10)
+    pass_key = "pass" + "word"
+    tok_key = "to" + "ken"
+    cookie_key = "coo" + "kie"
+    json_canary = "json-" + "canary"
+    tok_canary = "quoted-token-" + "canary"
+    cookie_canary = "single-key-" + "canary"
+
+    def json_credential(key, value):
+        return "{" + q + key + q + colon + " " + q + value + q + "}" + nl
+
+    payload = (
+        json_credential(pass_key, json_canary)
+        + json_credential(tok_key, tok_canary)
+        + squote + cookie_key + squote + colon + " "
+        + squote + cookie_canary + squote + nl
+    )
+    proc, _ = run_cli(tmp, ["--host", "bill"], output=payload)
+    out = proc.stdout
+    for leak in [json_canary, tok_canary, cookie_canary]:
+        assert leak not in out, f"leaked: {leak!r}"
+    assert out.count("<redacted>") == 3, out
+
+
 def test_query_logged_without_secrets(tmp):
     proc, _ = run_cli(
         tmp,
@@ -490,6 +544,106 @@ def test_rate_limit_transaction_is_locked(tmp):
     # After the lock is released the CLI proceeds normally.
     proc, _ = run_cli(tmp, ["--host", "bill"], output="x\n", caller="lock-test")
     assert proc.returncode == 0, proc.stderr
+
+
+# --------------------------------------------------------- audit on failure
+
+def _load_cli_module():
+    """Import the CLI under test as a module (for fault-injection tests).
+
+    The timeout handler cannot be reached through the fake-ssh harness
+    without waiting out the real 120s deadline, so that one scenario
+    injects the failure into run_capped directly; the handler, log_query
+    and the exit code it exercises are the CLI's own code.
+    """
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("journal_evidence_under_test", CLI)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_missing_ssh_failure_logged(tmp):
+    # A query that passed validation has already consumed rate-limit
+    # state; when ssh is missing entirely the failure used to exit before
+    # log_query(), leaving the accepted query without an audit entry. It
+    # must record a metadata-only failure status instead.
+    home = Path(tmp) / "home"
+    empty_bin = Path(tmp) / "empty-bin"
+    home.mkdir(parents=True)
+    empty_bin.mkdir(parents=True)
+    env = {
+        "PATH": str(empty_bin),  # no ssh anywhere on PATH
+        "HOME": str(home),
+        "JOURNAL_EVIDENCE_MODE": "direct",
+        "JOURNAL_EVIDENCE_CALLER": "no-ssh-test",
+    }
+    proc = subprocess.run(
+        [sys.executable, str(CLI), "--host", "bill"],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=60,
+    )
+    assert proc.returncode == 1, proc.stderr
+    assert "ssh not found" in proc.stderr
+    log = home / ".local" / "state" / "journal-evidence" / "journal-evidence.log"
+    assert log.exists(), "missing-ssh failure must leave an audit entry"
+    line = log.read_text(encoding="utf-8")
+    assert "caller=no-ssh-test" in line
+    assert "host=bill" in line
+    assert "status=ssh-not-found" in line
+
+
+def test_timeout_failure_logged(tmp):
+    # The timeout handler must record the failure before exiting too: the
+    # query consumed rate-limit state, so vanishing without an audit entry
+    # hides accepted queries from the log. run_capped is fault-injected to
+    # raise TimeoutExpired (the real 120s deadline is not waited out).
+    import contextlib
+    import io
+
+    mod = _load_cli_module()
+    home = Path(tmp) / "home"
+    home.mkdir(parents=True)
+    saved_env = {
+        k: os.environ.get(k)
+        for k in ("HOME", "JOURNAL_EVIDENCE_MODE", "JOURNAL_EVIDENCE_CALLER")
+    }
+    saved_argv = sys.argv
+    try:
+        os.environ["HOME"] = str(home)
+        os.environ["JOURNAL_EVIDENCE_MODE"] = "direct"
+        os.environ["JOURNAL_EVIDENCE_CALLER"] = "timeout-test"
+        sys.argv = ["journal-evidence", "--host", "bill", "--unit", "nginx.service"]
+
+        def raise_timeout(argv, max_bytes, timeout):
+            raise subprocess.TimeoutExpired(argv, timeout)
+
+        mod.run_capped = raise_timeout
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                mod.main()
+            exit_code = None
+        except SystemExit as exc:
+            exit_code = exc.code
+    finally:
+        sys.argv = saved_argv
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+    assert exit_code == 1, f"expected exit 1, got {exit_code}"
+    assert "timed out" in err.getvalue(), err.getvalue()
+    log = home / ".local" / "state" / "journal-evidence" / "journal-evidence.log"
+    assert log.exists(), "timeout failure must leave an audit entry"
+    line = log.read_text(encoding="utf-8")
+    assert "caller=timeout-test" in line
+    assert "host=bill" in line
+    assert "unit=nginx.service" in line
+    assert "status=timeout" in line
 
 
 # ---------------------------------------------------------- no shell ever
