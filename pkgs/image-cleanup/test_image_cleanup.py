@@ -48,16 +48,19 @@ def make_text_chunk(keyword, text):
 
 def make_compressed_itxt_chunk(keyword, text):
     comp = zlib.compress(text.encode("utf-8"))
-    payload = b"\x01\x00" + keyword.encode("latin-1") + b"\x00" + b"\x00" + b"\x00" + comp
+    payload = (keyword.encode("latin-1") + b"\x00"
+               + b"\x01" + b"\x00"
+               + b"\x00" + b"\x00"
+               + comp)
     return b"iTXt", payload
 
 
 def make_jpeg(width=4, height=3):
     soi = b"\xff\xd8"
-    jfif = b"\xff\xe0" + struct.pack(">H", 15) + b"JFIF\x00" + b"\x10\x00\x01\x00\x00\x01\x00\x01\x00\x00"
+    jfif = b"\xff\xe0" + struct.pack(">H", 17) + b"JFIF\x00" + b"\x10\x00\x01\x00\x00\x01\x00\x01\x00\x00"
     sof = (b"\xff\xc0" + struct.pack(">H", 17) + b"\x08"
            + struct.pack(">HH", height, width)
-           + b"\x03\x01\x11\x00\x02\x11\x00\x03\x11\x00" + b"\x00\x00\x00")
+           + b"\x03\x01\x11\x00\x02\x11\x00\x03\x11\x00")
     eos = b"\xff\xd9"
     return soi + jfif + sof + eos
 

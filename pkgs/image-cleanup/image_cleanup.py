@@ -151,11 +151,11 @@ def _jpeg_dimensions(data):
             return None, None
         if 0xC0 <= marker <= 0xCF and marker not in (0xC4, 0xC8, 0xCC):
             # SOF marker: length(2) precision(1) height(2) width(2)
-            if seglen >= 7 and pos + 2 + seglen <= n:
-                seg = data[pos:pos + 2 + seglen]
+            if seglen >= 7 and pos + seglen <= n:
+                seg = data[pos:pos + seglen]
                 h, w = struct.unpack(">HH", seg[3:7])
                 return w, h
-        pos += 2 + seglen
+        pos += seglen
     return None, None
 
 
@@ -182,19 +182,21 @@ def _png_text_chunks(data):
             try:
                 if not chunk:
                     continue
-                comp_flag = chunk[0]
-                method = chunk[1] if len(chunk) > 1 else 0
-                # fields are null-terminated
-                fields = []
-                start = 2
-                for _ in range(3):  # keyword, lang, translated
+                # keyword is the first NUL-terminated field
+                end = chunk.index(b"\x00")
+                kw = chunk[:end].decode("latin-1")
+                start = end + 1
+                comp_flag = chunk[start] if len(chunk) > start else 0
+                start += 1
+                method = chunk[start] if len(chunk) > start else 0
+                start += 1
+                # then NUL-terminated language tag and translated keyword
+                for _ in range(2):
                     end = chunk.index(b"\x00", start)
-                    fields.append(chunk[start:end])
                     start = end + 1
                 text_raw = chunk[start:]
                 if comp_flag == 1:
                     text_raw = zlib.decompress(text_raw)
-                kw = fields[0].decode("latin-1")
                 if kw:
                     yield kw, text_raw.decode("utf-8", errors="replace")
             except Exception:
