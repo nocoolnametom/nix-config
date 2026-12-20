@@ -896,5 +896,475 @@ class TestReviewGrouping(FakeManifestTest):
         self.assertEqual(cm.exception.code, 3)
 
 
+# ----------------------------------------------------------------------
+# delete subcommand
+# ----------------------------------------------------------------------
+
+import contextlib
+import hashlib
+from io import StringIO
+
+
+def recorded_paths(stdout_text):
+    lines = [json.loads(l) for l in stdout_text.splitlines() if l.strip()]
+    return lines
+
+
+def run_delete_capture(args, expect_code=0):
+    out, err = StringIO(), StringIO()
+    code = 0
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            image_cleanup.delete(args)
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else 0
+    return code, out.getvalue(), err.getvalue()
+
+
+class RecordingStashDeleteHandler(http.server.BaseHTTPRequestHandler):
+    calls = []
+    ok = True
+
+    def log_message(self, *a):
+        pass
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length)
+        try:
+            payload = json.loads(raw.decode())
+        except Exception:
+            payload = {}
+        type(self).calls.append(("POST", self.path, payload))
+        if self.headers.get("ApiKey", "").startswith("test-") and self.ok:
+            body = json.dumps({"data": {"imageDestroy": True}}).encode()
+            self.send_response(200)
+        else:
+            body = json.dumps({"errors": [{"message": "denied"}]}).encode()
+            self.send_response(401)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self.send_response(401)
+        self.end_headers()
+
+
+class RecordingInvokeAIDeleteHandler(http.server.BaseHTTPRequestHandler):
+    calls = []
+    ok = True
+
+    def log_message(self, *a):
+        pass
+
+    def do_DELETE(self):
+        type(self).calls.append(("DELETE", self.path, None))
+        if self.ok:
+            body = b"{}"
+            self.send_response(200)
+        else:
+            body = b'{"detail": "boom"}'
+            self.send_response(500)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+class DeleteTestBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="image-cleanup-del-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.list_file = self.tmp / "delete-list.jsonl"
+
+    def write_list(self, entries):
+        body = "\n".join(json.dumps(e) for e in entries)
+        self.list_file.write_text(body + ("\n" if entries else ""), encoding="utf-8")
+        return self.list_file
+
+    def write_image(self, name="img.png", content=b"\x89PNG fake"):
+        p = self.tmp / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(content)
+        return p
+
+    def entry_for(self, path, source="comfyui", sha256=None, ident=None, action="delete"):
+        sha = sha256 if sha256 is not None else ""
+        if sha256 is None and Path(path).is_file():
+            sha = hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        return {"path": str(path), "sha256": sha, "source": source, "id": ident, "action": action}
+
+    def set_env(self, key, value):
+        old = os.environ.get(key)
+        os.environ[key] = value
+
+        def restore():
+            if old is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = old
+
+        self.addCleanup(restore)
+
+    def run_delete(self, *args):
+        return run_delete_capture([str(a) for a in args])
+
+
+class TestDeleteValidation(DeleteTestBase):
+    def test_unknown_action_refused(self):
+        img = self.write_image()
+        self.write_list([self.entry_for(img, action="keep")])
+        code, _, err = self.run_delete("--list", self.list_file, "--root", self.tmp)
+        self.assertEqual(code, 2)
+        self.assertTrue(img.exists())
+
+    def test_non_delete_action_refused(self):
+        img = self.write_image()
+        self.write_list([self.entry_for(img, action="move")])
+        code, _, err = self.run_delete("--list", self.list_file, "--root", self.tmp)
+        self.assertEqual(code, 2)
+        self.assertTrue(img.exists())
+
+    def test_path_outside_root_refused(self):
+        with tempfile.TemporaryDirectory(prefix="image-cleanup-other-") as other:
+            img = Path(other) / "img.png"
+            img.write_bytes(b"x")
+            self.write_list([self.entry_for(img)])
+            code, _, err = self.run_delete("--list", self.list_file, "--root", self.tmp)
+            self.assertEqual(code, 2)
+            self.assertTrue(img.exists())
+
+    def test_symlink_entry_refused(self):
+        real = self.write_image("real.png")
+        link = self.tmp / "link.png"
+        os.symlink(real, link)
+        self.write_list([self.entry_for(link)])
+        code, _, err = self.run_delete("--list", self.list_file, "--root", self.tmp)
+        self.assertEqual(code, 2)
+        self.assertTrue(real.exists())
+
+    def test_symlinked_root_accepted(self):
+        link = self.tmp / "link"
+        os.symlink(self.tmp, link)
+        img = self.write_image("real.png")
+        self.write_list([self.entry_for(img)])
+        code, _, _ = self.run_delete("--list", self.list_file, "--root", link)
+        self.assertEqual(code, 0)
+        self.assertTrue(img.exists())
+
+    def test_symlink_escape_refused(self):
+        with tempfile.TemporaryDirectory(prefix="image-cleanup-esc-") as outside:
+            real = Path(outside) / "img.png"
+            real.write_bytes(b"x")
+            os.symlink(outside, self.tmp / "sub")
+            self.write_list([self.entry_for(self.tmp / "sub" / "img.png")])
+            code, _, err = self.run_delete("--list", self.list_file, "--root", self.tmp)
+            self.assertEqual(code, 2)
+            self.assertTrue(real.exists())
+
+    def test_directory_entry_refused(self):
+        sub = self.tmp / "sub"
+        sub.mkdir()
+        self.write_list([self.entry_for(sub)])
+        code, _, err = self.run_delete("--list", self.list_file, "--root", self.tmp)
+        self.assertEqual(code, 2)
+        self.assertTrue(sub.is_dir())
+
+    def test_missing_root_refused(self):
+        img = self.write_image()
+        self.write_list([self.entry_for(img)])
+        code, _, err = self.run_delete("--list", self.list_file, "--root", self.tmp / "nope")
+        self.assertEqual(code, 2)
+        self.assertTrue(img.exists())
+
+    def test_missing_list_refused(self):
+        code, _, err = self.run_delete("--list", self.tmp / "nope.jsonl", "--root", self.tmp)
+        self.assertEqual(code, 2)
+
+    def test_malformed_json_refused(self):
+        self.list_file.write_text("not json\n", encoding="utf-8")
+        code, _, err = self.run_delete("--list", self.list_file, "--root", self.tmp)
+        self.assertEqual(code, 2)
+
+    def test_missing_required_field_refused(self):
+        self.write_list([{"source": "comfyui", "action": "delete"}])
+        code, _, err = self.run_delete("--list", self.list_file, "--root", self.tmp)
+        self.assertEqual(code, 2)
+
+    def test_non_absolute_path_refused(self):
+        img = self.write_image()
+        self.write_list([self.entry_for("img.png")])
+        code, _, err = self.run_delete("--list", self.list_file, "--root", self.tmp)
+        self.assertEqual(code, 2)
+        self.assertTrue(img.exists())
+
+    def test_id_of_wrong_type_refused(self):
+        img = self.write_image()
+        self.write_list([self.entry_for(img, ident=True)])
+        code, _, err = self.run_delete("--list", self.list_file, "--root", self.tmp)
+        self.assertEqual(code, 2)
+        self.assertTrue(img.exists())
+
+
+class TestDeleteLocal(DeleteTestBase):
+    def test_dry_run_leaves_everything(self):
+        img = self.write_image()
+        img.with_suffix(".json").write_text('{"prompt": "x"}', encoding="utf-8")
+        self.write_list([self.entry_for(img)])
+        code, stdout, stderr = self.run_delete("--list", self.list_file, "--root", self.tmp)
+        self.assertEqual(code, 0)
+        self.assertTrue(img.exists())
+        self.assertTrue(img.with_suffix(".json").exists())
+        self.assertIn("would-delete", stdout)
+        self.assertIn("deleted 0", stderr)
+        self.assertIn("would-delete 1", stderr)
+        lines = recorded_paths(stdout)
+        self.assertEqual(lines[0]["action"], "would-delete")
+        self.assertEqual(lines[0]["result"], "planned")
+
+    def test_apply_deletes_file_and_sidecar(self):
+        img = self.write_image()
+        sidecar = img.with_suffix(".json")
+        sidecar.write_text('{"prompt": "x"}', encoding="utf-8")
+        sha = hashlib.sha256(img.read_bytes()).hexdigest()
+        self.write_list([self.entry_for(img, sha256=sha)])
+        code, stdout, stderr = self.run_delete("--list", self.list_file, "--root", self.tmp, "--apply")
+        self.assertEqual(code, 0)
+        self.assertFalse(img.exists())
+        self.assertFalse(sidecar.exists())
+        lines = recorded_paths(stdout)
+        self.assertEqual(lines[0]["action"], "delete")
+        self.assertEqual(lines[0]["sha256"], sha)
+        self.assertEqual(lines[0]["path"], str(img))
+        self.assertTrue(lines[0]["ts_utc"])
+        self.assertIn("deleted 1", stderr)
+
+    def test_keep_prompts_keeps_sidecar(self):
+        img = self.write_image()
+        sidecar = img.with_suffix(".json")
+        sidecar.write_text('{"prompt": "x"}', encoding="utf-8")
+        self.write_list([self.entry_for(img)])
+        code, stdout, _ = self.run_delete("--list", self.list_file, "--root", self.tmp, "--apply", "--keep-prompts")
+        self.assertEqual(code, 0)
+        self.assertFalse(img.exists())
+        self.assertTrue(sidecar.exists())
+
+    def test_symlink_sidecar_never_deleted(self):
+        img = self.write_image()
+        outside = Path(tempfile.mkdtemp(prefix="image-cleanup-sidecar-"))
+        self.addCleanup(shutil.rmtree, outside, True)
+        target = outside / "target.json"
+        target.write_text("{}", encoding="utf-8")
+        sidecar = img.with_suffix(".json")
+        os.symlink(target, sidecar)
+        self.write_list([self.entry_for(img)])
+        code, _, _ = self.run_delete("--list", self.list_file, "--root", self.tmp, "--apply")
+        self.assertEqual(code, 0)
+        self.assertFalse(img.exists())
+        self.assertTrue(target.exists())
+        self.assertTrue(sidecar.exists())
+
+    def test_sha_mismatch_skips_and_fails(self):
+        img = self.write_image()
+        entry = self.entry_for(img, sha256="0" * 64)
+        self.write_list([entry])
+        code, stdout, _ = self.run_delete("--list", self.list_file, "--root", self.tmp, "--apply")
+        self.assertEqual(code, 1)
+        self.assertTrue(img.exists())
+        lines = recorded_paths(stdout)
+        self.assertEqual(lines[0]["action"], "error")
+        self.assertEqual(lines[0]["result"], "sha256 mismatch")
+
+    def test_sha_mismatch_in_dry_run_fails(self):
+        img = self.write_image()
+        self.write_list([self.entry_for(img, sha256="0" * 64)])
+        code, stdout, _ = self.run_delete("--list", self.list_file, "--root", self.tmp)
+        self.assertEqual(code, 1)
+        self.assertTrue(img.exists())
+
+    def test_duplicates_skip(self):
+        img = self.write_image()
+        sha = hashlib.sha256(img.read_bytes()).hexdigest()
+        entry = self.entry_for(img, sha256=sha)
+        self.write_list([entry, entry])
+        code, stdout, _ = self.run_delete("--list", self.list_file, "--root", self.tmp, "--apply")
+        self.assertEqual(code, 0)
+        self.assertFalse(img.exists())
+        lines = recorded_paths(stdout)
+        self.assertEqual([l["action"] for l in lines], ["delete", "skip"])
+        self.assertEqual(lines[1]["result"], "duplicate path")
+
+    def test_missing_comfyui_file_skips(self):
+        missing = self.tmp / "nope.png"
+        self.write_list([self.entry_for(missing)])
+        code, stdout, _ = self.run_delete("--list", self.list_file, "--root", self.tmp, "--apply")
+        self.assertEqual(code, 0)
+        lines = recorded_paths(stdout)
+        self.assertEqual(lines[0]["action"], "skip")
+        self.assertEqual(lines[0]["result"], "missing file")
+
+    def test_log_file_appended_and_not_overwritten(self):
+        img = self.write_image()
+        log = self.tmp / "run.jsonl"
+        self.write_list([self.entry_for(img)])
+        code, _, _ = self.run_delete("--list", self.list_file, "--root", self.tmp, "--apply", "--log", log)
+        self.assertEqual(code, 0)
+        first = log.read_text(encoding="utf-8")
+        self.assertEqual(len(first.splitlines()), 1)
+        # second run appends instead of overwriting
+        img2 = self.write_image("img2.png")
+        self.write_list([self.entry_for(img2)])
+        code, _, _ = self.run_delete("--list", self.list_file, "--root", self.tmp, "--apply", "--log", log)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(log.read_text(encoding="utf-8").splitlines()), 2)
+
+    def test_log_refused_as_listed_image(self):
+        img = self.write_image()
+        self.write_list([self.entry_for(img)])
+        code, _, err = self.run_delete("--list", self.list_file, "--root", self.tmp, "--log", img)
+        self.assertEqual(code, 2)
+        self.assertTrue(img.exists())
+
+    def test_log_refused_as_list_file(self):
+        img = self.write_image()
+        self.write_list([self.entry_for(img)])
+        code, _, err = self.run_delete("--list", self.list_file, "--root", self.tmp, "--log", self.list_file)
+        self.assertEqual(code, 2)
+
+
+@LO
+class TestDeleteStash(DeleteTestBase):
+    def setUp(self):
+        super().setUp()
+        RecordingStashDeleteHandler.calls = []
+        RecordingStashDeleteHandler.ok = True
+        port = free_port()
+        server = serve_in_thread(RecordingStashDeleteHandler, port)
+        wait_for_server(port)
+        self.addCleanup(server.shutdown)
+        self.set_env("STASH_URL", f"http://127.0.0.1:{port}")
+        self.set_env("STASH_API_KEY", "test-key")
+
+    def run_stash(self, *args, expect_code=0):
+        return run_delete_capture(["--list", str(self.list_file), "--root", str(self.tmp), *args])
+
+    def test_apply_deletes_via_stash_and_leaves_file(self):
+        img = self.write_image()
+        self.write_list([self.entry_for(img, source="stash", ident=77)])
+        code, stdout, stderr = self.run_stash("--apply")
+        self.assertEqual(code, 0)
+        # the API owns the file; it is never unlinked locally
+        self.assertTrue(img.exists())
+        self.assertEqual(len(RecordingStashDeleteHandler.calls), 1)
+        method, path, payload = RecordingStashDeleteHandler.calls[0]
+        self.assertEqual(method, "POST")
+        self.assertIn("imageDestroy", payload["query"])
+        self.assertEqual(payload["variables"]["input"]["id"], "77")
+        self.assertTrue(payload["variables"]["input"]["delete_file"])
+        self.assertTrue(payload["variables"]["input"]["delete_generated"])
+        lines = recorded_paths(stdout)
+        self.assertEqual(lines[0]["action"], "delete")
+
+    def test_dry_run_issues_no_api_call(self):
+        img = self.write_image()
+        self.write_list([self.entry_for(img, source="stash", ident=77)])
+        code, stdout, _ = self.run_stash()
+        self.assertEqual(code, 0)
+        self.assertEqual(RecordingStashDeleteHandler.calls, [])
+        self.assertTrue(img.exists())
+        lines = recorded_paths(stdout)
+        self.assertEqual(lines[0]["action"], "would-delete")
+
+    def test_api_failure_leaves_file_and_exits_1(self):
+        RecordingStashDeleteHandler.ok = False
+        img = self.write_image()
+        self.write_list([self.entry_for(img, source="stash", ident=77)])
+        code, stdout, _ = self.run_stash("--apply")
+        self.assertEqual(code, 1)
+        self.assertTrue(img.exists())
+        lines = recorded_paths(stdout)
+        self.assertEqual(lines[0]["action"], "error")
+
+    def test_missing_file_with_id_calls_api(self):
+        missing = self.tmp / "nope.png"
+        self.write_list([self.entry_for(missing, source="stash", ident=77)])
+        code, stdout, _ = self.run_stash("--apply")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(RecordingStashDeleteHandler.calls), 1)
+        lines = recorded_paths(stdout)
+        self.assertEqual(lines[0]["action"], "delete")
+
+    def test_missing_id_is_an_error(self):
+        img = self.write_image()
+        self.write_list([self.entry_for(img, source="stash", ident=None)])
+        code, stdout, _ = self.run_stash("--apply")
+        self.assertEqual(code, 1)
+        self.assertTrue(img.exists())
+        lines = recorded_paths(stdout)
+        self.assertEqual(lines[0]["action"], "error")
+
+    def test_missing_env_is_a_failure(self):
+        os.environ.pop("STASH_URL", None)
+        img = self.write_image()
+        self.write_list([self.entry_for(img, source="stash", ident=77)])
+        code, stdout, _ = self.run_stash("--apply")
+        self.assertEqual(code, 1)
+        self.assertTrue(img.exists())
+        lines = recorded_paths(stdout)
+        self.assertEqual(lines[0]["action"], "error")
+
+
+@LO
+class TestDeleteInvokeAI(DeleteTestBase):
+    def setUp(self):
+        super().setUp()
+        RecordingInvokeAIDeleteHandler.calls = []
+        RecordingInvokeAIDeleteHandler.ok = True
+        port = free_port()
+        server = serve_in_thread(RecordingInvokeAIDeleteHandler, port)
+        wait_for_server(port)
+        self.addCleanup(server.shutdown)
+        self.set_env("INVOKEAI_URL", f"http://127.0.0.1:{port}")
+
+    def run_invokeai(self, *args, expect_code=0):
+        return run_delete_capture(["--list", str(self.list_file), "--root", str(self.tmp), *args])
+
+    def test_apply_deletes_via_invokeai_and_leaves_file(self):
+        img = self.write_image()
+        self.write_list([self.entry_for(img, source="invokeai", ident="img.png")])
+        code, stdout, stderr = self.run_invokeai("--apply")
+        self.assertEqual(code, 0)
+        self.assertTrue(img.exists())
+        self.assertEqual(len(RecordingInvokeAIDeleteHandler.calls), 1)
+        method, path, _ = RecordingInvokeAIDeleteHandler.calls[0]
+        self.assertEqual(method, "DELETE")
+        self.assertEqual(path, "/api/v1/images/i/img.png")
+
+    def test_dry_run_issues_no_api_call(self):
+        img = self.write_image()
+        self.write_list([self.entry_for(img, source="invokeai", ident="img.png")])
+        code, _, _ = self.run_invokeai()
+        self.assertEqual(code, 0)
+        self.assertEqual(RecordingInvokeAIDeleteHandler.calls, [])
+        self.assertTrue(img.exists())
+
+    def test_api_failure_leaves_file_and_exits_1(self):
+        RecordingInvokeAIDeleteHandler.ok = False
+        img = self.write_image()
+        self.write_list([self.entry_for(img, source="invokeai", ident="img.png")])
+        code, stdout, _ = self.run_invokeai("--apply")
+        self.assertEqual(code, 1)
+        self.assertTrue(img.exists())
+
+    def test_missing_file_with_id_calls_api(self):
+        missing = self.tmp / "nope.png"
+        self.write_list([self.entry_for(missing, source="invokeai", ident="nope.png")])
+        code, stdout, _ = self.run_invokeai("--apply")
+        self.assertEqual(code, 0)
+        self.assertEqual(len(RecordingInvokeAIDeleteHandler.calls), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
