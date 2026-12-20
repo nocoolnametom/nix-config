@@ -529,11 +529,6 @@ class Tools:
 
         user = UserModel(**__user__) if isinstance(__user__, dict) else __user__
 
-        # Ensure a fresh start for select to avoid stale state from previous runs
-        try:
-            os.remove(_state_path(__chat_id__))
-        except FileNotFoundError:
-            pass
         if action == "select":
             existing = _load_state(__chat_id__)
             if existing and existing.get("owner_id") != user.id:
