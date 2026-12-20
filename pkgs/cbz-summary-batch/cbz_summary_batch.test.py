@@ -11,6 +11,7 @@ findutils and tar.
 Run:
   python3 -I pkgs/cbz-summary-batch/cbz_summary_batch.test.py
 """
+import glob
 import io
 import json
 import os
@@ -41,7 +42,7 @@ name = os.path.basename(book)
 stem, folder = os.path.splitext(name)[0], os.path.dirname(book)
 side = {k: os.path.join(folder, d, stem + ext) for k, d, ext in
         (("magiv", ".magiv", ".json"), ("json", ".screenplay", ".json"), ("md", ".screenplay", ".md"))}
-work = os.path.join(os.environ["XDG_CACHE_HOME"], "build-cbz-summary", name)
+work = os.path.join(os.environ["XDG_CACHE_HOME"], "build-cbz-summary", stem + "-0123456789")  # <stem>-<book key>
 os.makedirs(work, exist_ok=True)
 print(f"work folder: {work}", file=sys.stderr)
 with open(os.environ["ARGS_LOG"], "a") as f:
@@ -176,7 +177,7 @@ def main():
     assert not any("magifail" in d["file"] for d in dry), dry
     assert all("--magi-only" in x and x[-2:] == ["--device", "gpu"] for x in args_log()), args_log()
     assert not [f for _, _, fs in os.walk(os.path.join(state, "mirror")) for f in fs if f.endswith(".cbz")]
-    assert not os.path.exists(os.path.join(state, "cache", "build-cbz-summary", "a-ok.cbz")), "magiv work folder kept"
+    assert not os.path.exists(os.path.join(state, "cache", "build-cbz-summary", "a-ok-0123456789")), "magiv work folder kept"
 
     # Screenplay stage, report mode: only books with Magiv3 done; nothing is written back.
     os.remove(os.environ["ARGS_LOG"])
@@ -202,8 +203,8 @@ def main():
     # A flagged book leaves nothing behind: no JSON, no work folder, no sidecars; only its path and the reason.
     jsons = os.listdir(os.path.join(state, "json"))
     assert not any("flag" in j for j in jsons) and any("a-ok" in j for j in jsons), jsons
-    assert not os.path.exists(os.path.join(state, "cache", "build-cbz-summary", "b-flag.cbz"))
-    assert os.path.isdir(os.path.join(state, "cache", "build-cbz-summary", "a-ok.cbz"))
+    assert not os.path.exists(os.path.join(state, "cache", "build-cbz-summary", "b-flag-0123456789"))
+    assert os.path.isdir(os.path.join(state, "cache", "build-cbz-summary", "a-ok-0123456789"))
     assert not os.path.exists(mirrored(".magiv", "b-flag.json"))
     assert os.listdir(os.path.join(state, "books")) == [], os.listdir(os.path.join(state, "books"))
     assert all("--write-comicinfo" in x and "--content-check" in x and "--magi-only" not in x for x in args_log())
@@ -282,6 +283,27 @@ def main():
     assert st["y-later.cbz"][0] == "done" and os.path.isfile(os.path.join(manga, ".screenplay", "y-later.json"))
     # Flagged after its Magiv3 sidecar was uploaded: the library's copy goes too.
     assert st["m-flag.cbz"][0] == "flagged" and not os.path.exists(os.path.join(manga, ".magiv", "m-flag.json"))
+
+    # Queued again by hand: the flagged book goes back to both stages (its Magiv3 output is gone);
+    # a finished one loses its screenplay sidecar and work folder but keeps its Magiv3 output.
+    flag, later = os.path.join(manga, "m-flag.cbz"), os.path.join(manga, "y-later.cbz")
+    mirror_later = os.path.join(state, "mirror", manga.lstrip("/"))
+    assert os.path.isfile(os.path.join(mirror_later, ".screenplay", "y-later.json"))
+    assert glob.glob(os.path.join(state, "cache", "build-cbz-summary", "y-later-*"))
+    assert batch.main(["--config", cfg, "--requeue", flag + "x"]) == 2
+    assert batch.main(["--config", cfg, "--requeue", flag, later]) == 0
+    db = batch.open_db(state)
+    row = lambda p: db.execute("SELECT status, attempts, magiv, note FROM books WHERE path = ?", (p,)).fetchone()
+    assert row(flag)[:3] == ("pending", 0, "pending") and "was flagged" in row(flag)[3], row(flag)
+    assert row(later)[:3] == ("pending", 0, "done"), row(later)
+    assert not os.path.exists(os.path.join(mirror_later, ".screenplay", "y-later.json"))
+    assert os.path.isfile(os.path.join(mirror_later, ".magiv", "y-later.json"))
+    assert not glob.glob(os.path.join(state, "cache", "build-cbz-summary", "y-later*"))
+    assert any("m-flag" in line for line in open(os.path.join(state, "flagged.jsonl")))  # the record stays
+    assert batch.main(["--config", cfg, "--stage", "magiv"]) == 0 and batch.main(["--config", cfg]) == 0
+    st = statuses()
+    assert st["m-flag.cbz"][0] == "flagged" and st["y-later.cbz"][0] == "done", st
+    assert sum("m-flag" in line for line in open(os.path.join(state, "flagged.jsonl"))) == 2
 
     # The library moved: the queue follows.
     total = batch.open_db(state).execute("SELECT count(*) FROM books").fetchone()[0]

@@ -73,9 +73,53 @@ let
     (toString cfg.magiThreads)
   ];
 
+  source = "${user}@${configVars.networking.subnets.${cfg.sourceHost}.ip}";
+
+  # Beside stateDir/flagged.jsonl (JSON Lines, so no comments in it): how to
+  # review a flagged book and redo it by hand.
+  flaggedReadme = pkgs.writeText "cbz-summary-batch-flagged.README" ''
+    flagged.jsonl: every book the content check has flagged, one JSON object a
+    line ({"date", "path", "reason"}), oldest first. Lines are only added:
+    a book queued again keeps its entry. `sudo cbz-summary-batch-status` lists
+    the books flagged now.
+
+    A flagged book keeps nothing: its screenplay, summary, Magiv3 output,
+    sidecars and work folder are deleted, its ComicInfo.xml is left as it was,
+    and both stages skip it ("flagged" in state.db).
+
+    To review one: read the reason, then the book itself (`path` is on
+    ${cfg.sourceHost}).
+
+    To have the batch try one again, with the content check (after a change
+    to the check's prompt or model, say):
+
+      sudo cbz-summary-batch-ctl --requeue 'PATH' ['PATH' ...]
+
+    It goes back to the magiv stage (its Magiv3 output was deleted), then the
+    screenplay stage, at the next runs. --requeue also redoes a finished or
+    failed book: its screenplay sidecars and work folder are dropped first.
+
+    To redo one by hand, without the content check, on this host:
+
+      mkdir -p /var/tmp/flag-review && cd /var/tmp/flag-review
+      sudo scp -i ${config.sops.secrets.${keySecret}.path} '${source}:PATH' .
+      sudo chown "$USER" BOOK.cbz
+      build-cbz-summary -i BOOK.cbz --sidecars --suggest-tags --device ${cfg.magivDevice}
+
+    (PATH as flagged.jsonl gives it; BOOK the file's name.) That writes
+    .magiv/BOOK.json and .screenplay/BOOK.json + .md beside the copy, and
+    lists the tags it would add; nothing in the library changes. Read
+    .screenplay/BOOK.md. To keep the result, copy both folders' files beside
+    the book on ${cfg.sourceHost}, owned as its other files are. The batch
+    leaves the book alone while it is "flagged" in state.db.
+
+    Delete the copy and its sidecars here afterwards:
+      rm -r /var/tmp/flag-review
+  '';
+
   configFile = (pkgs.formats.toml { }).generate "cbz-summary-batch.toml" {
     source = {
-      ssh = "${user}@${configVars.networking.subnets.${cfg.sourceHost}.ip}";
+      ssh = source;
       identity = config.sops.secrets.${keySecret}.path;
       inherit (cfg) roots;
     };
@@ -298,7 +342,8 @@ in
       (pkgs.writeShellApplication {
         name = "cbz-summary-batch-status";
         text = ''
-          exec ${lib.getExe pkgs.cbz-summary-batch} --config ${configFile} --status
+          ${lib.getExe pkgs.cbz-summary-batch} --config ${configFile} --status
+          echo "how to review a flagged book or redo it by hand: ${cfg.stateDir}/flagged.README"
         '';
       })
       (pkgs.writeShellApplication {
@@ -309,6 +354,8 @@ in
         '';
       })
     ];
+
+    systemd.tmpfiles.rules = [ "L+ ${cfg.stateDir}/flagged.README - - - - ${flaggedReadme}" ];
 
     systemd.services.cbz-summary-batch-magiv = stage "build-cbz-summary over the CBZ library: Magiv3" "--stage magiv";
     systemd.services.cbz-summary-batch = stage "build-cbz-summary over the CBZ library: screenplays" "--stage screenplay";

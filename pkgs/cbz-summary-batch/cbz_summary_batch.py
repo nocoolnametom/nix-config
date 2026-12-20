@@ -478,6 +478,36 @@ def show_status(db, state):
         print(f"every flag so far, books queued again included: {flags} ({n})")
 
 
+def requeue(db, state, paths):
+    """Queue books again for the screenplay stage (a flagged or failed one, or a finished one to
+    redo): their mirrored screenplay sidecars and work folders go, so nothing earlier is reused;
+    a book without its Magiv3 output (a flagged one) goes back to the magiv stage too. The
+    library is not touched: the next run's upload replaces the book's sidecars there."""
+    for path in paths:
+        row = db.execute("SELECT status, magiv FROM books WHERE path = ?", (path,)).fetchone()
+        if not row:
+            log(f"not in the queue: {path} (give the path as cbz-summary-batch-status shows it)")
+            return 2
+    for path in paths:
+        status, magiv = db.execute("SELECT status, magiv FROM books WHERE path = ?", (path,)).fetchone()
+        folder = os.path.dirname(os.path.join(state, "mirror", path.lstrip("/")))
+        stem = os.path.splitext(os.path.basename(path))[0]
+        for name in sidecar_names(path)[1:]:
+            if os.path.exists(os.path.join(folder, name)):
+                os.remove(os.path.join(folder, name))
+        for work in glob.glob(os.path.join(state, "cache", "build-cbz-summary", glob.escape(stem) + "-*")):
+            if re.fullmatch(re.escape(stem) + r"-[0-9a-f]{10}", os.path.basename(work)):
+                shutil.rmtree(work)
+        has_magiv = os.path.exists(os.path.join(folder, sidecar_names(path)[0]))
+        again = magiv if magiv == "done" and has_magiv else "pending"
+        db.execute("UPDATE books SET status = 'pending', attempts = 0, magiv = ?, magiv_attempts = "
+                   "CASE WHEN ? = 'pending' THEN 0 ELSE magiv_attempts END, note = ?, updated = ? WHERE path = ?",
+                   (again, again, f"queued again by hand (was {status})", now(), path))
+        log(f"queued again (was {status}; magiv stage: {again}): {path}")
+    db.commit()
+    return 0
+
+
 def move_root(db, old, new):
     old, new = old.rstrip("/"), new.rstrip("/")
     cur = db.execute("UPDATE books SET path = ? || substr(path, ?) WHERE substr(path, 1, ?) = ?",
@@ -496,6 +526,9 @@ def main(argv=None):
     ap.add_argument("--sync", action="store_true", help="upload sidecars earlier runs left unsynced, then exit")
     ap.add_argument("--no-upload", action="store_true",
                     help='upload no sidecars this run (as sidecars = "dry-run"): they stay listed and unsynced')
+    ap.add_argument("--requeue", nargs="+", metavar="PATH",
+                    help="queue these books again (flagged, failed or finished; paths as --status shows "
+                         "them), dropping their screenplay sidecars and work folders, then exit")
     ap.add_argument("--move-root", nargs=2, metavar=("OLD", "NEW"),
                     help="the library moved: rename the queue's paths under OLD to NEW, then exit")
     a = ap.parse_args(argv)
@@ -516,6 +549,8 @@ def main(argv=None):
     if a.move_root:
         move_root(db, *a.move_root)
         return 0
+    if a.requeue:
+        return requeue(db, state, a.requeue)
     remote = Remote(cfg["source"], state)
     mirror = Mirror(db, remote, cfg)
     if a.sync:
