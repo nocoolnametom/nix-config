@@ -114,6 +114,18 @@ class FakeInvokeAIHandler(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        # Metadata endpoint for one image
+        if "/api/v1/images/i/" in self.path and self.path.endswith("/metadata"):
+            body = json.dumps({
+                "positive_prompt": "invokeai harvested prompt",
+                "seed": 12345,
+            }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         # Page 0: one image whose path points at a temp-dir PNG
         # Page 1: empty (test stops here)
         query = self.path.split("?")[1] if "?" in self.path else ""
@@ -122,15 +134,12 @@ class FakeInvokeAIHandler(http.server.BaseHTTPRequestHandler):
             if part.startswith("offset="):
                 offset = int(part.split("=", 1)[1])
         if offset > 0:
-            body = json.dumps({"total": 1, "images": []}).encode()
+            body = json.dumps({"total": 1, "items": []}).encode()
         else:
             body = json.dumps({
                 "total": 1,
-                "images": [{
-                    "id": 42,
-                    "path": os.environ.get("FAKE_INVOKEAI_PATH", ""),
-                    "prompt": "invokeai harvested prompt",
-                    "seed": 12345,
+                "items": [{
+                    "image_name": os.path.basename(os.environ.get("FAKE_INVOKEAI_PATH", "")),
                 }],
             }).encode()
         self.send_response(200)
@@ -384,7 +393,7 @@ class TestManifestInvokeAI(TmpImageTest):
         with open(out, newline="", encoding="utf-8") as fh:
             rows = list(_csv.DictReader(fh))
         r = rows[0]
-        self.assertEqual(r["invokeai_id"], "42")
+        self.assertEqual(r["invokeai_id"], "img.png")
         self.assertEqual(r["prompt"], "invokeai harvested prompt")
         self.assertEqual(r["prompt_source"], "invokeai-api")
         self.assertEqual(r["seed"], "12345")

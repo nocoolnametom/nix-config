@@ -24,6 +24,7 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib import error as urlerror
+from urllib.parse import quote as urlquote
 from urllib import request as urlrequest
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg"}
@@ -52,6 +53,8 @@ def _inventory_parser():
                    help="CSV manifest to write (written via temp+rename)")
     p.add_argument("--invokeai-url", default=None, metavar="URL",
                    help="InvokeAI base URL; enables InvokeAI annotation")
+    p.add_argument("--invokeai-token", default=None, metavar="TOKEN",
+                   help="InvokeAI bearer token; sent as the Authorization header")
     p.add_argument("--stash-url", default=None, metavar="URL",
                    help="Stash base URL; enables Stash annotation")
     p.add_argument("--stash-api-key-env", default="STASH_API_KEY", metavar="VAR",
@@ -299,7 +302,7 @@ def _fetch_json(url, timeout=HTTP_TIMEOUT, payload=None, headers=None):
     return json.loads(body.decode("utf-8", errors="replace"))
 
 
-def _invokeai_images(base_url):
+def _invokeai_images(base_url, headers=None):
     """Paginate the InvokeAI image list. Raises on failure."""
     base = base_url.rstrip("/")
     images = []
@@ -307,11 +310,11 @@ def _invokeai_images(base_url):
     seen = set()
     while True:
         url = f"{base}/api/v1/images?limit={INVOKEAI_LIMIT}&offset={offset}"
-        data = _fetch_json(url)
+        data = _fetch_json(url, headers=headers)
         if isinstance(data, list):
             page = data
         elif isinstance(data, dict):
-            page = data.get("images") or data.get("results") or []
+            page = data.get("items") or data.get("images") or data.get("results") or []
         else:
             page = []
         if not isinstance(page, list):
@@ -328,31 +331,63 @@ def _invokeai_images(base_url):
     return images
 
 
-def _invokeai_annotations(base_url, paths):
-    """Return {absolute_path: entry} for the given paths."""
+def _invokeai_metadata(base_url, image_name, headers=None):
+    """Fetch the generation metadata for one image. Returns {} on failure."""
+    if not image_name:
+        return {}
+    base = base_url.rstrip("/")
+    url = f"{base}/api/v1/images/i/{urlquote(str(image_name), safe='')}/metadata"
     try:
-        images = _invokeai_images(base_url)
+        data = _fetch_json(url, headers=headers)
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _invokeai_annotations(base_url, paths, token=None):
+    """Return {absolute_path: entry} for the given paths.
+
+    Annotations match by unique image_name basename only. Generation metadata
+    (prompt/seed) is fetched per matched image from the metadata endpoint.
+    """
+    headers = {"Authorization": f"Bearer {token}"} if token else None
+    try:
+        images = _invokeai_images(base_url, headers=headers)
     except Exception as e:
         print(f"image-cleanup: warn: invokeai query failed: {e}", file=sys.stderr)
         return {}
-    by_path = {}
     by_name = {}
+    name_counts = {}
     for item in images:
-        p = item.get("path") or item.get("image_path") or item.get("file_path")
-        if p:
-            by_path[_normalize_path(p)] = item
-        name = item.get("filename") or item.get("name") or item.get("file_name")
-        if name and not p:
+        name = item.get("image_name") or item.get("filename") or item.get("name") or item.get("file_name")
+        if name:
             by_name[os.path.basename(str(name))] = item
+            name_counts[os.path.basename(str(name))] = name_counts.get(os.path.basename(str(name)), 0) + 1
+    path_counts = {}
+    for p in paths:
+        b = os.path.basename(p)
+        path_counts[b] = path_counts.get(b, 0) + 1
     annotations = {}
     for p in paths:
-        norm = _normalize_path(p)
-        if norm in by_path:
-            annotations[p] = by_path[norm]
+        b = os.path.basename(p)
+        # basename fallback only when unique on both sides
+        if name_counts.get(b, 0) != 1 or path_counts.get(b, 0) != 1:
             continue
-        item = by_name.get(os.path.basename(p))
-        if item is not None:
-            annotations[p] = item
+        item = by_name.get(b)
+        if item is None:
+            continue
+        name = item.get("image_name") or item.get("filename") or item.get("name") or item.get("file_name")
+        meta = _invokeai_metadata(base_url, name, headers=headers)
+        entry = dict(item)
+        if meta:
+            entry["_metadata"] = meta
+            prompt = meta.get("positive_prompt") or meta.get("prompt")
+            seed = meta.get("seed")
+            if prompt:
+                entry["prompt"] = prompt
+            if seed is not None and seed != "":
+                entry["seed"] = seed
+        annotations[p] = entry
     return annotations
 
 
@@ -470,7 +505,7 @@ def inventory(argv=None):
     invokeai_entries = {}
     inv_paths = [str(f) for f in files]
     if args.invokeai_url:
-        invokeai_entries = _invokeai_annotations(args.invokeai_url, inv_paths)
+        invokeai_entries = _invokeai_annotations(args.invokeai_url, inv_paths, token=args.invokeai_token)
 
     stash_entries = {}
     if args.stash_url:
@@ -543,7 +578,7 @@ def inventory(argv=None):
                 seed = sib_seed
 
         if inv_entry is not None:
-            inv_id = inv_entry.get("id", "")
+            inv_id = inv_entry.get("image_name") or inv_entry.get("id", "")
             inv_prompt = inv_entry.get("prompt") or inv_entry.get("prompt_text") or ""
             inv_seed = inv_entry.get("seed")
             if inv_prompt:
@@ -755,7 +790,7 @@ def _html_page(families, terms, serve=False):
                     "abs": r["path"],
                     "sha256": r.get("sha256", ""),
                     "source": r.get("source", "unknown"),
-                    "id": (int(r["invokeai_id"]) if r.get("invokeai_id", "").isdigit() else None),
+                    "id": (int(r["invokeai_id"]) if r.get("invokeai_id", "").isdigit() else (r.get("invokeai_id") or None)),
                     "stash_id": int(r["stash_id"]) if r.get("stash_id", "").isdigit() else None,
                     "prompt": r.get("prompt", ""),
                     "src": (f"/file/{idx}" if serve else f"file://{r['path']}"),
@@ -938,7 +973,9 @@ def _html_page(families, terms, serve=False):
     document.querySelectorAll('.img-card input[type=checkbox]:checked').forEach(cb => {{
       const source = cb.dataset.source;
       if (source !== 'comfyui' && source !== 'invokeai' && source !== 'stash') return; // unknown not exportable
-      const id = cb.dataset.id ? parseInt(cb.dataset.id, 10) : (cb.dataset.stashId ? parseInt(cb.dataset.stashId, 10) : null);
+      const id = cb.dataset.id
+        ? (/^\\d+$/.test(cb.dataset.id) ? parseInt(cb.dataset.id, 10) : cb.dataset.id)
+        : (cb.dataset.stashId ? (/^\\d+$/.test(cb.dataset.stashId) ? parseInt(cb.dataset.stashId, 10) : cb.dataset.stashId) : null);
       rows.push({{ path: cb.dataset.path, sha256: cb.dataset.sha256, source: source, id: id, action: 'delete' }});
     }});
     if (rows.length === 0) {{
