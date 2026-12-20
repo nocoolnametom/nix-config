@@ -44,6 +44,11 @@ mtime (UTC, ISO8601), pixel width/height, and any known prompt metadata:
   `revised_prompt`, `final_prompt`; the tool does not invent fields — a
   sidecar that matches neither filename nor any of those fields yields an
   empty prompt row.)
+- **image-prompt-loop `log.json`** (shared per output directory, written as
+  `log.json` next to `round-NN.png`): when no sibling `<stem>.json` exists,
+  the tool falls back to the parent directory's `log.json` and selects only
+  the entry whose `image` filename matches this file (no last-non-empty
+  fallback). `sidecar_json` points at the actual `log.json`.
 - **InvokeAI** (`--invokeai-url`, `--invokeai-token`): paginates the image
   list at `/api/v1/images?offset=N&limit=50` (`OffsetPaginatedResults`, page
   key `items`) and annotates files whose unique basename matches an entry's

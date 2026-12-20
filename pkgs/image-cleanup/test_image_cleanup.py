@@ -330,6 +330,47 @@ class TestManifestPNG(TmpImageTest):
         self.assertEqual(r["seed"], "42")
         self.assertEqual(r["sidecar_json"], str(sidecar))
 
+    def test_log_json_fallback_match(self):
+        # image-prompt-loop writes round-NN.png plus a shared log.json
+        png = self.write_png("round-01.png")
+        log = self.tmp / "log.json"
+        write_file(log, json.dumps({
+            "goal": "some goal",
+            "rounds": [
+                {"round": 1, "seed": 7, "prompt": "round one prompt",
+                 "image": "round-01.png", "score": 8},
+                {"round": 2, "seed": 8, "prompt": "round two prompt",
+                 "image": "round-02.png", "score": 9},
+            ],
+            "best": {"round": 2, "seed": 8, "prompt": "round two prompt",
+                     "image": "round-02.png", "score": 9},
+        }))
+        out = self.outdir / "manifest.csv"
+        self.run_inventory("--root", self.tmp, "--out", out)
+        import csv as _csv
+        with open(out, newline="", encoding="utf-8") as fh:
+            rows = list(_csv.DictReader(fh))
+        r = rows[0]
+        self.assertEqual(r["prompt"], "round one prompt")
+        self.assertEqual(r["seed"], "7")
+        self.assertEqual(r["prompt_source"], "sibling-json")
+        self.assertEqual(r["sidecar_json"], str(log))
+
+    def test_log_json_fallback_no_match_no_prompt(self):
+        png = self.write_png("other.png")
+        log = self.tmp / "log.json"
+        write_file(log, json.dumps({
+            "rounds": [{"round": 1, "seed": 7, "prompt": "round one",
+                        "image": "round-01.png", "score": 8}],
+        }))
+        out = self.outdir / "manifest.csv"
+        self.run_inventory("--root", self.tmp, "--out", out)
+        import csv as _csv
+        with open(out, newline="", encoding="utf-8") as fh:
+            rows = list(_csv.DictReader(fh))
+        self.assertEqual(rows[0]["prompt"], "")
+        self.assertEqual(rows[0]["sidecar_json"], "")
+
     def test_sibling_json_fallback_last_nonempty(self):
         png = self.write_png("other.png")
         sidecar = self.tmp / "other.json"

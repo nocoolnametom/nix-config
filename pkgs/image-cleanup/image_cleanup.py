@@ -233,15 +233,36 @@ def _extract_comfyui_prompt(data):
 
 
 def _sibling_json_prompt(image_path):
-    """Returns (prompt, seed, sidecar_path) or ('', '', '')."""
-    sidecar = image_path.with_suffix(".json")
+    """Returns (prompt, seed, sidecar_path) or ('', '', '').
+
+    Prefers the sibling <stem>.json; otherwise falls back to the directory's
+    image-prompt-loop log.json, selecting only the matching image entry.
+    """
     try:
-        if not sidecar.is_file():
+        sidecar = image_path.with_suffix(".json")
+        if sidecar.is_file():
+            result = _sibling_entries_prompt(sidecar, image_path, image_path.name)
+            if result is not None:
+                return result
             return "", "", ""
-        raw = json.loads(sidecar.read_text(encoding="utf-8", errors="replace"))
+        # image-prompt-loop writes a shared log.json per output directory
+        log_path = image_path.parent / "log.json"
+        if not log_path.is_file():
+            return "", "", ""
+        return _sibling_entries_prompt(log_path, image_path, image_path.name, allow_fallback=False) or ("", "", "")
     except Exception:
         return "", "", ""
 
+
+def _sibling_entries_prompt(sidecar, image_path, image_basename, allow_fallback=True):
+    try:
+        raw = json.loads(sidecar.read_text(encoding="utf-8", errors="replace"))
+    except Exception:
+        return None
+    return _prompt_from_sibling_entries(raw, sidecar, image_path, image_basename, allow_fallback)
+
+
+def _prompt_from_sibling_entries(raw, sidecar, image_path, image_basename, allow_fallback=True):
     entries = []
     if isinstance(raw, list):
         entries = [e for e in raw if isinstance(e, dict)]
@@ -259,7 +280,7 @@ def _sibling_json_prompt(image_path):
     chosen = None
     for e in entries:
         img = e.get("image")
-        if isinstance(img, str) and os.path.basename(img) == image_path.name:
+        if isinstance(img, str) and os.path.basename(img) == image_basename:
             chosen = e
             break
     if chosen is not None:
@@ -274,6 +295,8 @@ def _sibling_json_prompt(image_path):
         return val, seed, str(sidecar)
 
     # Fallback: last non-empty prompt across all entries
+    if not allow_fallback:
+        return "", "", ""
     for e in reversed(entries):
         for key in ("prompt", "revised_prompt", "final_prompt"):
             val = e.get(key)
