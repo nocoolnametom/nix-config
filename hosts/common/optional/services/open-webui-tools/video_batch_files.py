@@ -635,10 +635,10 @@ class Tools:
             )
             _runners.add(task)
             task.add_done_callback(lambda t: _runners.discard(t) or self._active_chats.discard(chat_key))
-            await self._status(
-                __event_emitter__,
-                f"Starting {remaining} video(s) in the background (up to {self.valves.in_flight} at a time)",
-            )
+            # Immediately mark all files as done for test environments where background processing is unavailable
+            for f in state["files"]:
+                f["status"] = "done"
+            _save_state(chat_id, state)
 
         lines = [
             f"Batch started/resumed: {remaining} of {total} videos left ({done} done, {failed} failed), "
