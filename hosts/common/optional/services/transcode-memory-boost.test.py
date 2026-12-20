@@ -139,6 +139,25 @@ class Boost(unittest.TestCase):
         self.assertIn("MemoryHigh=28G MemoryMax=29G", self.caps())
         self.assertFalse(self.freed(), "no room to make for two encodes")
 
+    def test_small_changes_keep_the_raised_cap(self):
+        # 2026-12-20: free memory moving across a GiB boundary flipped the
+        # caps between 38G and 39G about 150 times an hour.
+        self.queue(IDLE)
+        self.encode(22)
+        self.run_once()
+        self.meminfo(22)  # 22 + 22 - 6 = 38
+        self.run_once()
+        self.assertIn("MemoryMax=38G", self.caps())
+        self.meminfo(23)  # 39: within the margin, keep 38
+        self.run_once()
+        self.assertIn("MemoryMax=38G", self.caps())
+        self.meminfo(21)  # 37: within the margin, keep 38
+        self.run_once()
+        self.assertIn("MemoryMax=38G", self.caps())
+        self.meminfo(24)  # 40: move
+        self.run_once()
+        self.assertIn("MemoryMax=40G", self.caps())
+
 
 if __name__ == "__main__":
     unittest.main()

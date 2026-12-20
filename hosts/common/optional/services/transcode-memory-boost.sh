@@ -57,7 +57,7 @@ encode_usage() { # "<bytes the transcoder units use> <units encoding (>= 1 GiB)>
 }
 
 check() {
-	local now queue used busy avail cap
+	local now queue used busy avail cap current
 	now=$(date +%s)
 	if ! queue=$(curl -fsS -m 3 "$COMFYUI_URL/queue" 2>/dev/null) ||
 		! jq -e '(.queue_running | length) == 0 and (.queue_pending | length) == 0' <<<"$queue" >/dev/null 2>&1; then
@@ -90,6 +90,15 @@ check() {
 	[ "$cap" -le "$CEILING_GIB" ] || cap=$CEILING_GIB
 	if [ "$cap" -le "${BASE_MAX%G}" ]; then
 		set_caps "$BASE_HIGH" "$BASE_MAX" "not enough free memory to raise"
+		return
+	fi
+	# Already raised and within a GiB of it: keep the cap, or free memory
+	# moving across a GiB boundary flips it every few seconds.
+	current=$(cat "$STATE_DIR/caps" 2>/dev/null)
+	current=${current#* }
+	current=${current%G}
+	if [[ $current =~ ^[0-9]+$ ]] && [ "$current" -gt "${BASE_MAX%G}" ] &&
+		[ "$cap" -gt $((current - 2)) ] && [ "$cap" -lt $((current + 2)) ]; then
 		return
 	fi
 	set_caps "$((cap - 1))G" "${cap}G" "ComfyUI idle, encode running"
