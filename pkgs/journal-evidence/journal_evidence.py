@@ -72,7 +72,7 @@ SECRET_PATTERNS = [
         r"(?i)(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*)"
     ),
     re.compile(
-        r"(?i)(authorization:\s*bearer\s+)([^\s\"']+)"
+        r"(?i)(authorization\s*[=:]\s*bearer\s+)([^\s\"']+)"
     ),
     re.compile(
         # Key: bare or quoted — structured journal messages (JSON) quote the
@@ -317,9 +317,15 @@ def escape_framing(text):
 
 
 def sanitize(text):
+    import unicodedata
+
     text = ANSI_RE.sub("", text)
     text = CONTROL_RE.sub("", text)
     text = WHITESPACE_RE.sub("", text)
+    text = "".join(
+        char for char in text
+        if char in "\n\t" or unicodedata.category(char) not in {"Cc", "Cf"}
+    )
     for pattern in SECRET_PATTERNS:
         text = pattern.sub(redact_match, text)
     # Escape reserved framing markers before the byte cap is applied, so log
