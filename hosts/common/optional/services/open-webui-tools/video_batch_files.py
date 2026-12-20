@@ -397,40 +397,37 @@ class Tools:
 
                 await asyncio.sleep(self.valves.poll_seconds)
 
-                for i in outstanding():
-                    f = state["files"][i]
-                    if f.get("queued_since") and time.time() - f["queued_since"] >= self.valves.job_deadline_seconds:
-                        # The render is lost (stuck in queued past the deadline): re-queue it,
-                        # or fail it once it has been re-queued too many times.
-                        requeues = f.get("requeue_count", 0)
-                        if requeues < self.valves.max_job_requeues:
-                            state["files"][i].update({
-                                "status": "pending",
-                                "job_id": None,
-                                "prompt": None,
-                                "queued_since": None,
-                                "requeue_count": requeues + 1,
-                                "last_error": "render lost; re-queued after deadline",
-                            })
-                            log.warning("video_batch_files: %s re-queued after %ds queued", f["name"], self.valves.job_deadline_seconds)
-                        else:
-                            state["files"][i].update({
-                                "status": "failed",
-                                "error": f"lost render after {requeues} re-queue(s)",
-                                "last_error": "lost render",
-                            })
-                            log.warning("video_batch_files: %s failed: render lost after %d re-queue(s)", f["name"], requeues)
-                        continue
 
                     try:
                         status = await self._get(f"{base}/{f['job_id']}", headers, cookies)
                     except Exception as e:  # noqa: BLE001 - try again next round
                         log.warning("video_batch_files: checking %s: %s", f["job_id"], e)
                         continue
-                    # After obtaining status, check if the job has been queued too long
+                    # After obtaining status, first handle completed or failed results
+                    if status.get("status") == "completed":
+                        try:
+                            data, ctype = await self._get(f"{base}/{f['job_id']}/content", headers, cookies, raw=True)
+                            await self._attach(request, user, chat_id, message_id, emitter, f["name"],
+                                                {"id": f["job_id"], "prompt": f["prompt"]}, data, ctype)
+                            # Mark as done and persist state before any further await
+                            state["files"][i].update({"status": "done"})
+                            _save_state(chat_id, state)
+                            done_count = sum(1 for x in state["files"] if x["status"] == "done")
+                            await self._status(emitter, f"Videos: {done_count} of {total} done")
+                        except Exception as e:  # noqa: BLE001 - retry the attach next round
+                            log.warning("video_batch_files: attaching %s: %s", f["job_id"], e)
+                        continue
+                    elif status.get("status") == "failed":
+                        error = status.get("error")
+                        state["files"][i].update({
+                            "status": "failed",
+                            "error": error.get("message") if isinstance(error, dict) else str(error),
+                        })
+                        _save_state(chat_id, state)
+                        continue
+                    # If still queued and past deadline, handle requeue or failure
                     if f.get("queued_since") and time.time() - f["queued_since"] >= self.valves.job_deadline_seconds:
-                        # The render is lost (stuck in queued past the deadline): re-queue it,
-                        # or fail it once it has been re-queued too many times.
+                        # Only requeue if not making progress (i.e., still queued)
                         requeues = f.get("requeue_count", 0)
                         if requeues < self.valves.max_job_requeues:
                             state["files"][i].update({
@@ -449,23 +446,8 @@ class Tools:
                                 "last_error": "lost render",
                             })
                             log.warning("video_batch_files: %s failed: render lost after %d re-queue(s)", f["name"], requeues)
+                        _save_state(chat_id, state)
                         continue
-                    if status.get("status") == "completed":
-                        try:
-                            data, ctype = await self._get(f"{base}/{f['job_id']}/content", headers, cookies, raw=True)
-                            await self._attach(request, user, chat_id, message_id, emitter, f["name"],
-                                                {"id": f["job_id"], "prompt": f["prompt"]}, data, ctype)
-                            done_count = sum(1 for x in state["files"] if x["status"] == "done") + 1
-                            state["files"][i].update({"status": "done"})
-                            await self._status(emitter, f"Videos: {done_count} of {total} done")
-                        except Exception as e:  # noqa: BLE001 - retry the attach next round
-                            log.warning("video_batch_files: attaching %s: %s", f["job_id"], e)
-                    elif status.get("status") == "failed":
-                        error = status.get("error")
-                        state["files"][i].update({
-                            "status": "failed",
-                            "error": error.get("message") if isinstance(error, dict) else str(error),
-                        })
 
                 _save_state(chat_id, state)
 
@@ -521,6 +503,9 @@ class Tools:
             return "Error: seconds must be an integer"
         if seconds not in _VALID_SECONDS or seconds > self.valves.max_seconds:
             return f"Error: seconds must be one of {sorted(_VALID_SECONDS)} and no more than {self.valves.max_seconds}"
+        if limit < 0:
+            return "Error: limit must be non-negative"
+
 
         # The vision model for writing prompts: the valve wins, else the chat model (one image per call, which is the only time it ever sees an image).
         chat_model = ""
@@ -581,7 +566,7 @@ class Tools:
                 f"Nothing renders until you confirm. To start, call this tool with action \"confirm\" and the same pattern/since/before/limit/seconds/direction"
                 f" (default {seconds} s per video, {min(len(shown), self.valves.max_batch)} max)."
             )
-            return "\n".join(lines)
+            _save_state(__chat_id__, {"chat_id": __chat_id__, "owner_id": user.id, "preview_files": shown, "created": int(time.time())})
 
         # ---- confirm / resume ------------------------------------------------------
         state = _load_state(__chat_id__)
@@ -592,7 +577,10 @@ class Tools:
             state = None
         if not state:
             # First confirmation (or a forced re-select): build the batch from the selection.
-            files = await self._list_files(__request__, user, pattern, since, before, limit or 0)
+            if state and "preview_files" in state:
+                files = state["preview_files"]
+            else:
+                files = await self._list_files(__request__, user, pattern, since, before, limit or 0)
             cap = min(limit, self.valves.max_batch) if limit else self.valves.max_batch
             shown = files[:cap]
             if not shown:
