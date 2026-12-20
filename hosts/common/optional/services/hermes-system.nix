@@ -995,6 +995,9 @@ in
         environment.systemPackages = [
           migrate
           cli
+          # Read-only journal evidence tool (bill/smeagol only), on the
+          # service's system PATH for the board/triage workers.
+          pkgs.journal-evidence
         ]
         ++ lib.optional (cfg.github.appId != null) githubToken;
       }

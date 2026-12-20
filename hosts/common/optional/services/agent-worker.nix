@@ -284,8 +284,13 @@ in
         # backend, and refuses ("Python 3 is not available in the ssh terminal
         # environment") when the worker has none.
         python3
+        # Read-only journal evidence tool (bill/smeagol only). The card
+        # worker calls it instead of raw SSH/journalctl; it never returns or
+        # executes a shell. The hermes/board side also gets it via
+        # hermes-system's systemPackages (it is on the `hermes` service's PATH).
+        journal-evidence
       ];
-      defaultText = lib.literalExpression "with pkgs; [ git opencode ripgrep jq nixfmt python3 ]";
+      defaultText = lib.literalExpression "with pkgs; [ git opencode ripgrep jq nixfmt python3 journal-evidence ]";
       description = "Tools on the worker's PATH. nix and nixos-rebuild come from the system.";
     };
 

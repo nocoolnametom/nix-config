@@ -44,6 +44,7 @@ rec {
   slk = pkgs.callPackage ./slk { };
   slack-watch = pkgs.callPackage ./slack-watch { };
   wakatime-zsh-plugin = pkgs.callPackage ./wakatime-zsh-plugin { };
+  journal-evidence = pkgs.callPackage ./journal-evidence { };
   whisparr-eros = pkgs.callPackage ./whisparr-eros { };
   yknotify = pkgs.callPackage ./yknotify { };
 
