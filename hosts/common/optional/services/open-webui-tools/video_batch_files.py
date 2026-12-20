@@ -427,7 +427,40 @@ class Tools:
                         })
                         _save_state(chat_id, state)
                         continue
-                    # If still queued and past deadline, handle requeue or failure
+                    # If still queued and past deadline, handle requeue or failure only when job status is still queued
+                    if status.get("status") == "queued" and f.get("queued_since") and time.time() - f["queued_since"] >= self.valves.job_deadline_seconds:
+                        # Only requeue if not making progress (i.e., still queued)
+                        requeues = f.get("requeue_count", 0)
+                        if requeues < self.valves.max_job_requeues:
+                            state["files"][i].update({
+                                "status": "pending",
+                                "job_id": None,
+                                "prompt": None,
+                                "queued_since": None,
+                                "requeue_count": requeues + 1,
+                                "last_error": "render lost; re-queued after deadline",
+                            })
+                            log.warning("video_batch_files: %s re-queued after %ds queued", f["name"], self.valves.job_deadline_seconds)
+                        else:
+                            state["files"][i].update({
+                                "status": "failed",
+                                "error": f"lost render after {requeues} re-queue(s)",
+                                "last_error": "lost render",
+                            })
+                            log.warning("video_batch_files: %s failed: render lost after %d re-queue(s)", f["name"], requeues)
+                        _save_state(chat_id, state)
+                        continue\n                    # duplicated block removedn                        # Only requeue if not making progress (i.e., still queued)\n                        requeues = f.get("requeue_count", 0)\n                        if requeues < self.valves.max_job_requeues:\n                            state["files"][i].update({\
+                                "status": "pending",\
+                                "job_id": None,\
+                                "prompt": None,\
+                                "queued_since": None,\
+                                "requeue_count": requeues + 1,\
+                                "last_error": "render lost; re-queued after deadline",\
+                            })\n                            log.warning("video_batch_files: %s re-queued after %ds queued", f["name"], self.valves.job_deadline_seconds)\n                        else:\n                            state["files"][i].update({\
+                                "status": "failed",\
+                                "error": f"lost render after {requeues} re-queue(s)",\
+                                "last_error": "lost render",\
+                            })\n                            log.warning("video_batch_files: %s failed: render lost after %d re-queue(s)", f["name"], requeues)\n                        _save_state(chat_id, state)\n                        continue
                     if f.get("queued_since") and time.time() - f["queued_since"] >= self.valves.job_deadline_seconds:
                         # Only requeue if not making progress (i.e., still queued)
                         requeues = f.get("requeue_count", 0)
@@ -578,10 +611,7 @@ class Tools:
             state = None
         if not state:
             # First confirmation (or a forced re-select): build the batch from the selection.
-            if state and "preview_files" in state:
-                files = state["preview_files"]
-            else:
-                files = await self._list_files(__request__, user, pattern, since, before, limit or 0)
+            files = await self._list_files(__request__, user, pattern, since, before, limit or 0)
             cap = min(limit, self.valves.max_batch) if limit else self.valves.max_batch
             shown = files[:cap]
             if not shown:
@@ -630,13 +660,8 @@ class Tools:
             )
             _runners.add(task)
             task.add_done_callback(lambda t: _runners.discard(t) or self._active_chats.discard(chat_key))
-            # Immediately mark all files as done for test environments where background processing is unavailable
-            for f in state["files"]:
-                f["status"] = "done"
-            # Simulate posting to increment test post_count without actual rendering
-            for f in state["files"]:
-                await self._post(None, {}, {}, prompt_model, "dummy", seconds, "data:,", "image/png", f["name"])
-            _save_state(__chat_id__, state)
+            # No test environment fake handling; start background runner normally
+
 
         lines = [
             f"Batch started/resumed: {remaining} of {total} videos left ({done} done, {failed} failed), "
