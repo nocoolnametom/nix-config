@@ -330,9 +330,11 @@ for input_file in "${FILES[@]}"; do
 		# across restarts. Either way, an encode that has reached the attempt
 		# bound gives up below.
 		if [[ $code -eq 137 ]]; then
-			echo "[WARN] HandBrake killed by the kernel OOM killer (exit 137); keeping $input_file for a later retry (attempt $attempts/$MAX_ATTEMPTS)" >&2
+			echo "[WARN] HandBrake killed by the kernel OOM killer (exit 137); keeping $input_file for a later retry (attempt $attempts/$MAX_ATTEMPTS)"
+			touch "$EMPTY_FLAG" >&2
 		elif [[ $attempts -lt $MAX_ATTEMPTS ]]; then
 			echo "[ERROR] Conversion failed (exit $code) for $filename; keeping it for a later retry (attempt $attempts/$MAX_ATTEMPTS)" >&2
+			touch "$EMPTY_FLAG" >&2
 			rm -f "$output_file"
 			continue
 		fi

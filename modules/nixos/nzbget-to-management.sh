@@ -79,6 +79,7 @@ transcode_video() {
 			echo "[INFO] Another transcoding pipeline holds the shared lock; will retry next pass"
 			exec 201>&-
 			sleep 30
+			sleep 30
 			return
 		fi
 	fi
@@ -92,7 +93,7 @@ transcode_video() {
 	# bound when a previous run was interrupted.
 	if [[ $attempts -ge $MAX_ATTEMPTS ]]; then
 		give_up "$input_file" "$filename" "$attempts"
-		exec 201>&- 2>/dev/null || true
+		exec 201>&- || true
 		return
 	fi
 
@@ -132,6 +133,7 @@ transcode_video() {
 
 	if [[ -n $SHARED_LOCK_PATH ]]; then
 		exec 201>&-
+		sleep 30
 	fi
 }
 
