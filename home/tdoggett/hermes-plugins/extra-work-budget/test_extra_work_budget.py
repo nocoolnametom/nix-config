@@ -130,6 +130,13 @@ class PullRequestCardMustPublish(unittest.TestCase):
         tool("git_publish", {"branch": "b"})
         self.assertIsNone(self.complete())
 
+    def test_closed_pull_request_ends_the_card(self):
+        # 2026-12-20: #33's card kept going after Tom closed #33 and opened #41.
+        task("Review follow-up: nocoolnametom/nix-config#33 (round 3)")
+        tool("write_file", {"path": "/w/x.py"})
+        tool("git_publish", {"branch": "b"}, result=json.dumps({"error": "git_publish refused: 'b' was the branch of pull request #33, which Tom closed without merging"}))
+        self.assertIsNone(self.complete())
+
     def test_edit_after_publish_refused(self):
         task("Review follow-up: nocoolnametom/nix-config#40 (round 1)")
         tool("git_publish", {"branch": "b"})

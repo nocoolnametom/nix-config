@@ -379,6 +379,18 @@ let
       fi
       existing=$(jq -c '.[0] // empty' <<<"$existing")
 
+      # A branch whose pull request Tom closed without merging is finished:
+      # never open a new one for it. On 2026-12-20 PR #33's follow-up card,
+      # still running when #33 was closed, published again and opened #41
+      # for the same branch five minutes later.
+      if [ -z "$existing" ]; then
+        closed=$(api "https://api.github.com/repos/$slug/pulls?state=closed&head=$owner:$branch") \
+          || fail "could not look up closed pull requests for '$branch' on $slug; nothing was pushed"
+        closed=$(jq -r '[.[] | select(.merged_at == null)] | first | .number // empty' <<<"$closed")
+        [ -z "$closed" ] \
+          || fail "'$branch' was the branch of pull request #$closed, which Tom closed without merging, so the work is not wanted as it is. Nothing was pushed and no pull request was opened. Stop work on this card: finish it with kanban_complete and say that #$closed was closed. If you think the work is still needed, say why in your result for Tom; never open a new pull request for it."
+      fi
+
       # GitHub already has this exact commit. With a pull request open, there
       # is nothing to publish (a push would "succeed" without changing it and
       # restart pr-watch's quiet period for nothing). Without one, an earlier

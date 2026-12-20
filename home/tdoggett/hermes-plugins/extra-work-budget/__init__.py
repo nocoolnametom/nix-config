@@ -541,7 +541,9 @@ def _track_publishing(tool_name: str, args: Any, result: Any, succeeded: bool, s
     if tool_name == "git_publish":
         # "nothing new to publish" is a refusal, but it means GitHub already
         # has the branch's tip (e.g. after a reset to the pull request's head).
-        if succeeded or "nothing new to publish" in str(result):
+        # "closed without merging": Tom closed the pull request, so there is
+        # nothing left to publish to (git_publish refuses and says to stop).
+        if succeeded or any(text in str(result) for text in ("nothing new to publish", "closed without merging")):
             state.update(unpublished=False, published=True)
         return
     command = str(args.get("command", "")) if tool_name == "terminal" and isinstance(args, dict) else ""
