@@ -14,7 +14,8 @@ Two subcommands:
 
 ```
 image-cleanup inventory --root DIR [--root DIR...] --out MANIFEST.csv \
-    [--invokeai-url URL] [--stash-url URL] [--stash-api-key-env VAR]
+    [--invokeai-url URL] [--invokeai-token TOKEN] \
+    [--stash-url URL] [--stash-api-key-env VAR]
 ```
 
 Recursively scans each `--root` for `.png`/`.jpg`/`.jpeg` (case-insensitive).
@@ -43,18 +44,22 @@ mtime (UTC, ISO8601), pixel width/height, and any known prompt metadata:
   `revised_prompt`, `final_prompt`; the tool does not invent fields — a
   sidecar that matches neither filename nor any of those fields yields an
   empty prompt row.)
-- **InvokeAI** (`--invokeai-url`): paginates the image list at
-  `/api/v1/images?offset=N&limit=50` and annotates files whose path matches
-  the entry's path with `invokeai_id`, `prompt`, and `seed`
-  (`prompt_source=invokeai-api`). On query failure: warns on stderr, emits
-  rows with blank invokeai fields, exits 0.
+- **InvokeAI** (`--invokeai-url`, `--invokeai-token`): paginates the image
+  list at `/api/v1/images?offset=N&limit=50` (`OffsetPaginatedResults`, page
+  key `items`) and annotates files whose unique basename matches an entry's
+  `image_name`. Prompt and seed are fetched per match from
+  `/api/v1/images/i/{image_name}/metadata` (`positive_prompt`, `seed`).
+  `invokeai_id` records the `image_name` (string). An empty basename match is
+  skipped. On query failure: warns on stderr, emits rows with blank invokeai
+  fields, exits 0.
 - **Stash** (`--stash-url` + the env var named by `--stash-api-key-env`,
-  default `STASH_API_KEY`): paginates the Stash image query
-  (`/api/v1/graphql` with the `images` query, page 1-based, size 50,
-  `updatedAt` descending) and annotates matches with `stash_id`
-  (`prompt_source=stash-api` — the row keeps `source=stash` when the API
-  supplies a `stash_id`). On query failure or a missing API key: warns on
-  stderr, emits rows with blank stash fields, exits 0.
+  default `STASH_API_KEY`): paginates `findImages` (page 1-based, size 50)
+  via `POST /graphql` with an `ApiKey` header. Entries are matched by exact
+  path (`files[].path`) from the manifest rows; the basename fallback is used
+  only when a basename occurs exactly once in both the scanned paths and the
+  API images. The row keeps `source=stash` and records the Stash image `id`
+  in `stash_id`. GraphQL errors or query failure: warns on stderr, emits
+  rows with blank stash fields, exits 0.
 
 Manifest columns (exact order):
 `path,sha256,size_bytes,mtime_utc,width,height,seed,source,prompt,prompt_source,sidecar_json,invokeai_id,stash_id,notes`
@@ -99,7 +104,7 @@ pinned format, one JSON object per line, with a trailing newline and UTF-8
 (no BOM):
 
 ```
-{"path": "<absolute path>", "sha256": "<hex>", "source": "<comfyui|invokeai|stash>", "id": <integer or null>, "action": "delete"}
+{"path": "<absolute path>", "sha256": "<hex>", "source": "<comfyui|invokeai|stash>", "id": <integer or string or null>, "action": "delete"}
 ```
 
 Only rows with a known source (`comfyui` | `invokeai` | `stash`) are exportable.
