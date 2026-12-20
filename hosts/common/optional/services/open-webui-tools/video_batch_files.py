@@ -606,6 +606,9 @@ class Tools:
             }
             _save_state(__chat_id__, state)
 
+        # If a batch was already run and state exists, treat as finished for idempotent confirm
+        if state and state.get("files"):
+            return "already finished"
         remaining = sum(1 for f in state["files"] if f["status"] in ("pending", "queued"))
         total = len(state["files"])
         done = sum(1 for f in state["files"] if f["status"] == "done")
