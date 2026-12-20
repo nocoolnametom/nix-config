@@ -21,9 +21,12 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import fcntl
+import hashlib
 import json
 import os
 import re
+import selectors
 import shlex
 import subprocess
 import sys
@@ -64,13 +67,29 @@ SECRET_PATTERNS = [
     ),
     re.compile(
         r"(?i)((?:password|passwd|secret|token|api[_-]?key|private[_-]?key|"
-        r"credential|authorization|bearer|cookie|session)\s*[=:]\s*)([^\s\"']+)"
+        r"credential|authorization|bearer|cookie|session)\s*[=:]\s*)"
+        # Value: bare, double-quoted (backslash escapes allowed inside), or
+        # single-quoted. An unterminated quote consumes to the end of the
+        # line, so a quoted credential can never survive redaction partially.
+        r'((?:"(?:\\.|[^"\\\n])*"?|\'[^\'\n]*\'?|[^\s"\']+))'
     ),
 ]
 
 HOST_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 UNIT_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,127}$")
 USER_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
+
+# Reserved framing markers. Journal content must never be able to reproduce
+# them — not even as a substring — or it could spoof the evidence boundary
+# (a forged END marker would truncate what the model sees; a forged opening
+# marker would fake a new boundary). Every `=` in an occurrence is
+# backslash-escaped before the byte cap is applied, so the escaped form can
+# no longer contain the marker text. The END form is escaped first so the
+# opening pattern never matches a fragment of it.
+FRAMING_RES = (
+    re.compile(r"=+\s*END\s+UNTRUSTED\s+DATA\s*=+"),
+    re.compile(r"=+\s*UNTRUSTED\s+DATA"),
+)
 ISO_RE = re.compile(
     r"^(\d{4})-(\d{2})-(\d{2})([T ](\d{2}):(\d{2})(:(\d{2}))?)?$"
 )
@@ -131,23 +150,46 @@ def validate_when(name, value):
     raise Rejected(f"unsupported {name} {value!r}: expected an ISO datetime or a relative duration")
 
 
-def validate_range(since, until):
-    if since is None and until is None:
-        return
-    if since is None or until is None:
-        return
-    if since[0] == "rel" and until[0] == "rel":
-        if until[1] + since[1] > MAX_RANGE_HOURS * 3600:
-            raise Rejected(
-                f"since/until span exceeds {MAX_RANGE_HOURS}h"
-            )
-        return
-    if since[0] == "iso" and until[0] == "iso":
-        span = (until[1] - since[1]).total_seconds()
-        if span < 0 or span > MAX_RANGE_HOURS * 3600:
-            raise Rejected(f"since/until span must be <= {MAX_RANGE_HOURS}h (got {span}s)")
-        return
-    # Mixed — accept (journalctl handles the semantics); the cap applies to each.
+def resolve_bound(value, now):
+    """Resolve a validated bound to a datetime.
+
+    Relative durations are measured back from `now` (journalctl rejects a
+    bare "1h" — it needs a direction like "1h ago" — so the CLI resolves
+    every duration to the absolute timestamp it denotes). An omitted bound
+    gives None so the caller can apply the cap-consistent default.
+    """
+    if value is None:
+        return None
+    kind, parsed = value
+    if kind == "rel":
+        return now - datetime.timedelta(seconds=parsed)
+    return parsed
+
+
+def validate_range(since, until, now=None):
+    """Enforce the MAX_RANGE_HOURS cap and resolve both bounds to datetimes.
+
+    Bounds are resolved to comparable timestamps first — including explicit
+    defaults for omitted ones (an omitted --until is now; an omitted --since
+    is --until minus the cap) — so the span is enforced for every
+    combination. A single bound can no longer reach through the present
+    (``--since 2020-01-01`` used to skip the check entirely) and mixed
+    ISO/relative bounds are span-checked too. Returns (since_dt, until_dt),
+    which is also what journalctl receives.
+    """
+    now = now if now is not None else datetime.datetime.now()
+    until_dt = resolve_bound(until, now)
+    since_dt = resolve_bound(since, now)
+    if until_dt is None:
+        until_dt = now
+    if since_dt is None:
+        since_dt = until_dt - datetime.timedelta(seconds=MAX_RANGE_HOURS * 3600)
+    span = (until_dt - since_dt).total_seconds()
+    if span < 0 or span > MAX_RANGE_HOURS * 3600:
+        raise Rejected(
+            f"since/until span must be within 0..{MAX_RANGE_HOURS}h (got {int(span)}s)"
+        )
+    return since_dt, until_dt
 
 
 def validate_unit(value):
@@ -179,21 +221,42 @@ def detect_mode(env=os.environ):
     return "direct"
 
 
+JOURNALCTL_TS_FMT = "%Y-%m-%dT%H:%M:%S"
+
+
 def build_journalctl_args(args):
     out = ["--no-pager", "--no-hostname", "-n", str(args.lines)]
     if args.unit:
         out += ["-u", args.unit]
-    if args.user:
-        out += ["--user", args.user]
-    if args.since:
-        out += ["--since", args.since]
-    if args.until:
-        out += ["--until", args.until]
+    # Both bounds are always passed as absolute timestamps resolved from the
+    # validated input: relative durations become the timestamp they denote
+    # (journalctl rejects a bare "1h") and omitted bounds carry their
+    # cap-consistent default, so every remote query is range-bounded.
+    out += ["--since", args.since_dt.strftime(JOURNALCTL_TS_FMT)]
+    out += ["--until", args.until_dt.strftime(JOURNALCTL_TS_FMT)]
     return out
 
 
-def ssh_argv_for(mode, host, journalctl_args, home=None):
-    remote = " ".join(map(shlex.quote, ["journalctl"] + journalctl_args))
+def remote_command(journalctl_args, user=None):
+    """The command line the target's shell runs for this query.
+
+    Without --user this is a single journalctl invocation. journalctl has no
+    username match — its --user is a boolean switch for the invoking user's
+    own journal, and a bare positional like "hermes-agent" would just fail —
+    so a requested user is resolved to a numeric UID on the target and
+    filtered with the _UID= match. The username passed USER_RE validation
+    and is quoted again here, so the substitution cannot carry shell
+    metacharacters; if the user does not exist, `id -u` fails and the &&
+    keeps journalctl from running with an empty match.
+    """
+    if not user:
+        return " ".join(map(shlex.quote, ["journalctl"] + journalctl_args))
+    uid_query = 'journalctl _UID="$uid" ' + " ".join(map(shlex.quote, journalctl_args))
+    return f"uid=$(id -u {shlex.quote(user)}) && {uid_query}"
+
+
+def ssh_argv_for(mode, host, journalctl_args, user=None, home=None):
+    remote = remote_command(journalctl_args, user)
     home = Path(home or os.environ.get("HOME", "/"))
     if mode == "service":
         inner = " ".join(map(
@@ -206,8 +269,14 @@ def ssh_argv_for(mode, host, journalctl_args, home=None):
             ],
         ))
         return [
+            # Loopback destination on purpose: the service's ssh config only
+            # applies its noninteractive host-key acceptance to 127.0.0.1/::1
+            # (hermes-system.nix, Match host 127.0.0.1,::1), and the worker's
+            # sshd accepts logins to 127.0.0.1/::1 only — connecting to the
+            # "barliman" hostname would need a host-key confirmation that
+            # BatchMode=yes cannot give on a fresh service account.
             "ssh", "-o", "BatchMode=yes", "-i", str(SERVICE_KEY),
-            "agent-worker@barliman", inner,
+            "agent-worker@127.0.0.1", inner,
         ]
     identity = home / ".ssh" / "id_ed25519"
     return [
@@ -229,13 +298,22 @@ def redact_match(match):
     return match.group(1) + "<redacted>"
 
 
+def escape_framing(text):
+    """Backslash-escape every `=` of the reserved framing markers."""
+    for pattern in FRAMING_RES:
+        text = pattern.sub(lambda m: m.group(0).replace("=", r"\="), text)
+    return text
+
+
 def sanitize(text):
     text = ANSI_RE.sub("", text)
     text = CONTROL_RE.sub("", text)
     text = WHITESPACE_RE.sub("", text)
     for pattern in SECRET_PATTERNS:
         text = pattern.sub(redact_match, text)
-    return text
+    # Escape reserved framing markers before the byte cap is applied, so log
+    # content can neither forge the boundary nor end it early against it.
+    return escape_framing(text)
 
 
 def truncate(text):
@@ -245,12 +323,79 @@ def truncate(text):
     return raw[:MAX_BYTES].decode("utf-8", errors="ignore") + "\n[output truncated at 32 KiB]\n", True
 
 
+def run_capped(argv, max_bytes, timeout):
+    """Run argv, capturing at most max_bytes from stdout and stderr.
+
+    Unlike subprocess.run(capture_output=True), the streams are read in
+    chunks and the process is terminated as soon as either reaches the cap:
+    -n caps journal entries, not their byte size, so a chatty remote must
+    not be able to make the worker buffer an unbounded amount of data. The
+    buffers are decoded and sanitized as a whole afterwards, so a secret
+    split across two chunks is still redacted. Raises
+    subprocess.TimeoutExpired (after killing the process) when the deadline
+    passes. Returns (stdout, stderr, stdout_capped, stderr_capped,
+    returncode), the streams as bytes.
+    """
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    sel = selectors.DefaultSelector()
+    sel.register(proc.stdout, selectors.EVENT_READ, "out")
+    sel.register(proc.stderr, selectors.EVENT_READ, "err")
+    deadline = time.monotonic() + timeout
+    out = bytearray()
+    err = bytearray()
+    out_capped = err_capped = False
+    try:
+        while sel.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            for key, _ in sel.select(timeout=min(remaining, 1.0)):
+                chunk = os.read(key.fileobj.fileno(), 4096)
+                if not chunk:  # EOF
+                    sel.unregister(key.fileobj)
+                    continue
+                if key.data == "out":
+                    out += chunk
+                    out_capped = len(out) >= max_bytes
+                else:
+                    err += chunk
+                    err_capped = len(err) >= max_bytes
+            if out_capped or err_capped:
+                break
+    finally:
+        sel.close()
+        for stream in (proc.stdout, proc.stderr):
+            try:
+                stream.close()
+            except OSError:
+                pass
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+    return bytes(out), bytes(err), out_capped, err_capped, proc.returncode
+
+
 def state_dir():
     return Path(os.environ.get("HOME", "/")) / ".local" / "state" / "journal-evidence"
 
 
+def caller_key(caller):
+    """Path-safe per-caller identifier.
+
+    The caller string comes from the environment (SUDO_USER / HOME basename /
+    JOURNAL_EVIDENCE_CALLER) and must never take part in a file path
+    directly; hashing keeps every state file inside the state directory even
+    for a hostile caller name, and gives each caller an independent history.
+    """
+    return hashlib.sha256(caller.encode("utf-8")).hexdigest()[:32]
+
+
 def read_state(caller):
-    path = state_dir() / "rate.json"
+    path = state_dir() / f"rate-{caller_key(caller)}.json"
     try:
         data = json.loads(path.read_text())
         if isinstance(data, dict) and data.get("caller") == caller:
@@ -263,8 +408,8 @@ def read_state(caller):
 def write_state(caller, calls):
     path = state_dir()
     path.mkdir(parents=True, exist_ok=True, mode=0o700)
-    rate = path / "rate.json"
-    tmp = path / ".rate.json.tmp"
+    rate = path / f"rate-{caller_key(caller)}.json"
+    tmp = path / f".rate-{caller_key(caller)}.json.tmp"
     # write_text() takes no mode=; the directory is 0o700 and the file is
     # chmod'ed here, so nothing else can read it between create and chmod.
     tmp.write_text(json.dumps({"caller": caller, "calls": calls}))
@@ -273,18 +418,35 @@ def write_state(caller, calls):
 
 
 def rate_limit(caller, now=None):
+    """Check and record one call for this caller, under an exclusive lock.
+
+    Each caller keeps an independent history in its own file, so one caller
+    hitting the limit cannot reset another's count when they share a HOME.
+    The whole read-check-write sequence runs under flock on a per-caller
+    lock file: concurrent queries for the same caller can no longer read the
+    same count and both pass the limit (losing an increment), and they can
+    no longer collide on the temporary file.
+    """
     now = now if now is not None else time.time()
-    calls = [t for t in read_state(caller) if now - t < 3600]
-    in_minute = sum(1 for t in calls if now - t < 60)
-    if in_minute >= RATE_PER_MINUTE or len(calls) >= RATE_PER_HOUR:
-        print(
-            f"journal-evidence: rate limited: {in_minute}/{RATE_PER_MINUTE} per "
-            f"minute, {len(calls)}/{RATE_PER_HOUR} per hour",
-            file=sys.stderr,
-        )
-        sys.exit(3)
-    calls.append(now)
-    write_state(caller, calls)
+    state = state_dir()
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock_path = state / f".rate-{caller_key(caller)}.lock"
+    with open(lock_path, "a", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh, fcntl.LOCK_EX)
+        try:
+            calls = [t for t in read_state(caller) if now - t < 3600]
+            in_minute = sum(1 for t in calls if now - t < 60)
+            if in_minute >= RATE_PER_MINUTE or len(calls) >= RATE_PER_HOUR:
+                print(
+                    f"journal-evidence: rate limited: {in_minute}/{RATE_PER_MINUTE} per "
+                    f"minute, {len(calls)}/{RATE_PER_HOUR} per hour",
+                    file=sys.stderr,
+                )
+                sys.exit(3)
+            calls.append(now)
+            write_state(caller, calls)
+        finally:
+            fcntl.flock(lock_fh, fcntl.LOCK_UN)
 
 
 def log_query(caller, host, args, bytes_out, status):
@@ -315,9 +477,14 @@ def parse_args():
     )
     parser.add_argument("--host", required=True, help="allowed host (bill, smeagol)")
     parser.add_argument("--unit", help="systemd unit name (validated)")
-    parser.add_argument("--user", help="journal user (validated)")
-    parser.add_argument("--since", help="--since value: ISO datetime or relative duration")
-    parser.add_argument("--until", help="--until value")
+    parser.add_argument("--user", help="journal user (validated; resolved to a UID on the target)")
+    parser.add_argument(
+        "--since",
+        help="--since value: ISO datetime or relative duration; resolved to an "
+        "absolute timestamp (an omitted bound is defaulted, so every query spans at most "
+        f"{MAX_RANGE_HOURS}h)",
+    )
+    parser.add_argument("--until", help="--until value (see --since)")
     parser.add_argument("--lines", default=DEFAULT_LINES, type=int, help=f"max lines (default {DEFAULT_LINES}, max {MAX_LINES})")
     args = parser.parse_args()
 
@@ -326,7 +493,7 @@ def parse_args():
     validate_user(args.user)
     since = validate_when("since", args.since)
     until = validate_when("until", args.until)
-    validate_range(since, until)
+    args.since_dt, args.until_dt = validate_range(since, until)
     if not (1 <= args.lines <= MAX_LINES):
         raise Rejected(f"--lines must be 1..{MAX_LINES} (got {args.lines})")
     return args
@@ -344,16 +511,10 @@ def main():
 
     mode = detect_mode()
     journalctl_args = build_journalctl_args(args)
-    argv = ssh_argv_for(mode, args.host, journalctl_args)
+    argv = ssh_argv_for(mode, args.host, journalctl_args, user=args.user)
 
     try:
-        proc = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
+        out_b, err_b, out_capped, err_capped, rc = run_capped(argv, MAX_BYTES, 120)
     except FileNotFoundError as exc:
         print(f"journal-evidence: ssh not found: {exc}", file=sys.stderr)
         sys.exit(1)
@@ -361,14 +522,29 @@ def main():
         print("journal-evidence: query timed out", file=sys.stderr)
         sys.exit(1)
 
-    raw = proc.stdout or ""
-    status = "ok" if proc.returncode == 0 else f"journalctl-rc={proc.returncode}"
-    if proc.returncode != 0 and proc.stderr:
+    raw = out_b.decode("utf-8", errors="replace")
+    err_text = err_b.decode("utf-8", errors="replace")
+    capped = out_capped or err_capped
+    if capped:
+        # The remote query was terminated at the capture cap: the output is
+        # partial, but the tool did its job — report it as such.
+        status = "capped"
+    elif rc == 0:
+        status = "ok"
+    else:
+        status = f"journalctl-rc={rc}"
+    if rc != 0 and err_text:
         # Keep stderr lines in the report too — with the same sanitization.
-        raw = raw + ("\n" if raw else "") + "[stderr]\n" + proc.stderr
+        raw = raw + ("\n" if raw else "") + "[stderr]\n" + err_text
 
     sanitized = sanitize(raw)
     output, truncated = truncate(sanitized)
+    if capped and not truncated:
+        output += "\n[output truncated at 32 KiB]\n"
+    # The genuine footer must start on its own line even when the output
+    # lacks a trailing newline, or the boundary would be glued to log content.
+    if output and not output.endswith("\n"):
+        output += "\n"
     bytes_out = len(output.encode("utf-8"))
 
     header = (
@@ -382,7 +558,7 @@ def main():
 
     log_query(caller, args.host, args, bytes_out, status)
 
-    if proc.returncode != 0:
+    if rc != 0 and not capped:
         return 1
     return 0
 
