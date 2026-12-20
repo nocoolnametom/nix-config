@@ -489,6 +489,10 @@ def chat(args, messages, max_tokens):
     if args.thinking:
         body["chat_template_kwargs"] = {"enable_thinking": True, "reasoning_effort": args.thinking}
         body["max_tokens"] = max_tokens + args.thinking_budget
+    else:
+        # Say so: a model whose server thinks by default would spend max_tokens on thinking
+        # and answer nothing (finish_reason=length, empty content).
+        body["chat_template_kwargs"] = {"enable_thinking": False}
     req = urllib.request.Request(
         args.url.rstrip("/") + "/chat/completions",
         data=json.dumps(body).encode(),

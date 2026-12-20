@@ -80,7 +80,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "build-cbz-summary";
-  version = "0.6.5";
+  version = "0.6.6";
 
   src = lib.fileset.toSource {
     root = ./.;

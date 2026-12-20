@@ -150,6 +150,8 @@ def main():
     page_calls = [c for c in CALLS if isinstance(c["messages"][-1]["content"], list)]
     assert len(page_calls) == 2, len(page_calls)  # two pages per call
     assert all(c["model"] == "fake-vision" for c in CALLS)
+    # Without --thinking every request turns thinking off (some servers think by default).
+    assert all(c.get("chat_template_kwargs") == {"enable_thinking": False} for c in CALLS), CALLS[0].keys()
     first = page_calls[0]["messages"][-1]["content"][0]["text"]
     assert "PEOPLE <letter>=<ID>" in first and "red boxes with letters are people" in first
     assert "words\n  like Bonk, Fwoosh go in" in first, first  # [magi] sound_effects
