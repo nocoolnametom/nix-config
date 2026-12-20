@@ -149,6 +149,30 @@ in
   systemd.services.nzbget-to-management.serviceConfig.OOMScoreAdjust = 500;
   systemd.services.stash-video-convert.serviceConfig.OOMScoreAdjust = 500;
 
+  # 2026-12-18: the 08:05 boot hung. Two encodes ran at once (~24.8 GB and
+  # ~12.1 GB RSS) beside ComfyUI with swap near empty, and the machine
+  # stalled in reclaim instead of killing an encode. So each transcoder unit
+  # is capped, and the two pipelines share one lock (at most one encode at a
+  # time). Both units carry OOMScoreAdjust=500 (above), so when memory does
+  # run short the kernel kills an encode, not ComfyUI or sshd.
+  #
+  # The caps come from the largest HandBrake OOM kill in the journal, not the
+  # latest: 31 kills between Dec 14 and Dec 18, anon-rss 6.5-28.07 GiB; the
+  # largest 28.07 GiB (Dec 16 08:29, pid 1966697), then 27.92 GiB (Dec 17
+  # 07:43). A cap below those would kill such files on every pass.
+  # MemoryHigh=28G reclaims gently just under the largest; MemoryMax=29G
+  # leaves ~0.9 GiB above it.
+  #
+  # Fit in smeagol's 57.9 GiB: encode 29 GiB + ComfyUI's peak 24.46 GiB
+  # (6,411,105 4-KiB pages, Dec 16 20:44) + the rest ~3.9 GiB (Whisparr,
+  # invokeai-web, nix, ffmpeg workers, slab/shmem) = 57.4 GiB.
+  services.nzbget-to-management.memoryHigh = "28G";
+  services.nzbget-to-management.memoryMax = "29G";
+  services.nzbget-to-management.sharedLockPath = "/var/lib/video-transcode.lock";
+  services.stash-video-conversion.memoryHigh = "28G";
+  services.stash-video-conversion.memoryMax = "29G";
+  services.stash-video-conversion.sharedLockPath = "/var/lib/video-transcode.lock";
+
   users.groups.media = { };
   users.users."${configVars.username}".extraGroups = [
     config.services.stash.group

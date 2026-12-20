@@ -152,6 +152,33 @@ class BranchTests(unittest.TestCase):
         self.assertIn("NOT RUN tools/zz.test.py", r.stdout)
         self.assertIn("not run (time budget)", r.stdout)
 
+    def test_unparseable_python_refused_without_tests(self):
+        # PR #36, 2026-12-19: literal "\\n" committed into a module, in a
+        # worktree whose commit hook predated the parse check.
+        self.write("lib/mod.py", "def f():\\n    return 1\\n")
+        self.commit("literal newlines")
+        rc, out = self.run_script()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("DOES NOT PARSE lib/mod.py", out)
+        self.assertNotIn(self._tmp.name, out)  # paths relative to the repo
+        self.assertTrue(out.strip().endswith("1 file(s) DO NOT PARSE"), out)
+
+    def test_unparseable_shell_refused_with_passing_tests(self):
+        self.write("tools/thing.sh", "if true; then\n  echo 2\n")
+        self.commit("missing fi")
+        rc, out = self.run_script()
+        self.assertEqual(rc, 1, out)
+        self.assertIn("PASS tools/thing.test.py", out)
+        self.assertIn("DOES NOT PARSE tools/thing.sh", out)
+
+    def test_parseable_and_deleted_files_pass(self):
+        self.write("lib/mod.py", "def f():\n    return 1\n")
+        (self.repo / "tools/thing.sh").unlink()
+        self.commit("good python, deleted script")
+        rc, out = self.run_script()
+        self.assertEqual(rc, 0, out)
+        self.assertNotIn("DOES NOT PARSE", out)
+
     def test_bad_revision_reports_could_not_run(self):
         r = subprocess.run(
             ["bash", "-s", "--", str(self.repo), "deadbeef", "main"],

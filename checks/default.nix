@@ -227,6 +227,15 @@ in
     // darwinHooks;
   };
 }
+// {
+  # The main SOUL keeps the board-discipline rules (chat sessions don't poll,
+  # reclaim or reprioritize; heartbeating cards are judged by model progress).
+  # A prompt-only rule: this anchor check is its test; behaviour is judged live.
+  board-discipline = import ./board-discipline.nix {
+    inherit pkgs;
+    inherit (pkgs) lib;
+  };
+}
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
   hindsight-module = import ./hindsight.nix {
     inherit inputs pkgs system;

@@ -13,6 +13,18 @@ with lib.types;
 
 let
   cfg = config.services.nzbget-to-management;
+
+  daemonScript = pkgs.writeShellApplication {
+    name = "transcodeVideoFiles.sh";
+    runtimeInputs = with pkgs; [
+      findutils
+      coreutils
+      util-linux
+      handbrake
+      inotify-tools
+    ];
+    text = builtins.readFile ./nzbget-to-management.sh;
+  };
 in
 {
   options.services.nzbget-to-management = {
@@ -48,129 +60,92 @@ in
       description = "Handbrake preset to be used.";
       type = str;
     };
+
+    memoryHigh = mkOption {
+      type = nullOr str;
+      default = null;
+      description = ''
+        MemoryHigh applied to the transcode daemon unit. The kernel starts
+        reclaiming memory aggressively past this point; combined with the
+        hard cap below this is the cheapest way to make the unit the
+        sacrificial crasher instead of anything else on the host. Null keeps
+        the unit unlimited (the pre-2026-12-18 behaviour).
+      '';
+    };
+
+    memoryMax = mkOption {
+      type = nullOr str;
+      default = null;
+      description = ''
+        MemoryMax applied to the transcode daemon unit. Excess memory kills
+        the unit (the daemon retries next pass). Null keeps the unit unlimited
+        (the pre-2026-12-18 behaviour).
+      '';
+    };
+
+    sharedLockPath = mkOption {
+      type = nullOr str;
+      default = null;
+      description = ''
+        Path to a shared flock file, created on boot with mode 0666. At most
+        one transcode across all pipelines using this path runs at a time;
+        files found while the lock is held are retried next pass. Null
+        disables the shared lock (each pipeline serialises only against
+        itself).
+      '';
+    };
   };
 
   config = mkIf cfg.enable {
-    systemd.services.nzbget-to-management =
-      let
-        transcodeScript = pkgs.writeShellScriptBin "transcodeVideoFiles.sh" ''
-          set -euo pipefail
+    systemd.tmpfiles.rules = mkIf (cfg.sharedLockPath != null) [
+      "f ${cfg.sharedLockPath} 0666 - - -"
+    ];
 
-          INPUT_ROOT="${cfg.downloadedDestDir}"
-          TRANSCODE_DIR="${cfg.transcodingTempDir}"
-          FINAL_DIR="${cfg.finishedVideoDir}"
-          PRESET_FILE="${cfg.handbrakePresetJsonFilePath}"
-          PRESET_NAME="${cfg.handbrakePreset}"
-          REGISTRY_FILE="/var/lib/nzbget-to-management/transcoded.log"
+    # The daemon logic lives in a standalone file (nzbget-to-management.sh,
+    # next to this module) so the regression test can run it directly against
+    # fixture directories; the unit reads config from the environment below.
+    systemd.services.nzbget-to-management = {
+      enable = mkDefault true;
+      description = "Video Transcoder Daemon";
+      after = [ "default.target" ];
+      wantedBy = [ "default.target" ];
 
-          LOCKFILE="/tmp/transcode_daemon.lock"
-
-          mkdir -p "$(dirname "$REGISTRY_FILE")"
-          touch "$REGISTRY_FILE"
-
-          # Only allow one instance at a time
-          exec 200>"$LOCKFILE"
-          ${pkgs.util-linux}/bin/flock -n 200 || exit 0
-
-          echo "Starting transcoding daemon..."
-
-          transcode_video() {
-              local input_file="$1"
-              local filename="$(basename "$input_file")"
-              local base_name="${"$"}{filename%.*}"
-              local output_file="$TRANSCODE_DIR/$base_name.webm"
-              local final_file="$FINAL_DIR/$base_name.webm"
-              local lock_file="$TRANSCODE_DIR/$base_name.inprogress"
-
-              if [[ -e "$lock_file" ]]; then
-                  echo "[WARN] Skipping in-progress: $input_file"
-                  return
-              fi
-
-              touch "$lock_file"
-
-              echo "[INFO] Transcoding: $input_file → $output_file"
-              if ${pkgs.handbrake}/bin/HandBrakeCLI --preset-import-file "$PRESET_FILE" \
-                  --preset "$PRESET_NAME" \
-                  -i "$input_file" \
-                  -o "$output_file"; then
-
-                  echo "[INFO] Moving: $output_file → $final_file"
-                  mv "$output_file" "$final_file"
-                  mark_transcoded "$input_file"
-                  rm -f "$lock_file"
-              else
-                  echo "[ERROR] Transcoding failed: $input_file"
-                  rm -f "$output_file" "$lock_file"
-              fi
-          }
-
-          is_already_transcoded() {
-              grep -Fxq "$1" "$REGISTRY_FILE"
-          }
-
-          mark_transcoded() {
-              echo "$1" >> "$REGISTRY_FILE"
-          }
-
-          wait_for_stability() {
-              local file="$1"
-              local prev_size=0
-              local size=1
-
-              while [[ "$prev_size" -ne "$size" ]]; do
-                  prev_size="$size"
-                  sleep 5
-                  size=$(stat -c%s "$file")
-              done
-          }
-
-          process_files() {
-              while true; do
-                  # Find finished video files, excluding _unpack directories
-                  mapfile -t files < <(find "$INPUT_ROOT" -type f \( -iname '*.mp4' -o -iname '*.mkv' \) \
-                      -not -path "*/${cfg.unpackingDirName}/*" \
-                      -not -path "*/.*" \
-                      -print | sort)
-
-                  if [[ "${"$"}{#files[@]}" -eq 0 ]]; then
-                      echo "[INFO] No videos to process. Waiting for changes..."
-                      # Wait for filesystem changes
-                      ${pkgs.inotify-tools}/bin/inotifywait -r -e create,move,close_write "$INPUT_ROOT"
-                      continue
-                  fi
-
-                  for file in "${"$"}{files[@]}"; do
-                      if is_already_transcoded "$file"; then
-                          echo "[INFO] Already transcoded (registry): $file"
-                          continue
-                      fi
-
-                      wait_for_stability "$file"
-                      transcode_video "$file"
-                  done
-              done
-          }
-
-          # Actually begin processing the files
-          process_files
-        '';
-      in
-      {
-        enable = mkDefault true;
-        description = "Video Transcoder Daemon";
-        after = [ "default.target" ];
-        wantedBy = [ "default.target" ];
-        serviceConfig = {
-          StateDirectory = "nzbget-to-management";
-          Restart = "on-failure";
-
-          # Fix stash dir permissions before we run
-          ExecStartPre = [
-            "${pkgs.coreutils}/bin/chmod 755 ${config.services.stash.dataDir}"
-          ];
-        };
-        script = "${transcodeScript}/bin/transcodeVideoFiles.sh";
+      environment = {
+        INPUT_ROOT = cfg.downloadedDestDir;
+        UNPACKING_DIR_NAME = cfg.unpackingDirName;
+        TRANSCODE_DIR = cfg.transcodingTempDir;
+        FINAL_DIR = cfg.finishedVideoDir;
+        PRESET_FILE = cfg.handbrakePresetJsonFilePath;
+        PRESET_NAME = cfg.handbrakePreset;
+        REGISTRY_FILE = "/var/lib/nzbget-to-management/transcoded.log";
+      }
+      // lib.optionalAttrs (cfg.sharedLockPath != null) {
+        SHARED_LOCK_PATH = cfg.sharedLockPath;
       };
+
+      serviceConfig = {
+        StateDirectory = "nzbget-to-management";
+        Restart = "on-failure";
+        # Bounded exponential backoff across restarts so an OOM-killed loop
+        # cannot spin the daemon in a tight cycle; per-file attempt counters
+        # (persisted in the attempt state file before HandBrake launches)
+        # decide which files have been given up.
+        RestartSec = "30s";
+        RestartSteps = 3;
+        RestartMaxDelaySec = "5min";
+        # Sacrificial crashers: the kernel kills this unit rather than
+        # ComfyUI/sshd/Stash when memory runs short; the daemon retries next
+        # pass. Null leaves the unit unlimited (pre-2026-12-18 behaviour).
+        MemoryMax = cfg.memoryMax;
+        MemoryHigh = cfg.memoryHigh;
+
+        # Fix stash dir permissions before we run
+        ExecStartPre = [
+          "${pkgs.coreutils}/bin/chmod 755 ${config.services.stash.dataDir}"
+        ];
+      };
+
+      serviceConfig.ExecStart = lib.getExe daemonScript;
+    };
   };
 }

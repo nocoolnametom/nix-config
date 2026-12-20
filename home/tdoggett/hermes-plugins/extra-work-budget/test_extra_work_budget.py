@@ -240,6 +240,110 @@ def task(title, session="h"):
     ewb._on_pre_llm_call(session_id=session, user_message=f"# Kanban task t_1: {title}\n\nBody")
 
 
+class CardWorkspace(unittest.TestCase):
+    """2026-12-19: t_3e07a0eb ran `ls -R .` with no workdir, landed in the
+    worker's empty placeholder, and blocked over "missing" files that were in
+    its worktree."""
+
+    HEADER = ("# Kanban task t_3e07a0eb: Review follow-up: nocoolnametom/nix-config#38 (round 3)\n\n"
+              "Assignee: worker\nStatus:   running\n"
+              "Workspace: dir @ /var/lib/hermes-projects/nix-config/.worktrees/t_9f18a8bd\n\n## Body\nx")
+    WS = "/var/lib/hermes-projects/nix-config/.worktrees/t_9f18a8bd"
+
+    def setUp(self):
+        ewb._sessions.clear()
+        ewb._on_pre_llm_call(session_id="w", user_message=self.HEADER)
+
+    def call(self, name, args):
+        return ewb._on_pre_tool_call(name, args, session_id="w")
+
+    def test_terminal_without_workdir_runs_in_the_workspace(self):
+        self.assertEqual(self.call("terminal", {"command": "ls -R ."}),
+                         {"action": "modify", "args": {"workdir": self.WS}})
+
+    def test_explicit_workdir_kept(self):
+        self.assertIsNone(self.call("terminal", {"command": "ls", "workdir": "/tmp/x"}))
+
+    def test_relative_file_path_anchored(self):
+        out = self.call("read_file", {"path": "modules/nixos/nzbget-to-management.sh"})
+        self.assertEqual(out["args"]["path"], self.WS + "/modules/nixos/nzbget-to-management.sh")
+        self.assertIsNone(self.call("read_file", {"path": "/etc/hosts"}))
+
+    def test_refusals_still_win(self):
+        out = self.call("kanban_request_review", {})
+        self.assertEqual(out["action"], "block")
+
+    def test_no_workspace_line_changes_nothing(self):
+        ewb._sessions.clear()
+        task("Implement: x", session="w")
+        self.assertIsNone(self.call("terminal", {"command": "ls"}))
+
+
+GIT_ENV = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+               GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+
+
+class WorktreeMustBeFinished(unittest.TestCase):
+    """2026-12-19: t_a81c63f0 completed with "committed and published" while
+    hermes-system.nix sat unmerged (UU) in its worktree."""
+
+    def setUp(self):
+        import subprocess
+        import tempfile
+        self.sp = subprocess
+        self.tmp = tempfile.TemporaryDirectory()
+        self.ws = self.tmp.name
+        self.git("init", "-q", "-b", "main")
+        Path(self.ws, "system.nix").write_text("a = 1;\n")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "base")
+        ewb._sessions.clear()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def git(self, *args, check=True):
+        return self.sp.run(["git", "-C", self.ws, *args], env=GIT_ENV, capture_output=True, text=True, check=check)
+
+    def card(self, title):
+        header = f"# Kanban task t_1: {title}\n\nAssignee: worker\nWorkspace: worktree @ {self.ws}\n\n## Body\nx"
+        ewb._on_pre_llm_call(session_id="g", user_message=header)
+
+    def complete(self):
+        return ewb._on_pre_tool_call("kanban_complete", {"summary": "done"}, session_id="g")
+
+    def test_merge_in_progress_refused(self):
+        self.git("checkout", "-q", "-b", "card")
+        Path(self.ws, "system.nix").write_text("a = 2;\n")
+        self.git("commit", "-qam", "card side")
+        self.git("checkout", "-q", "main")
+        Path(self.ws, "system.nix").write_text("a = 3;\n")
+        self.git("commit", "-qam", "main side")
+        self.git("checkout", "-q", "card")
+        self.git("merge", "main", check=False)  # stops on the conflict
+        self.card("Implement: board advance")
+        out = self.complete()
+        self.assertEqual(out["action"], "block")
+        self.assertIn("merge is still in progress", out["message"])
+
+    def test_uncommitted_tracked_change_refused(self):
+        Path(self.ws, "system.nix").write_text("a = 9;\n")
+        self.card("Fix review comments: nocoolnametom/nix-config#38 (round 4)")
+        out = self.complete()
+        self.assertEqual(out["action"], "block")
+        self.assertIn("system.nix", out["message"])
+
+    def test_clean_or_untracked_only_allowed(self):
+        Path(self.ws, "notes.txt").write_text("scratch\n")
+        self.card("Implement: board advance")
+        self.assertIsNone(self.complete())
+
+    def test_review_card_not_checked(self):
+        Path(self.ws, "system.nix").write_text("a = 9;\n")
+        self.card("Review: board advance")
+        self.assertIsNone(self.complete())
+
+
 class CommitReminder(unittest.TestCase):
     """2026-12-19: t_98629718 and t_fba0d811 ignored the SOUL's commit-at-every-
     milestone rule and sat on 5 files / ~1700 lines uncommitted for over an

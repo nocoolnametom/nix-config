@@ -45,6 +45,20 @@ work is unpublished: a file written or a branch-changing git command since
 the last successful git_publish, or, on a merge-conflict card, no publish
 at all this run.
 
+A terminal call on a card that names no `workdir` runs in the card's
+workspace (the "Workspace: <kind> @ <path>" line of the card): the worker's
+SSH shell otherwise starts in an empty placeholder, because Hermes's
+one-gateway runtime drops the dispatcher's per-card TERMINAL_CWD. On
+2026-12-19 t_3e07a0eb ran `ls -R .` there and blocked over "missing" files
+that were in its worktree. Relative `path`s of the file tools are anchored
+to the workspace the same way.
+
+On a card that must change files, kanban_complete is also refused while
+its workspace (a git worktree) is mid-merge or mid-rebase, or has
+uncommitted changes to tracked files: t_a81c63f0 completed with "committed
+and published" while hermes-system.nix sat unmerged (UU) in its worktree.
+If git can't be run there, the completion goes through.
+
 A write is a patch/write_file, or a terminal command that writes a file
 (sed -i, a redirect to a path outside /tmp, write_text, tee, git apply).
 
@@ -56,6 +70,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 from typing import Any, Optional
 
 EDIT_TOOLS = {"patch", "write_file"}
@@ -116,6 +131,15 @@ UNPUBLISHED = (
     "reply to the comments with git_pr_reply. Then complete. If you can't get there, "
     "kanban_block with what is unfinished."
 )
+WORKTREE_UNFINISHED = (
+    "Not run: your card's worktree isn't finished: {what}. Your work is what is committed on "
+    "your branch, so the card isn't done. Finish it (resolve the conflicts, `git add`, "
+    "`git commit`), or commit or drop the leftover changes, then complete. If you can't, "
+    "kanban_block with what is unfinished."
+)
+# The card's workspace, from the header Hermes puts on a kanban card's prompt.
+WORKSPACE = re.compile(r"^Workspace:\s+\S+\s+@\s+(/\S+)\s*$", re.M)
+FILE_TOOLS = {"read_file", "write_file", "patch", "search_files"}
 NIX_CHECKS = ("nix eval", "nix build", "nix flake check", "nixos-rebuild build", "nixos-rebuild dry-build")
 TASK_EXCERPT_CHARS = 600
 
@@ -391,7 +415,58 @@ def _remote_command_block(tool_name: str, args: Any, deployed: Optional[list[str
     }
 
 
-def _on_pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", **_: Any) -> Optional[dict[str, str]]:
+def _worktree_unfinished(state: dict[str, Any]) -> str:
+    """Why the card's worktree isn't finished (mid-merge, uncommitted), or ""."""
+    found = WORKSPACE.search(state["task"])
+    if not found or not WRITING_CARD.search(state["task"]):
+        return ""
+    git = ["git", "-c", "safe.directory=*", "-C", found.group(1)]
+    try:
+        status = subprocess.run(git + ["status", "--porcelain=v1"], capture_output=True, text=True, timeout=20)
+        if status.returncode != 0:
+            return ""
+        for name, what in (("MERGE_HEAD", "merge"), ("rebase-merge", "rebase"),
+                           ("rebase-apply", "rebase"), ("CHERRY_PICK_HEAD", "cherry-pick")):
+            where = subprocess.run(git + ["rev-parse", "--git-path", name], capture_output=True, text=True, timeout=20)
+            path = where.stdout.strip()
+            if where.returncode == 0 and path:
+                if not os.path.isabs(path):
+                    path = os.path.join(found.group(1), path)
+                if os.path.exists(path):
+                    return f"a {what} is still in progress there"
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    tracked = [line[3:] for line in status.stdout.splitlines() if line and not line.startswith("??")]
+    if tracked:
+        shown = ", ".join(tracked[:5]) + (f" and {len(tracked) - 5} more" if len(tracked) > 5 else "")
+        return f"it has uncommitted changes: {shown}"
+    return ""
+
+
+def _in_workspace(tool_name: str, args: Any, state: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """The args that put a terminal or file-tool call in the card's workspace, or None."""
+    found = WORKSPACE.search(state["task"])
+    if not found or not isinstance(args, dict):
+        return None
+    workspace = found.group(1)
+    if tool_name == "terminal" and not str(args.get("workdir") or "").strip():
+        return {"workdir": workspace}
+    if tool_name in FILE_TOOLS:
+        path = str(args.get("path") or "")
+        if path and not os.path.isabs(path) and not path.startswith("~"):
+            return {"path": os.path.normpath(os.path.join(workspace, path))}
+    return None
+
+
+def _on_pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "", **_: Any) -> Optional[dict[str, Any]]:
+    decision = _decide(tool_name, args, session_id)
+    if decision is not None:
+        return decision
+    anchored = _in_workspace(tool_name, args, _state(session_id))
+    return {"action": "modify", "args": anchored} if anchored else None
+
+
+def _decide(tool_name: str, args: Any, session_id: str) -> Optional[dict[str, str]]:
     state = _state(session_id)
     if tool_name == "fix_done":
         return None
@@ -403,6 +478,9 @@ def _on_pre_tool_call(tool_name: str = "", args: Any = None, session_id: str = "
         unfinished = _unpublished_work(state)
         if unfinished:
             return {"action": "block", "message": UNPUBLISHED.format(what=unfinished)}
+        unfinished = _worktree_unfinished(state)
+        if unfinished:
+            return {"action": "block", "message": WORKTREE_UNFINISHED.format(what=unfinished)}
     if state["phase"] == "closed" and not tool_name.startswith("kanban_"):
         return {"action": "block", "message": "Not run: " + CLOSED_MESSAGE}
     blocked = _remote_command_block(tool_name, args, state["deployed_hosts"])

@@ -508,6 +508,14 @@ in
     # Copilot reviews each new PR, requested with Tom's own token (the App's
     # request is ignored; see hermes-copilot-review.sh).
     copilotReview.enable = true;
+    # Pull request follow-ups (review fixes, their check, merge conflicts) on
+    # bill's Qwen4. On 2026-12-19 every follow-up the worker's default model
+    # ran (#31, #33, #35, #36, #38, #39) claimed fixes it hadn't made; #40's,
+    # moved to Qwen4, fixed all 20 comments with honest replies.
+    prWatch = {
+      model = "bill.Qwen4-35B-A3B-Q8_0-GGUF";
+      provider = "lemonade-local";
+    };
   };
 
   # Outside liveness for the gateway and the board, and a daily backup of

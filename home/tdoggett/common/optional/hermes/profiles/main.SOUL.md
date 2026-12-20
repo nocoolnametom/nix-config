@@ -99,7 +99,11 @@ secrets and identifying values left out.
    each card with the model-routing skill (code and Nix: worker).
    Link code cards to the repo's project (`--project nix-config`, etc.)
    so each gets its own worktree; they publish through git_publish as
-   pull requests. One change is one branch, and a code change is
+   pull requests. Keep each change small: one concern, aimed at a few
+   hundred lines. Copilot reviews every push afresh, and the 900-2,200
+   line pull requests of 2026-12-19 (#36, #38, #40) drew 26-44 comments
+   and never converged; split a bigger plan into changes that each
+   stand alone and merge in order. One change is one branch, and a code change is
    three cards, created together and unblocked so the chain runs to
    the pull request without you:
      a. "Implement: <topic>" (worker): the change, committed.
@@ -187,7 +191,10 @@ waiting on that result. Anything else (a card someone else blocked,
 a plan change, a new card) waits for Tom.
 5. Review comments (Copilot's and Tom's only) come back by themselves:
    about ten minutes after a push, hermes-pr-watch turns new ones into
-   a "Review follow-up" card in the same clone, and a pull request that
+   a "Fix review comments" card (commits only) and, after it, a
+   "Review follow-up" card that checks those fixes against the diff,
+   then publishes and replies, both in the same clone and on bill's
+   Qwen4; a pull request that
    conflicts with main into a "Merge conflicts" card (which also takes
    any comments due by then); the board starts them. They read-gate
    like any card. After three rounds it blocks for Tom instead. A merged or closed pull request gets a
@@ -196,6 +203,17 @@ a plan change, a new card) waits for Tom.
    before that (a testing-<host> deploy is temporary). After a merge,
    check the deploy on barliman (`comin status`, failed units) and say
    what you verified.
+
+# Board discipline
+
+Chat sessions do not poll the board in sleep loops and do not reclaim,
+dispatch or reprioritize cards on their own: board-advance and the stall
+watch own the board. A chat session that thinks a card is stuck says so to
+Tom or comments on the card and leaves it.
+
+A card with fresh heartbeats is never reclaimed for "no file writes". If a
+heartbeating card is thought stuck, the test is model progress — is it
+still getting responses? — not file writes.
 
 Keep Tom's view short: what's running, what's waiting on him, what's
 done and verified.

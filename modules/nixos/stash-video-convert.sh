@@ -34,8 +34,11 @@ FINISHED_ORIGINS="$ORIGINS_DIR/finished"
 SIDE_DIR="$STATE_DIR/incoming-ids"
 PENDING_DIR="$STATE_DIR/pending"
 QUAR_DIR="$STATE_DIR/quarantine"
+FAILED_DIR="$STATE_DIR/failed"
+ATTEMPTS_DIR="$STATE_DIR/attempts"
+MAX_ATTEMPTS=${MAX_ATTEMPTS:-3}
 
-mkdir -p "$TRANSCODING_DIR" "$FINISHED_DIR" "$SIDE_DIR" "$PENDING_DIR" "$QUAR_DIR" "$FINISHED_ORIGINS"
+mkdir -p "$TRANSCODING_DIR" "$FINISHED_DIR" "$SIDE_DIR" "$PENDING_DIR" "$QUAR_DIR" "$FINISHED_ORIGINS" "$FAILED_DIR" "$ATTEMPTS_DIR"
 
 # Clean up abandoned staging files: an earlier run may have moved an encode
 # into finished/ but been interrupted before renaming it into place. They are
@@ -128,6 +131,18 @@ if [[ ${#FILES[@]} -eq 0 ]]; then
 	exit 0
 fi
 
+# Serialise against any other pipeline using the same shared lock: when it
+# is held, abort this cycle (nothing is marked failed; the launcher timer
+# resumes the cycle later).
+SHARED_LOCK_PATH=${SHARED_LOCK_PATH:-}
+if [[ -n $SHARED_LOCK_PATH ]]; then
+	exec 201>"$SHARED_LOCK_PATH"
+	if ! flock -n 201; then
+		echo "[WARN] Another transcoding pipeline holds the shared lock ($SHARED_LOCK_PATH); aborting this cycle" >&2
+		exit 1
+	fi
+fi
+
 # Clear empty flag if it exists
 rm -f "$EMPTY_FLAG"
 
@@ -216,7 +231,41 @@ for input_file in "${FILES[@]}"; do
 	# A stale output from an earlier run must not be presented as fresh output.
 	rm -f "$output_file" "$final_file"
 
-	echo "[INFO] Converting: $input_file -> $output_file"
+	# Persist the attempt count before launching HandBrake: if the unit is
+	# killed mid-encode, the saved count still reflects the interrupted attempt.
+	attempts_file="$ATTEMPTS_DIR/$VIDEO_ID"
+	attempts=0
+	[[ -f $attempts_file ]] && attempts=$(cat "$attempts_file")
+
+	# Give up immediately (on recovery) for an encode that already reached the
+	# bound when a previous run was interrupted.
+	if [[ $attempts -ge $MAX_ATTEMPTS ]]; then
+		echo "[ERROR] Conversion of $filename already failed $attempts attempt(s); giving up" >&2
+		rm -f "$output_file"
+		failed_file="$FAILED_DIR/$filename"
+		n=0
+		while [[ -e $failed_file ]]; do
+			n=$((n + 1))
+			failed_file="$FAILED_DIR/${filename}.${n}"
+		done
+		mkdir -p "$FAILED_DIR"
+		mv "$input_file" "$failed_file"
+		if [[ -f $side_file ]]; then
+			mkdir -p "$FAILED_DIR/metadata"
+			mv "$side_file" "$FAILED_DIR/metadata/$(basename "$failed_file")"
+		fi
+		echo "$VIDEO_ID" >>"$FAILED_IDS"
+		rm -f "$attempts_file"
+		if [[ $LEGACY_FALLBACK -eq 1 ]]; then
+			rm -f "$CURRENT_VIDEO_ID"
+		fi
+		continue
+	fi
+
+	attempts=$((attempts + 1))
+	echo "$attempts" >"$attempts_file"
+
+	echo "[INFO] Converting: $input_file -> $output_file (attempt $attempts/$MAX_ATTEMPTS)"
 
 	if HandBrakeCLI --preset-import-file "$PRESET_FILE" \
 		--preset "$PRESET_NAME" \
@@ -267,17 +316,59 @@ for input_file in "${FILES[@]}"; do
 		# Mark as completed - only this file's ID, never a shared one.
 		echo "$VIDEO_ID" >>"$COMPLETED_IDS"
 		echo "[INFO] Marked video ID $VIDEO_ID as completed"
+		rm -f "$ATTEMPTS_DIR/$VIDEO_ID"
 
 		rm -f "$pend_record"
 		if [[ $LEGACY_FALLBACK -eq 1 ]]; then
 			rm -f "$CURRENT_VIDEO_ID"
 		fi
 	else
-		echo "[ERROR] Conversion failed for $filename"
-		rm -f "$output_file" "$input_file"
+		code=$?
+
+		# Killed by the kernel OOM killer: transient by definition; the saved
+		# counter (already incremented before the encode) keeps the retry bound
+		# across restarts. Either way, an encode that has reached the attempt
+		# bound gives up below.
+		if [[ $code -eq 137 ]]; then
+			echo "[WARN] HandBrake killed by the kernel OOM killer (exit 137); keeping $input_file for a later retry (attempt $attempts/$MAX_ATTEMPTS)" >&2
+		elif [[ $attempts -lt $MAX_ATTEMPTS ]]; then
+			echo "[ERROR] Conversion failed (exit $code) for $filename; keeping it for a later retry (attempt $attempts/$MAX_ATTEMPTS)" >&2
+		fi
+		if [[ $attempts -lt $MAX_ATTEMPTS ]]; then
+			# A kept input is retried by the launcher timer, not straight away:
+			# the flag ends this convert -> upload -> fetch cycle after the
+			# upload, so a failing file can't use up its attempts in one go.
+			touch "$EMPTY_FLAG"
+			rm -f "$output_file"
+			continue
+		fi
+
+		# Give up after MAX_ATTEMPTS: move the input aside to the failed dir
+		# and log loudly. Files without a sidecar still move aside; an
+		# unresolved-origin file is already quarantined above, not here.
+		rm -f "$output_file"
+		if [[ $code -eq 137 ]]; then
+			echo "[ERROR] HandBrake OOM-killed $filename after $attempts attempts; giving up" >&2
+		else
+			echo "[ERROR] Conversion of $filename failed after $attempts attempts; giving up" >&2
+		fi
+		failed_file="$FAILED_DIR/$filename"
+		n=0
+		while [[ -e $failed_file ]]; do
+			n=$((n + 1))
+			failed_file="$FAILED_DIR/${filename}.${n}"
+		done
+		mkdir -p "$FAILED_DIR"
+		mv "$input_file" "$failed_file"
+		if [[ -f $side_file ]]; then
+			# The sidecar carries the origin record; keep it in a metadata dir
+			# named by the chosen failed file so it cannot clobber the video.
+			mkdir -p "$FAILED_DIR/metadata"
+			mv "$side_file" "$FAILED_DIR/metadata/$(basename "$failed_file")"
+		fi
 		echo "$VIDEO_ID" >>"$FAILED_IDS"
-		echo "[INFO] Marked video ID $VIDEO_ID as failed"
-		rm -f "$side_file"
+		echo "[ERROR] Marked video ID $VIDEO_ID as failed (gave up after $attempts attempts)" >&2
+		rm -f "$attempts_file"
 		if [[ $LEGACY_FALLBACK -eq 1 ]]; then
 			rm -f "$CURRENT_VIDEO_ID"
 		fi

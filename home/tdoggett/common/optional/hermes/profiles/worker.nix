@@ -69,7 +69,10 @@ in
             # relative paths landed in that one clone; unset, it fell back to
             # `~`, where `nix-config/...` still found that clone. An empty
             # directory makes a relative path fail instead, and its README
-            # says to use the card's workspace by absolute path.
+            # says to use the card's workspace by absolute path. On a card,
+            # the extra-work-budget plugin fills in the card's workspace as
+            # the terminal's workdir (and anchors relative file-tool paths
+            # there), so this placeholder is only reached outside cards.
             cwd = "${osConfig.services.agent-worker.home}/no-card-workspace";
           };
           approvals.mode = "off";
