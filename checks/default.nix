@@ -245,4 +245,7 @@ in
   hermes-hindsight = import ./hermes-hindsight.nix {
     inherit inputs pkgs;
   };
+  review-coverage-check = import ./review-coverage.nix {
+    inherit inputs pkgs;
+  };
 }
