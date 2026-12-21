@@ -270,15 +270,23 @@ def ssh_argv_for(mode, host, journalctl_args, user=None, home=None):
     remote = remote_command(journalctl_args, user)
     home = Path(home or os.environ.get("HOME", "/"))
     if mode == "service":
-        inner = " ".join(map(
-            shlex.quote,
-            [
-                "ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
-                "-o", "IdentitiesOnly=yes", "-i", "$HOME/.ssh/id_ed25519",
-                f"hermes-agent@{host}",
-                remote,
-            ],
-        ))
+        # The identity path is emitted double-quoted on purpose: the worker's
+        # shell expands $HOME inside double quotes, so the second ssh receives
+        # an absolute path. shlex.quote's single quotes would hand OpenSSH the
+        # literal "$HOME/...", and OpenSSH does not expand environment
+        # variables in -i — the identity file would never be found (finding 3,
+        # card t_6f927b4d). The path is a fixed constant with no shell
+        # metacharacters, so the double quotes carry no injection risk.
+        identity = '"$HOME/.ssh/id_ed25519"'
+        inner = " ".join([
+            *(shlex.quote(tok) for tok in (
+                "ssh", "-o", "BatchMode=yes",
+                "-o", "StrictHostKeyChecking=accept-new",
+                "-o", "IdentitiesOnly=yes", "-i",
+            )),
+            identity,
+            *(shlex.quote(tok) for tok in (f"hermes-agent@{host}", remote)),
+        ])
         return [
             # Loopback destination on purpose: the service's ssh config only
             # applies its noninteractive host-key acceptance to 127.0.0.1/::1
