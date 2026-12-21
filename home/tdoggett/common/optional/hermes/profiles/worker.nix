@@ -46,6 +46,17 @@ in
             lemonade-local = {
               api = lemonadeUrl;
               key_env = "LEMONADE_API_KEY";
+              # Turns on the Hermes Agent LoRA that bill's Qwen4 has loaded but
+              # off (my-sd-models, machineLemonadeModels/bill.nix); everything
+              # else using that model gets it without the adapter. A model with
+              # no adapter ignores the field, and the Inkling fallback already
+              # runs its own Hermes adapter at this scale.
+              extra_body.lora = [
+                {
+                  id = 0;
+                  scale = 1.0;
+                }
+              ];
             };
           };
           # Fallback to barliman's local lemonade if bill is unavailable
