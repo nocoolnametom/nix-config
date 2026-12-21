@@ -132,14 +132,17 @@ if [[ ${#FILES[@]} -eq 0 ]]; then
 fi
 
 # Serialise against any other pipeline using the same shared lock: when it
-# is held, abort this cycle (nothing is marked failed; the launcher timer
-# resumes the cycle later).
+# is held, this cycle is a normal skip, not an error. The empty flag ends
+# the cycle after the upload (the upload service must not loop back into
+# fetch); the launcher timer resumes the cycle later. Nothing is touched
+# and nothing is marked failed.
 SHARED_LOCK_PATH=${SHARED_LOCK_PATH:-}
 if [[ -n $SHARED_LOCK_PATH ]]; then
 	exec 201>"$SHARED_LOCK_PATH"
 	if ! flock -n 201; then
-		echo "[WARN] Another transcoding pipeline holds the shared lock ($SHARED_LOCK_PATH); aborting this cycle" >&2
-		exit 1
+		echo "[INFO] Another transcoding pipeline holds the shared lock ($SHARED_LOCK_PATH); skipping this cycle"
+		touch "$EMPTY_FLAG"
+		exit 0
 	fi
 fi
 

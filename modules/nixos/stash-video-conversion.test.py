@@ -315,6 +315,10 @@ def scenario_h(fixture, script):
 
 
 def scenario_i(fixture, script):
+    # Shared-lock contention is a normal skip-this-cycle outcome, not an
+    # error: exit 0 with the empty-incoming flag set (so the upload service
+    # does not loop back into fetch), nothing touched, nothing recorded, and
+    # the output mentions the lock.
     import fcntl
     lock_path = fixture["root"] / "shared.lock"
     lock_path.touch(mode=0o666)
@@ -325,10 +329,12 @@ def scenario_i(fixture, script):
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         fd.close()
-    assert proc.returncode == 1, f"script must abort while the shared lock is held (exit {proc.returncode}: {proc.stderr})"
+    assert proc.returncode == 0, f"busy shared lock must be a successful skip, not an error (exit {proc.returncode}: {proc.stderr})"
+    assert (fixture["state"] / "empty-incoming-flag").exists(), "the skip must set the empty-incoming flag so upload does not loop back into fetch"
     completed, failed = read_ids(fixture["completed"]), read_ids(fixture["failed"])
     assert "900" not in completed and "900" not in failed, f"nothing may be recorded under lock contention (completed: {completed}, failed: {failed})"
-    assert list(fixture["incoming"].glob("aaa-locked.mp4")), "input must survive lock contention"
+    assert list(fixture["incoming"].glob("aaa-locked.mp4")), "input must survive lock contention, untouched in incoming/"
+    assert "shared lock" in proc.stdout + proc.stderr, f"output must mention the lock (stdout: {proc.stdout!r}, stderr: {proc.stderr!r})"
 
 
 def scenario_j(fixture, script):
@@ -382,7 +388,7 @@ SCENARIOS = [
     ("f", scenario_f, "subtitle-bearing file keeps .av1.mkv output"),
     ("g", scenario_g, "interrupted encode is recorded before upload can consume it"),
     ("h", scenario_h, "OOM-killed encode is kept for retry, never failed"),
-    ("i", scenario_i, "shared-lock contention aborts the cycle without touching files"),
+    ("i", scenario_i, "shared-lock contention is a successful skip: exit 0 + empty flag, nothing touched or recorded"),
     ("j", scenario_j, "OOM-killed encode kept for retry until the attempt bound, then moved aside"),
     ("k", scenario_k, "non-OOM encode failure kept for retry until the attempt bound, then moved aside"),
 ]
