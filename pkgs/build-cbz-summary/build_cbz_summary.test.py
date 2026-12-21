@@ -30,6 +30,7 @@ CALLS = []
 HEALTH_GETS = []
 LEAVE_OUT = set()  # page labels the fake model leaves out of its next answer that has them
 CHECK = {"minor": "no", "reason": "adults only"}
+BAD_CHECKS = [0]  # how many of the next content-check answers are not JSON
 
 
 def page_answer(labels):
@@ -56,7 +57,8 @@ class Fake(http.server.BaseHTTPRequestHandler):
             LEAVE_OUT.difference_update(left_out)
             text = page_answer([x for x in labels if x not in left_out])
         elif "Check it for one thing only" in c:
-            text = json.dumps(CHECK)
+            text = json.dumps(CHECK) if not BAD_CHECKS[0] else "Let me think about the characters."
+            BAD_CHECKS[0] = max(0, BAD_CHECKS[0] - 1)
         elif c.startswith("You tag a manga"):
             text = json.dumps({
                 "present": [{"tag": "Green Tea", "confidence": "certain", "pages": "001", "evidence": "matcha"},
@@ -280,6 +282,14 @@ def main():
     n = len(CALLS)
     build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--content-check", "--check-model", "checker"])
     assert [c["model"] for c in CALLS[n:]] == ["checker"], CALLS[n:]
+    assert CALLS[n]["temperature"] == 0, CALLS[n]["temperature"]  # one summary, one verdict
+    # An answer that isn't JSON is asked again with some sampling, or it would come back the same.
+    BAD_CHECKS[0] = 1
+    os.remove(os.path.join(work, "content-check.json"))
+    m = len(CALLS)
+    build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--content-check", "--check-model", "checker"])
+    assert [c["temperature"] for c in CALLS[m:]] == [0, 0.3], [c["temperature"] for c in CALLS[m:]]
+    n = len(CALLS) - 1
     assert json.load(open(os.path.join(work, "content-check.json")))["model"] == "checker"
     build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--content-check", "--check-model", "checker"])
     assert len(CALLS) - n == 1

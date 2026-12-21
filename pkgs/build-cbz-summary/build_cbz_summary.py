@@ -96,7 +96,7 @@ import screenplay  # noqa: E402
 import sidecar  # noqa: E402
 import tags  # noqa: E402
 
-VERSION = "0.6.6"
+VERSION = "0.6.7"
 
 # Overridable so tests never read the host's config.
 SYSTEM_CONFIG = os.environ.get("BUILD_CBZ_SUMMARY_SYSTEM_CONFIG", "/etc/build-cbz-summary/config.toml")
@@ -350,13 +350,16 @@ def json_caller(args, system=TAG_SYSTEM):
     import urllib.error
 
     def call(prompt, what):
+        ask = args
         for attempt in range(3):
             try:
-                out, _, _ = screenplay.chat(args, [{"role": "system", "content": system},
+                out, _, _ = screenplay.chat(ask, [{"role": "system", "content": system},
                                                    {"role": "user", "content": prompt}], 6000)
                 return screenplay.parse_json(out)
             except (ValueError, KeyError) as e:
                 print(f"  bad JSON in {what} (try {attempt + 1}): {e}", file=sys.stderr)
+                # At temperature 0 the same request gives the same bad answer: vary the retries.
+                ask = argparse.Namespace(**dict(vars(args), temperature=max(args.temperature, 0.3)))
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
                 print(f"  {what} request failed (try {attempt + 1}): {e!r}", file=sys.stderr)
                 time.sleep(60 * (attempt + 1))
@@ -404,6 +407,8 @@ def check_content(a, cfg, work, summary):
     # The check may use its own model ([check] model): one that judges strictly, not the one
     # that wrote the summary. A change of model or question runs the check again.
     args.model = a.check_model or cfg["check"].get("model") or args.model
+    # The same summary gets the same verdict: no sampling (it passed a book twice, then flagged it).
+    args.temperature = 0
     question_sha = hashlib.sha1(question.strip().encode()).hexdigest()[:10]
     if not result or (result.get("summary_sha"), result.get("model"), result.get("question_sha")) != (
             sha, args.model, question_sha):
