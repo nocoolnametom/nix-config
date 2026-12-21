@@ -21,10 +21,10 @@
   sqlite,
   zlib,
 
-  # Replace the vendored ffprobe binary with a symlink to the servarr-ffmpeg
+  # Replace the vendored ffprobe binary with a symlink to the openur-ffmpeg
   # package, the same trade nixpkgs' radarr makes.
   withFFmpeg ? true,
-  servarr-ffmpeg,
+  openur-ffmpeg,
   ...
 }:
 
@@ -113,7 +113,7 @@ stdenv.mkDerivation {
   ''
   + lib.optionalString withFFmpeg ''
     rm -f $out/${shareDir}/ffprobe
-    ln -s ${lib.getExe' servarr-ffmpeg "ffprobe"} $out/${shareDir}/ffprobe
+    ln -s ${lib.getExe' openur-ffmpeg "ffprobe"} $out/${shareDir}/ffprobe
   ''
   + ''
     # Named Whisparr-Eros so it can coexist with pkgs.whisparr's `Whisparr`.

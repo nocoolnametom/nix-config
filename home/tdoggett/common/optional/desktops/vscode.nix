@@ -19,7 +19,6 @@
         vscodevim.vim
         ms-vscode-remote.remote-ssh
         redhat.vscode-yaml
-        github.copilot
         jnoortheen.nix-ide
         christian-kohler.path-intellisense
         codezombiech.gitignore
