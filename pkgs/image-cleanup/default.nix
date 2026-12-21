@@ -5,8 +5,8 @@
   writeText,
 }:
 
-# Read-only image inventory and review viewer. Stdlib-only Python 3.
-# No deletion logic.
+# Image inventory, review viewer, and manifest-driven deletion runner.
+# Stdlib-only Python 3. Dry run by default; nothing is deleted without --apply.
 writeShellApplication {
   name = "image-cleanup";
 
@@ -17,7 +17,7 @@ writeShellApplication {
   '';
 
   meta = {
-    description = "Read-only image inventory and review viewer for ComfyUI/InvokeAI/Stash images";
+    description = "Image inventory, review viewer and deletion runner for ComfyUI/InvokeAI/Stash images";
     license = lib.licenses.mit;
     platforms = lib.platforms.unix;
   };
