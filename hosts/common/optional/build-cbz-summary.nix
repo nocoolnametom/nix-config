@@ -110,9 +110,17 @@ in
           };
         };
       };
+      # Only the keys declared above: the file may keep notes beside them (a
+      # "_comment", an earlier prompt kept for reference), and an unknown key
+      # would stop every host that imports this from evaluating (bill and
+      # barliman on 2026-12-20).
       default =
         if builtins.pathExists secretsPrompts then
-          builtins.removeAttrs (lib.importJSON secretsPrompts) [ "_comment" ]
+          builtins.intersectAttrs {
+            sound_effects = null;
+            tag_prompt_rules = null;
+            content_check_prompt = null;
+          } (lib.importJSON secretsPrompts)
         else
           { };
       defaultText = lib.literalExpression ''lib.importJSON "''${inputs.nix-secrets}/assets/manga-prompts.json" if it exists, else { }'';
