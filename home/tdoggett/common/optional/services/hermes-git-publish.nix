@@ -567,6 +567,10 @@ let
       # so a PR with a few rounds of review outgrew --argjson ("Argument list
       # too long", 2026-12-15) and every run then failed. A failed jq is an
       # error (2), never "no comments" (1).
+      # A bot's APPROVED review asks for nothing: its body is an overview
+      # ("No open issues"), and on #45 (2026-12-21) it alone opened a fix
+      # round of two cards with nothing to fix. A person's approval is still
+      # passed on, since its text may carry a request.
       unhandled() {
         local tmp rc=0
         tmp=$(mktemp -d)
@@ -581,7 +585,9 @@ let
           | def at: (.updated_at // .submitted_at // .created_at // "1970-01-01T00:00:00Z") | fromdateiso8601;
           [ ($inline[] | {key: "rc:\(.id)", kind: "inline review comment", id, author: .user.login,
                          where: "\(.path):\(.line // .original_line // "?")", body, reply: true, at: at}),
-            ($reviews[] | select((.body // "") != "") | {key: "rv:\(.id)", kind: "review (\(.state))", id,
+            ($reviews[] | select((.body // "") != "")
+                        | select(.state != "APPROVED" or (.user.login | endswith("[bot]") | not))
+                        | {key: "rv:\(.id)", kind: "review (\(.state))", id,
                          author: .user.login, where: "", body, reply: false, at: at}),
             ($general[] | {key: "ic:\(.id)", kind: "comment", id, author: .user.login, where: "", body, reply: false, at: at}) ]
           | map(select(.author | IN($who[])) | select(.key | IN($seen[]) | not))') || rc=2
