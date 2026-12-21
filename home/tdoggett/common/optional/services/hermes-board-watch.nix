@@ -391,17 +391,27 @@ in
         (lib.getExe assignee)
         # Built-in prs check: each new pull request Hermes opens pages once.
         (lib.getExe prs)
+        # worktree-integrity (L31/L36/L39/L41): every active card's worktree
+        # still matches what the card assumes (branch, base, write access),
+        # and no finished card's worktree still holds its branch — a stale
+        # worktree deadlocks follow-up cards at spawn (t_8762c27f). Read-only
+        # (never fetches, checks out, writes or pushes); its bin entry is the
+        # board-watch adapter described in pkgs/worktree-integrity/default.nix.
+        # The empty-baseline known.txt sits next to the script; findings are
+        # triaged by the main profile.
+        (lib.getExe pkgs.worktree-integrity)
       ]
       ++ lib.map (rel: "${config.services.hermes-build-team.skillsDir}/devops/${rel}/check.sh") [
         "stall-watch"
         "board-checks"
       ];
-      defaultText = "built-in events, assignee and prs checks ++ map (rel: <hermes-build-team.skillsDir>/devops/\${rel}/check.sh) [ \"stall-watch\" \"board-checks\" ]";
+      defaultText = "built-in events, assignee, prs and worktree-integrity checks ++ map (rel: <hermes-build-team.skillsDir>/devops/\${rel}/check.sh) [ \"stall-watch\" \"board-checks\" ]";
       description = ''
         Check scripts to run, each printing one line per finding. The
         built-in events check (blocked / review cards), assignee check
-        (cards the dispatcher can never run) and prs check (open pull
-        requests Hermes opened) are always first.
+        (cards the dispatcher can never run), prs check (open pull
+        requests Hermes opened) and worktree-integrity check (card
+        worktree state; read-only) are always first.
         A missing script is itself a finding ("check missing: <path>"); the
         exit code is ignored (board-checks exits 1 when it finds something).
       '';

@@ -47,6 +47,9 @@ rec {
   journal-evidence = pkgs.callPackage ./journal-evidence { };
   whisparr-eros = pkgs.callPackage ./whisparr-eros { };
   yknotify = pkgs.callPackage ./yknotify { };
+  # Board check script delivered by kanban cards (t_4c75878c + t_ebef1f5a);
+  # provenance noted in pkgs/worktree-integrity/default.nix.
+  worktree-integrity = pkgs.callPackage ./worktree-integrity { };
 
   # UGREEN NASync LED userspace daemons (diskiomon, netdevmon, probe-leds).
   # Linux-only (sysfs LED class and ATA ioctls); no meta.platforms restriction
