@@ -189,5 +189,61 @@ class TestRigging(unittest.TestCase):
         self.assertEqual(gate("test_rigging_gate", PR36_DIFF, "Test-hook: other.py x")[0], 1)
 
 
+class RemovedTests(GitRepo, unittest.TestCase):
+    """A branch must not drop existing tests (t_66a8679a, 2026-12-20, replaced
+    a whole test file with one new test and lost seven)."""
+
+    OLD = (
+        "import unittest\n\n\nclass ParseTest(unittest.TestCase):\n"
+        "    def test_parses_nzb(self):\n        pass\n\n"
+        "    def test_restart_steps(self):\n        pass\n\n\n"
+        "class RetryTest(unittest.TestCase):\n"
+        "    async def test_backoff(self):\n        pass\n"
+    )
+
+    def setUp(self):
+        GitRepo.setUp(self)
+        self.write("pkgs/nzbget/nzbget.test.py", self.OLD)
+        self.write("pkgs/nzbget/nzbget.py", "x = 1\n")
+        self.base = self.commit("add tests")
+
+    def run_gate(self, messages=""):
+        diff = self.git("diff", "-U0", self.base, "HEAD", "--", "*.test.py", "**/test_*.py", "**/tests/**")
+        return gate("removed_tests_gate", diff, messages)
+
+    def test_t66a8679a_replaced_file_refused(self):
+        self.write("pkgs/nzbget/nzbget.test.py",
+                   "import unittest\n\n\nclass FixTest(unittest.TestCase):\n"
+                   "    def test_new_fix(self):\n        pass\n")
+        self.commit("fix nzbget")
+        rc, out = self.run_gate("fix nzbget")
+        self.assertEqual(rc, 1)
+        for name in ("test_parses_nzb", "test_restart_steps", "test_backoff", "ParseTest", "RetryTest"):
+            self.assertIn("  " + name, out)
+        self.assertNotIn("test_new_fix", out)
+
+    def test_added_tests_and_product_edits_pass(self):
+        self.write("pkgs/nzbget/nzbget.test.py", self.OLD + "\n    def test_more(self):\n        pass\n")
+        self.write("pkgs/nzbget/nzbget.py", "x = 2\n")
+        self.commit("more")
+        self.assertEqual(self.run_gate(), (0, ""))
+
+    def test_moved_test_passes(self):
+        # Moved to another file, same name: not lost.
+        moved = self.OLD.replace("    def test_restart_steps(self):\n        pass\n\n", "")
+        self.write("pkgs/nzbget/nzbget.test.py", moved)
+        self.write("pkgs/nzbget/tests/test_restart.py",
+                   "def test_restart_steps():\n    pass\n")
+        self.commit("split")
+        self.assertEqual(self.run_gate(), (0, ""))
+
+    def test_tests_removed_line_allows_it(self):
+        gone = self.OLD.replace("    def test_restart_steps(self):\n        pass\n\n", "")
+        self.write("pkgs/nzbget/nzbget.test.py", gone)
+        self.commit("drop")
+        self.assertEqual(self.run_gate("drop\n\nTests-removed: test_restart_steps RestartSteps is gone")[0], 0)
+        self.assertEqual(self.run_gate("drop\n\nTests-removed: test_restart x")[0], 1)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -52,6 +52,14 @@ answers a failure from the first full run, the manga-ingest project
             human    {"question": ...}: comment on the stuck card, ntfy the
                      human; the card stays blocked
 
+  metadata reaches the board
+          kanban_complete's ``metadata`` is a bare object, and Hermes's schema
+          sanitizer gives it ``properties: {}``; llama.cpp's grammar reads that
+          as "no keys allowed", so every local-model completion arrived with
+          ``metadata: {}`` and triage decisions were lost (2026-12-19). On
+          load, the schema gets ``additionalProperties: true``, as upstream's
+          kanban_request_review metadata already has.
+
 The rules only apply inside a dispatched card (HERMES_KANBAN_TASK set); a
 human driving a profile from the CLI is not affected.
 """
@@ -436,6 +444,26 @@ def _on_post_tool_call(tool_name: str = "", args: Any = None, result: Any = None
     return None
 
 
+def _free_form_complete_metadata() -> bool:
+    """Mark kanban_complete's ``metadata`` free-form, in place.
+
+    The registry keeps the schema dict it was given, so changing the module's
+    constant changes what every later request sends. Returns whether the
+    schema now allows extra keys."""
+    try:
+        from tools.kanban_tools_schemas import KANBAN_COMPLETE_SCHEMA
+    except Exception as exc:  # not running inside Hermes (tests, old builds)
+        logger.debug("build-team-guards: kanban schemas unavailable: %s", exc)
+        return False
+    meta = KANBAN_COMPLETE_SCHEMA.get("parameters", {}).get("properties", {}).get("metadata")
+    if not isinstance(meta, dict) or meta.get("type") != "object":
+        logger.warning("build-team-guards: kanban_complete metadata schema changed; not patched")
+        return False
+    meta.setdefault("additionalProperties", True)
+    return meta.get("additionalProperties") is True
+
+
 def register(ctx) -> None:
+    _free_form_complete_metadata()
     ctx.register_hook("pre_tool_call", _on_pre_tool_call)
     ctx.register_hook("post_tool_call", _on_post_tool_call)

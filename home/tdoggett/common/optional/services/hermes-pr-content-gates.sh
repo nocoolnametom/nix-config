@@ -102,3 +102,33 @@ format_commits_gate() {
 		'Check what the commit really does (`git show -w <sha>`). If it removed or changed code by accident, restore it (`git checkout <sha>^ -- <file>`, then run the formatter again). If the change is meant, commit it under a message that says what it changes; formatting goes in a commit of its own.'
 	return 1
 }
+
+# removed_tests_gate DIFF MESSAGES
+#   DIFF      `git diff -U0` of the branch's test files (from its merge base)
+#   MESSAGES  the messages of the branch's commits
+#
+# A branch must not drop existing tests. t_66a8679a (2026-12-20) replaced a
+# whole test file with one new test, losing seven, including the ones another
+# pull request had just added. A Python test function (`def test_...`) or
+# test class (`class Test...` / `class ...Test(`) removed by the branch and
+# not added back under the same name anywhere in the diff is refused. A
+# removal that is meant says so on a commit message line
+# `Tests-removed: <name> <why>`.
+removed_tests_gate() {
+	local diff=$1 messages=$2 removed added name gone=()
+	removed=$(grep -E '^-[[:space:]]*(async[[:space:]]+)?def[[:space:]]+test_|^-[[:space:]]*class[[:space:]]+[A-Za-z0-9_]*Test' <<<"$diff" |
+		sed -E 's/^-[[:space:]]*(async[[:space:]]+)?(def|class)[[:space:]]+([A-Za-z0-9_]+).*/\3/' | sort -u)
+	[ -z "$removed" ] && return 0
+	added=$(grep -E '^\+[[:space:]]*(async[[:space:]]+)?(def|class)[[:space:]]+' <<<"$diff" |
+		sed -E 's/^\+[[:space:]]*(async[[:space:]]+)?(def|class)[[:space:]]+([A-Za-z0-9_]+).*/\3/' | sort -u)
+	while IFS= read -r name; do
+		grep -qxF -- "$name" <<<"$added" && continue
+		grep -qiE -- "^[[:space:]]*tests-removed:.*(^|[[:space:],])${name}([[:space:],]|$)" <<<"$messages" && continue
+		gone+=("$name")
+	done <<<"$removed"
+	[ ${#gone[@]} -eq 0 ] && return 0
+	printf '%s\n' "Not pushed: the branch deletes these existing tests:" \
+		"${gone[@]/#/  }" \
+		'Existing tests guard behaviour someone already relied on, so add new tests beside them instead of replacing the file (`git diff <base> -- <test file>` shows what went). Restore them with `git checkout <base> -- <test file>` and add yours again. If a test really must go (the behaviour it checks was removed on purpose), add a line `Tests-removed: <name> <why>` to a commit message, then publish again.'
+	return 1
+}

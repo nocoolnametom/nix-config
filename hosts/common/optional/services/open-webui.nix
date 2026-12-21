@@ -399,6 +399,32 @@ in
     }
   ];
   services.open-webui.enable = lib.mkDefault true;
+  # `owu-python`: Python with the deployed Open WebUI and its dependencies, so
+  # a tool or function can be import-checked against the running version in
+  # one command (`owu-python -c 'import my_tool'`). Its throwaway settings
+  # never touch /var/lib/open-webui. A Hermes card once spent 15+ turns
+  # assembling this PYTHONPATH from the store by hand (2026-12-19).
+  environment.systemPackages = lib.mkIf config.services.open-webui.enable (
+    let
+      owu = config.services.open-webui.package;
+      env = pkgs.python3.withPackages (
+        _: owu.dependencies ++ [ (pkgs.python3Packages.toPythonModule owu) ]
+      );
+    in
+    [
+      (pkgs.writeShellApplication {
+        name = "owu-python";
+        runtimeInputs = [ pkgs.coreutils ];
+        text = ''
+          data=$(mktemp -d)
+          trap 'rm -rf "$data"' EXIT
+          export DATA_DIR=$data WEBUI_SECRET_KEY=owu-python-import-check \
+            ENABLE_PERSISTENT_CONFIG=False
+          ${env}/bin/python "$@"
+        '';
+      })
+    ]
+  );
   # Open WebUI's PyTorch only does small CPU work here (local embeddings,
   # reranking); chat and audio go to Lemonade. On a host with rocmSupport or
   # cudaSupport, pkgs' torch is the GPU build, which no binary cache carries:

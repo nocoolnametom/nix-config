@@ -414,7 +414,8 @@ let
       fi
       # What the branch adds must be real work (hermes-pr-content-gates.sh):
       # no "format" commit that changes code, no new .nix file that nothing
-      # uses, no product code bent to satisfy a test. Checked on every
+      # uses, no product code bent to satisfy a test, no existing test
+      # deleted. Checked on every
       # publish of a pull request.
       # shellcheck source=/dev/null
       source ${./hermes-pr-content-gates.sh}
@@ -434,6 +435,8 @@ let
       refusal=$(test_rigging_gate "$(git -C "$mirror" diff -U0 "$branch_base" "refs/publish/$branch" -- . \
         ':(exclude)*.test.py' ':(exclude)**/test_*.py' ':(exclude)**/tests/**' ':(exclude)checks/**')" \
         "$branch_messages") || fail "$refusal"
+      refusal=$(removed_tests_gate "$(git -C "$mirror" diff -U0 "$branch_base" "refs/publish/$branch" -- \
+        '*.test.py' '**/test_*.py' '**/tests/**')" "$branch_messages") || fail "$refusal"
       if [ "$remote_tip" = "$published" ]; then
         [ -z "$existing" ] \
           || fail "nothing new to publish: '$branch' on $slug is already at ''${published:0:8} and its pull request is open. Commit your changes on '$branch' first (git log -1 '$branch' shows what would be published)"

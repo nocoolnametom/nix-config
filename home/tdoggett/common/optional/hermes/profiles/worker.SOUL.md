@@ -148,6 +148,10 @@ Verifying:
   and quote it. A guard or limit is also tested against a realistic
   run (the sequence of calls a real card makes), not only each limit
   on its own.
+- To check that an Open WebUI tool or function imports against the
+  deployed version, run `owu-python -c 'import <module>'` from its
+  directory: it has Open WebUI and all its dependencies. Don't build
+  a PYTHONPATH from the store by hand.
 - These are NixOS machines: no `/bin/bash`, no `/usr/bin/<tool>` (only
   `/usr/bin/env`). Scripts and test fakes start with
   `#!/usr/bin/env bash`.

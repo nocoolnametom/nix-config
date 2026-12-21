@@ -135,5 +135,27 @@ class FollowUpClassesTest(unittest.TestCase):
         self.assertIsNone(out)
 
 
+class CompleteMetadataSchemaTest(unittest.TestCase):
+    """kanban_complete's metadata must stay free-form after Hermes sanitizes it.
+
+    Needs Hermes's source on PYTHONPATH (skipped otherwise), e.g.
+    PYTHONPATH=<hermes-agent source> python3 test_build_team_guards.py"""
+
+    def test_sanitized_metadata_allows_keys(self):
+        try:
+            from tools.kanban_tools_schemas import KANBAN_COMPLETE_SCHEMA
+            from tools.schema_sanitizer import sanitize_tool_schemas
+        except Exception as exc:
+            self.skipTest(f"Hermes source not importable: {exc}")
+        class _Ctx:  # register() only adds hooks to it
+            def register_hook(self, *_args):
+                pass
+
+        mod.register(_Ctx())
+        tool = {"type": "function", "function": KANBAN_COMPLETE_SCHEMA}
+        meta = sanitize_tool_schemas([tool])[0]["function"]["parameters"]["properties"]["metadata"]
+        self.assertIs(meta.get("additionalProperties"), True, meta)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
