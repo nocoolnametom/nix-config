@@ -33,11 +33,14 @@
 #           origin/main..<main checkout HEAD> may be an ancestor of the
 #           branch. That is exactly the PR #43 contamination vector (the
 #           dispatcher cuts new branches from the main checkout's HEAD).
-#   5. L39  the workspace, the worktree's gitdir, the shared objects dir and
-#           the workspace's files are writable by the user cards run as
-#           (--as, default agent-worker), judged from ownership and mode
-#           bits only — no test write is performed. Reported for every active
-#           card with a workspace, any workspace kind.
+#   5. L39  the workspace, the worktree's gitdir, the shared objects dir,
+#           the workspace's nested directories and the workspace's files
+#           are writable by the user cards run as (--as, default agent-
+#           worker), judged from ownership and mode bits only — no test
+#           write is performed. A directory needs write AND execute
+#           (search): without it the worker cannot enter it, so cannot
+#           create or delete inside it. Reported for every active card
+#           with a workspace, any workspace kind.
 #   6. L41  stale worktrees — a second pass after the card loop: for every
 #           repo (--repo, repeatable; else inferred from worktree workspaces
 #           recorded in the board), each <repo>/.worktrees/<task-id> whose
@@ -81,7 +84,7 @@
 
 set -uo pipefail
 
-VERSION="1.1 (2026-12-21)"
+VERSION="1.2 (2026-12-21)"
 DB_PATH="${HERMES_KANBAN_DB:-$HOME/.hermes/kanban.db}"
 KNOWN_FILE=""
 REPOS=()
@@ -160,20 +163,26 @@ in_target_groups() {
 
 # can_write <path> -> 0 target user can write, 1 cannot, 2 stat failed
 can_write() {
-	local st u g m
-	st=$(stat -c '%u %g %a' -- "$1" 2>/dev/null) || return 2
-	u=${st%% *}
-	st=${st#* }
-	g=${st%% *}
-	m=${st##* }
+	local st u g m t
+	st=$(stat -c '%u %g %a %F' -- "$1" 2>/dev/null) || return 2
+	read -r u g m t <<<"$st"
 	m=$((8#$m))
+	# A directory needs the execute (search) bit alongside write: without
+	# it the target user cannot enter it, so cannot create or delete files
+	# in it either (PR #48 review: a 0760 hermes-owned dir passed the
+	# group-write-only test but was useless to the worker). Regular files
+	# keep the write-only test.
 	if [ "$u" = "$TARGET_UID" ]; then
-		[ $((m & 0200)) -ne 0 ] && return 0 || return 1
+		[ $((m & 0200)) -ne 0 ] || return 1
+		[ "$t" != directory ] || [ $((m & 0100)) -ne 0 ] || return 1
 	elif in_target_groups "$g"; then
-		[ $((m & 0020)) -ne 0 ] && return 0 || return 1
+		[ $((m & 0020)) -ne 0 ] || return 1
+		[ "$t" != directory ] || [ $((m & 0010)) -ne 0 ] || return 1
 	else
-		[ $((m & 0002)) -ne 0 ] && return 0 || return 1
+		[ $((m & 0002)) -ne 0 ] || return 1
+		[ "$t" != directory ] || [ $((m & 0001)) -ne 0 ] || return 1
 	fi
+	return 0
 }
 
 # ------------------------------------------------------------------- sqlite
@@ -319,6 +328,7 @@ named_parent() { # named_parent <task-id> -> sets NP_RESULT to the sha or ""
 write_access_check() { # write_access_check <task-id> <ws-path> <is-worktree>
 	local id="$1" ws="$2" is_wt="$3"
 	local bad=0 file_bad=0 file_total=0 examples=""
+	local dir_bad=0 dir_total=0 dexamples=""
 
 	_wac_path() { # _wac_path <path> <what>
 		can_write "$1" || {
@@ -361,6 +371,25 @@ write_access_check() { # write_access_check <task-id> <ws-path> <is-worktree>
 		emit_finding "L39 $id $file_bad of $file_total workspace files not writable by $AS_USER:$examples"
 		bad=1
 	fi
+	# Nested directory writability (PR #48 review): a file inside a
+	# directory the worker cannot write cannot be created or deleted there
+	# even when the file itself is writable, so directories are counted
+	# too — separately from the file-only count. The workspace root is
+	# already checked above (-mindepth 1), and .git is covered by the
+	# gitdir checks above.
+	while IFS= read -r -d '' dd; do
+		dir_total=$((dir_total + 1))
+		if ! can_write "$dd"; then
+			dir_bad=$((dir_bad + 1))
+			if [ "$dir_bad" -le 3 ]; then
+				dexamples+=" $(stat -c '%U:%G %a' -- "$dd" 2>/dev/null || echo '?') $dd;"
+			fi
+		fi
+	done < <(find "$ws" -mindepth 1 -type d -not -path "$ws/.git" -not -path "$ws/.git/*" -print0 2>/dev/null)
+	if [ "$dir_bad" -gt 0 ]; then
+		emit_finding "L39 $id $dir_bad of $dir_total workspace directories not writable by $AS_USER (directory write needs write+execute):$dexamples"
+		bad=1
+	fi
 	return $bad
 }
 
@@ -399,7 +428,12 @@ is_stale_status() { # is_stale_status <status> -> 0 when the card is finished
 # scan_worktree_dir <path> <task-id> — verdict for one .worktrees/<task-id>.
 scan_worktree_dir() {
 	local p="$1" name="$2" br st st_desc rc clean verdict
-	if ! git -c safe.directory='*' -C "$p" rev-parse --git-dir >/dev/null 2>&1; then
+	# A plain directory under .worktrees has no local .git entry; git
+	# resolves the PARENT checkout from it, and the verdict would then
+	# report the parent's branch as held here — a false L41 with an
+	# invalid removal recommendation (PR #48 review). Require the local
+	# .git entry first, as the active-card check does.
+	if [ ! -e "$p/.git" ] || ! git -c safe.directory='*' -C "$p" rev-parse --git-dir >/dev/null 2>&1; then
 		emit_note "$name directory under .worktrees is not a git worktree: $p"
 		return 0
 	fi

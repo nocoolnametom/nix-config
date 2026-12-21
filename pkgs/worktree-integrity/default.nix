@@ -20,14 +20,15 @@
 #
 # The bin entry is the board-watch adapter: the watch unit's PATH has no git
 # (and the script also wants the sqlite3 CLI or python3, plus findutils), so
-# it puts the runtimeInputs on PATH; it passes --quiet (the script's own
-# flag, which drops the per-card ": ok" verdict lines — those change on every
-# worker commit and would page on noise); and it drops the two "summary:"
-# lines (they change whenever any card starts or finishes). Findings
-# themselves — L31/L36/L39/L41 lines, FAIL verdicts, "note " lines — are
-# stable per condition, which is what the watch's dedupe/ntfy pipeline
-# expects. Run directly (share/), the script prints its full documented
-# output and honours --db/--repo/--known/--as like its --help says.
+# it puts the runtimeInputs on PATH; it passes --quiet; and it forwards ONLY
+# finding and note lines (PR #48 review): the watch treats every output line
+# as an alert key, and the per-card FAIL verdict lines carry a commit count
+# that changes on every worker commit, so they re-alert an unchanged
+# finding — and verdict lines survive known.txt suppression, so accepted
+# findings would keep paging. The script's exit code (0 none / 1 findings /
+# 2 could not run) is kept. Run directly (share/), the script prints its
+# full documented output and honours --db/--repo/--known/--as like its
+# --help says.
 #
 # The adapter also bridges KANBAN_DB to HERMES_KANBAN_DB: both watch units
 # set KANBAN_DB (user mode: hermes-board-watch.nix; system mode:
@@ -53,13 +54,14 @@
 
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "worktree-integrity";
-  version = "1.1";
+  version = "1.2";
 
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
       ./worktree-integrity.sh
       ./test-worktree-integrity.sh
+      ./test-adapter.sh
       ./known.txt
     ];
   };
@@ -108,11 +110,14 @@ stdenvNoCC.mkDerivation (finalAttrs: {
       $out/share/worktree-integrity/known.txt
     install -Dm 0555 worktree-integrity/test-worktree-integrity.sh \
       $out/share/worktree-integrity/test-worktree-integrity.sh
+    install -Dm 0555 worktree-integrity/test-adapter.sh \
+      $out/share/worktree-integrity/test-adapter.sh
 
     # The board-watch adapter (see the header): runtimeInputs on PATH,
-    # KANBAN_DB bridge, --quiet, summary lines dropped. Findings pass
-    # through unchanged, and the script's exit code (0 none / 1 findings /
-    # 2 could not run) is kept.
+    # KANBAN_DB bridge, --quiet, and ONLY finding and note lines forwarded
+    # (verdict lines re-alert on every worker commit and survive known.txt
+    # suppression — PR #48 review). The script's exit code (0 none /
+    # 1 findings / 2 could not run) is kept.
     mkdir -p $out/bin
     cat > $out/bin/worktree-integrity.sh <<EOF
     #!/usr/bin/env bash
@@ -140,7 +145,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     fi
     output=\$("$out/share/worktree-integrity/worktree-integrity.sh" --quiet "\$@")
     rc=\$?
-    printf '%s\n' "\$output" | ${lib.getExe gnugrep} -v '^summary: '
+    printf '%s\n' "\$output" | ${lib.getExe gnugrep} -E '^(L31|L36|L39|L41|branch|workspace|repo|note) '
     exit \$rc
     EOF
     chmod 0555 $out/bin/worktree-integrity.sh
@@ -152,12 +157,14 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     runHook postInstall
   '';
 
-  # The suite against the BUILT script (and the built known.txt): the
+  # The suite against the BUILT script (and the built known.txt), plus the
+  # adapter's output-filter test against the BUILT bin entry: the
   # acceptance bar for the wiring, checked at build time.
   doInstallCheck = true;
   installCheckPhase = ''
     runHook preInstallCheck
     ${bash}/bin/bash $out/share/worktree-integrity/test-worktree-integrity.sh
+    ${bash}/bin/bash $out/share/worktree-integrity/test-adapter.sh "$out/bin/worktree-integrity.sh"
     runHook postInstallCheck
   '';
 

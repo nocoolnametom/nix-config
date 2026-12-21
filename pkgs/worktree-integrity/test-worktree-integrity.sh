@@ -41,6 +41,12 @@
 #   T21  known.txt suppresses an L41 finding                  -> exit 0
 #   T22  blocked card worktree + done card detached HEAD +
 #       non-task-id directory under .worktrees                -> no finding
+#   T23  directory with write but no execute under the workspace
+#       (PR #48 review)                                       -> finding, exit 1
+#   T24  unwritable nested directory under the workspace, files
+#       inside stay writable (PR #48 review)                  -> finding, exit 1
+#   T25  plain directory named like a task id under .worktrees
+#       with no local .git (PR #48 review)                    -> note, not L41
 
 set -uo pipefail
 
@@ -554,6 +560,63 @@ has "t_22aaaaaa blocked branch=hermes/t_22aaaaaa-x clean: ok" &&
 	[ "$RC" -eq 0 ]
 ok=$?
 assert T22 "blocked card + done detached HEAD + non-task-id dir: no finding, exit 0" "$ok"
+
+# --------------------------------------------------------------------- T23
+# PR #48 review: a directory with write but NO execute for the target user
+# is useless — the worker cannot enter it, so cannot create or delete files
+# in it. The workspace root cannot carry this shape (git commands need to
+# traverse it), so a nested directory does; the test runs as the owner, so
+# mode 0600 (owner rw-, no x) stands in for the review's group-write-
+# without-group-execute shape.
+d="$TMP/t23"
+mkdir -p "$d"
+make_origin "$d"
+git -C "$d/work" worktree add -q -b "hermes/t_t23aaaaa-x" "$d/wt23" origin/main
+mkdir "$d/wt23/nested"
+chmod 0600 "$d/wt23/nested"
+make_db "$d/db.sqlite" "t_t23aaaaa" "running" "hermes/t_t23aaaaa-x" "$d/wt23" "worktree"
+run_check "$d/db.sqlite"
+has "L39 t_t23aaaaa" && has "workspace directories not writable by $me" && [ "$RC" -eq 1 ]
+ok=$?
+assert T23 "directory with write but no execute (L39), exit 1" "$ok"
+chmod 0700 "$d/wt23/nested"
+
+# --------------------------------------------------------------------- T24
+# PR #48 review: a workspace with a group-writable 0664 file under a
+# mode-0755 hermes-owned src/ passed L39 although the worker cannot create
+# or delete files in src/. The test runs as the owner, so src/ at 0555
+# stands in for that shape: the file inside stays writable, the directory
+# does not.
+d="$TMP/t24"
+mkdir -p "$d"
+make_origin "$d"
+git -C "$d/work" worktree add -q -b "hermes/t_t24bbbbb-x" "$d/wt24" origin/main
+mkdir -p "$d/wt24/src"
+echo "fixture" >"$d/wt24/src/f.txt"
+chmod 0555 "$d/wt24/src"
+make_db "$d/db.sqlite" "t_t24bbbbb" "running" "hermes/t_t24bbbbb-x" "$d/wt24" "worktree"
+run_check "$d/db.sqlite"
+has "L39 t_t24bbbbb" && has "1 of 1 workspace directories not writable by $me" && [ "$RC" -eq 1 ]
+ok=$?
+assert T24 "unwritable nested directory under workspace (L39), exit 1" "$ok"
+chmod 0755 "$d/wt24/src"
+
+# --------------------------------------------------------------------- T25
+# PR #48 review: an ordinary directory named like a task id under
+# .worktrees (no local .git) passed the stale scan because git resolves the
+# PARENT checkout from it — the verdict then reported the parent's branch
+# as held here: a false L41 with an invalid removal recommendation.
+d="$TMP/t25"
+mkdir -p "$d"
+make_origin "$d"
+mkdir -p "$d/work/.worktrees/t_25cccccc"
+make_db "$d/db.sqlite" "t_25cccccc" "done" "" "" "worktree"
+run_check "$d/db.sqlite" --repo "$d/work"
+has "t_25cccccc directory under .worktrees is not a git worktree" &&
+	hasnt "L41" &&
+	[ "$RC" -eq 0 ]
+ok=$?
+assert T25 "plain dir under .worktrees: note not L41, exit 0" "$ok"
 
 # ------------------------------------------------------------------ summary
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
