@@ -317,6 +317,9 @@ in
       "tom"
       "claude"
     ];
+    # A deploy waits for running cards to finish (30 minutes at most), so it
+    # doesn't restart Hermes under them.
+    deployHold.enable = true;
     # The Index 01 ring profile's own .env (home/tdoggett/common/optional/hermes/profiles/ring.nix)
     profileEnvTemplates.ring = "hermes-ring.env";
     # The Proton inbox profile's .env (home/tdoggett/common/optional/hermes/profiles/mail.nix; only once

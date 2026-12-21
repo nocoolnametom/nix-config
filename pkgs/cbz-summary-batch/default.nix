@@ -18,7 +18,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "cbz-summary-batch";
-  version = "0.2.3";
+  version = "0.2.4";
 
   src = lib.fileset.toSource {
     root = ./.;

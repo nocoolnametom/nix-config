@@ -32,8 +32,9 @@ Exit codes of build-cbz-summary (see its guard.py):
       sidecars, here and in the library, are deleted); its path and the reason are recorded with
       status "flagged", and the magiv stage skips it. Every flag is also added to
       state_dir/flagged.jsonl (date, path, reason), which keeps it after the book is queued again
-  75  low memory: the book stays queued and this run stops with 75 too, for systemd to start
-      it again later
+  75  low memory, or the model server unreachable through every retry: the book stays queued
+      and this run stops with 75 too, for systemd to start it again later (resuming the pages
+      already done)
 Any other failure counts an attempt; after 3 the book is "failed" (in that stage).
 
 Config (TOML):
@@ -60,6 +61,7 @@ Config (TOML):
 import argparse
 import datetime
 import glob
+import hashlib
 import io
 import json
 import os
@@ -262,6 +264,15 @@ def fields(xml):
     return {el.tag: el.text or "" for el in ET.fromstring(xml)}
 
 
+def json_path(state, path):
+    """Where the book's JSON goes: its library path as one file name. A name past the file
+    system's 255 bytes keeps its start and ends in a hash of the whole path instead."""
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", path.strip("/"))
+    if len(name) + len(".json") > 255:
+        name = name[:200] + "-" + hashlib.sha1(path.encode()).hexdigest()[:16]
+    return os.path.join(state, "json", name + ".json")
+
+
 def work_folder(stderr):
     m = re.findall(r"^work folder: (.+)$", stderr, re.M)
     return m[-1] if m else None
@@ -406,7 +417,7 @@ def process(db, remote, mirror, cfg, path):
         return "missing", "no longer on the source"
     local = mirror.book(path)
     os.makedirs(os.path.dirname(local), exist_ok=True)
-    jpath = os.path.join(state, "json", re.sub(r"[^A-Za-z0-9._-]+", "_", path.strip("/")) + ".json")
+    jpath = json_path(state, path)
     os.makedirs(os.path.dirname(jpath), exist_ok=True)
     env = dict(os.environ, XDG_CACHE_HOME=os.path.join(state, "cache"))
     try:
@@ -595,7 +606,7 @@ def main(argv=None):
             status, note = step(db, remote, mirror, cfg, path)
         except SystemExit as e:
             if e.code == EXIT_LOW_MEMORY:
-                log("stopping: build-cbz-summary ran low on memory; the book stays queued")
+                log("stopping: build-cbz-summary ran low on memory or lost the model server; the book stays queued")
                 return EXIT_LOW_MEMORY
             raise
         except (OSError, RuntimeError, subprocess.SubprocessError, zipfile.BadZipFile, tarfile.TarError) as e:

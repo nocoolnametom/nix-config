@@ -521,6 +521,20 @@ in
       };
     };
 
+    deployHold = {
+      enable = lib.mkEnableOption ''
+        holding a comin deploy while a card is running: a deploy that
+        restarts Hermes kills the running cards' workers, and they start over.
+        comin waits for confirmation (its deployConfirmer, "auto"); a timer
+        confirms as soon as no card is running, and comin itself after
+        `maxMinutes` at the latest. Needs comin (hosts/common/optional/services/comin.nix)'';
+      maxMinutes = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 30;
+        description = "The longest a deploy waits for running cards; comin deploys after this whatever the board does.";
+      };
+    };
+
     github = {
       appId = lib.mkOption {
         type = lib.types.nullOr (lib.types.either lib.types.ints.positive lib.types.str);
@@ -1021,6 +1035,45 @@ in
         ]
         ++ lib.optional (cfg.github.appId != null) githubToken;
       }
+
+      # ── Deploy hold: no deploy in the middle of a running card ───────────
+      # Twice on 2026-12-20 a deploy restarted Hermes mid-card and the cards
+      # started over. comin now waits for confirmation (at most maxMinutes),
+      # and this timer gives it as soon as the board has no running card. If
+      # the timer can't read the board, comin's own deadline still deploys.
+      (lib.mkIf cfg.deployHold.enable {
+        services.comin.deployConfirmer = {
+          mode = "auto";
+          autoconfirm_duration = cfg.deployHold.maxMinutes * 60;
+        };
+        systemd.services.hermes-deploy-hold = {
+          description = "Confirm a waiting comin deploy once no Hermes card is running";
+          path = [
+            pkgs.jq
+            pkgs.util-linux
+            config.services.comin.package
+          ];
+          script = ''
+            running=$(runuser -u ${user} -- env HOME=${cfg.stateDir} HERMES_HOME=${hermesHome} \
+              ${lib.getExe' svc.package "hermes"} kanban list --json \
+              | jq '[.[] | select(.status == "running")] | length') || exit 0
+            [ "$running" = 0 ] || exit 0
+            out=$(comin confirmation accept)
+            case $out in
+              *accepted*) echo "$out: no card running" ;;
+            esac
+          '';
+          serviceConfig.Type = "oneshot";
+        };
+        systemd.timers.hermes-deploy-hold = {
+          description = "Check every minute whether a waiting deploy can go ahead";
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnActiveSec = "1min";
+            OnUnitActiveSec = "1min";
+          };
+        };
+      })
 
       # ── Projects: clones the service and agent-worker share ──────────────
       (lib.mkIf (cfg.projects.repos != { }) {

@@ -314,6 +314,14 @@ def main():
     shutil.rmtree(tmp)
 
 
+def test_json_path():
+    """A long library path still makes a valid file name, one per book; a short one is unchanged."""
+    long = "/lib/" + "- Some Author - " + "A Very Long Title " * 8 + "/" + "A Very Long Title " * 8 + "{}.cbz"
+    a, b = batch.json_path("/s", long.format(1)), batch.json_path("/s", long.format(2))
+    assert a != b and all(len(os.path.basename(x).encode()) <= 255 for x in (a, b)), (a, b)
+    assert batch.json_path("/s", "/lib/x/y (1).cbz") == "/s/json/lib_x_y_1_.cbz.json"
+
+
 def test_old_queue_upgrades():
     """A queue from before the stages gains the magiv columns; flagged books are skipped there."""
     tmp = tempfile.mkdtemp(prefix="cbz-summary-batch-test-")
@@ -329,6 +337,7 @@ def test_old_queue_upgrades():
     shutil.rmtree(tmp)
 
 
+test_json_path()
 test_old_queue_upgrades()
 main()
 print("ok")

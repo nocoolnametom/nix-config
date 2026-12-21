@@ -144,6 +144,19 @@ _NLINE = re.compile(r"^NAME\s+(\w+)\s+(.+?)\s+who=(\S+)\s+by=(\S+)\s*(?:\|\s*(.*
 
 PAGE_KINDS = ("story", "cover", "chapter_title", "credits", "ad", "blank", "other")
 
+# Exit code when the model server stays unreachable through every retry of a request (a
+# restart, a reload, the network): the same "resumable, try later" code as guard.py's
+# EXIT_LOW_MEMORY, so cbz-summary-batch keeps the book queued and stops, and the next run
+# resumes from the pages already done. Writing those pages as failed instead finished the book
+# with holes in it.
+EXIT_SERVER_UNREACHABLE = 75
+
+
+def server_unreachable(what):
+    print(f"  the model server did not answer {what} on any try; stopping (exit "
+          f"{EXIT_SERVER_UNREACHABLE}, resumable)", file=sys.stderr)
+    raise SystemExit(EXIT_SERVER_UNREACHABLE)
+
 
 # How many more times a page the model left out of its answer is sent again before it is
 # recorded as unanswered (a later --resume tries it again).
@@ -815,6 +828,7 @@ def render(pages):
 # ---------- story summary (text-only passes over the named screenplay) ----------
 
 def _json_call(args, prompt, max_tokens, what):
+    unreachable = 0
     for attempt in range(3):
         try:
             out, usage, dt = chat(args, [{"role": "system", "content": SUMMARY_SYSTEM},
@@ -824,7 +838,10 @@ def _json_call(args, prompt, max_tokens, what):
             print(f"  bad JSON in {what} (try {attempt + 1}): {e}", file=sys.stderr)
         except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
             print(f"  {what} request failed (try {attempt + 1}): {e!r}", file=sys.stderr)
+            unreachable += 1
             time.sleep(60 * (attempt + 1))
+    if unreachable == 3:
+        server_unreachable(what)
     raise RuntimeError(f"{what} failed")
 
 
@@ -1082,6 +1099,7 @@ def main(argv=None):
                 os.makedirs(os.path.join(args.out, "marked"), exist_ok=True)
                 open(os.path.join(args.out, "marked", f"{page_label(n)}.jpg"), "wb").write(base64.b64decode(b64))
         msgs = window_messages(cast, story, last_panel, batch, compact=args.format == "compact")
+        unreachable = 0
         for attempt in range(4):
             text = ""
             try:
@@ -1097,8 +1115,13 @@ def main(argv=None):
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
                 wait = 60 * (attempt + 1)
                 print(f"  request failed on pages {[b['label'] for b in batch]} (try {attempt + 1}): {e!r}; retrying in {wait}s", file=sys.stderr)
+                unreachable += 1
                 time.sleep(wait)
         else:
+            if unreachable == 4:
+                server_unreachable(f"for pages {[b['label'] for b in batch]}")
+            # Bad answers every time: record the pages as failed and go on (a later --resume
+            # sends them again).
             data = {"pages": [{"page": b["label"], "kind": "other", "panels": [], "error": "unparsed"} for b in batch]}
             usage, dt = {}, 0
         for r in data.get("cast_updates") or []:

@@ -157,4 +157,64 @@ assert scrub_ids("C1 waves.", cast, fake({"text": ""}))[0] == "C1 waves."
 assert page_label("[A] Vol 1.1 - 002 (x3200) [B].png") == "[A] Vol 1.1 - 002 (x3200) [B]"
 assert page_label("ch1/001.png") == "001" and page_label("x/a.b.webp") == "a.b"
 assert len({page_label(f"Vol 1.1 - {k:03d}.png") for k in range(1, 4)}) == 3
+
+# ---------- an unreachable model server stops the book (exit 75), it doesn't finish it ----------
+# Before 2026-12-20 four failed requests wrote the pages as "unparsed" and the book was finished
+# with holes; cbz-summary-batch keeps a book queued on 75 and a later --resume redoes the pages.
+import http.server, io, json, socket, tempfile, threading, time, zipfile  # noqa: E401,E402
+import screenplay  # noqa: E402
+
+def tiny_cbz(path):
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 96), "white").save(buf, "PNG")
+    with zipfile.ZipFile(path, "w") as z:
+        for n in ("001.png", "002.png"):
+            z.writestr(n, buf.getvalue())
+
+def run_book(url, out):
+    cbz = os.path.join(out, "book.cbz")
+    tiny_cbz(cbz)
+    try:
+        screenplay.main([cbz, "--out", os.path.join(out, "w"), "--url", url, "--model", "m",
+                         "--no-synopsis", "--no-merge"])
+        return 0
+    except SystemExit as e:
+        return e.code
+
+def raw_pages(out):
+    with open(os.path.join(out, "w", "pages.raw.jsonl")) as f:
+        return [json.loads(line) for line in f]
+
+real_sleep, time.sleep = time.sleep, lambda s: None  # the retries wait minutes
+try:
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    closed_port = sock.getsockname()[1]
+    sock.close()  # nothing listens there: every request is refused
+    with tempfile.TemporaryDirectory() as out:
+        code = run_book(f"http://127.0.0.1:{closed_port}/api/v1", out)
+        assert code == 75, f"exit {code!r}, pages {raw_pages(out)}"
+        assert not any(p.get("error") for p in raw_pages(out)), raw_pages(out)
+
+    # A server that answers, but never usefully, still records the pages as failed and goes on.
+    class Garbage(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.rfile.read(int(self.headers["Content-Length"]))
+            body = json.dumps({"choices": [{"message": {"content": "no idea"}}], "usage": {}}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        def log_message(self, *a):
+            pass
+    srv = http.server.HTTPServer(("127.0.0.1", 0), Garbage)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    with tempfile.TemporaryDirectory() as out:
+        code = run_book(f"http://127.0.0.1:{srv.server_address[1]}/api/v1", out)
+        srv.shutdown()
+        assert code in (0, None), code
+        assert all(p.get("error") for p in raw_pages(out)), raw_pages(out)
+finally:
+    time.sleep = real_sleep
 print("ok")

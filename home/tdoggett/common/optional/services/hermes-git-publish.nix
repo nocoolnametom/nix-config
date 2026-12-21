@@ -695,9 +695,33 @@ let
                 rc=1
               fi
             done
+          else
+            # Merged: this pull request's follow-up cards that never started
+            # are moot (their branch is merged), so they are archived, and the
+            # retro reads them and turns any comment that is still a real
+            # defect on main into a card (as for #43 on 2026-12-20). Anything
+            # that has run (running, or blocked after a run) holds work and is
+            # left alone, as is everything else under the origin card.
+            for id in $(jq -r '.followups[]?' <<<"$rec"); do
+              status=$(jq -r --arg id "$id" '.[] | select(.id == $id) | .status' <<<"$board")
+              case $status in todo | ready | blocked) ;; *) continue ;; esac
+              runs=$(hermes kanban show "$id" --json 2>/dev/null | jq '.runs // [] | length') || continue
+              [ "$runs" = 0 ] || continue
+              hermes kanban comment "$id" "Not needed: $url was merged before this card ran. hermes-pr-watch archived it; the retro card reads it for anything still worth doing." >/dev/null || true
+              if hermes kanban archive "$id" >/dev/null; then
+                failed+="$id "
+                echo "$slug#$n: merged, archived unstarted follow-up $id ($status)"
+              else
+                echo "$slug#$n: could not archive $id" >&2
+                rc=1
+              fi
+            done
           fi
           if [ -n "$retro" ]; then
             why=""
+            if [ "$outcome" = merged ] && [ -n "$failed" ]; then
+              why="Merged before these follow-up cards ran, so they were archived unrun: $failed. Their bodies hold review comments no card addressed. Read each with kanban_show; for every comment that is still a real defect on main, create one card for it, blocked, routed with the model-routing skill, and name it in your result (Tom decides whether to run it). Leave the comments that no longer apply."
+            fi
             if [ "$outcome" = closed ]; then
               st=0
               unhandled || st=$?
