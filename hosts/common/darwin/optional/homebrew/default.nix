@@ -16,8 +16,6 @@ with lib;
     { name = "litra"; }
     # No current nixpkgs
     { name = "reddix"; }
-    # Local LLM-Fit for Colima
-    { name = "llmfit"; }
     # Crit AI Assistance
     { name = "tomasz-tomczyk/tap/crit"; }
     # macOS calendar query CLI
