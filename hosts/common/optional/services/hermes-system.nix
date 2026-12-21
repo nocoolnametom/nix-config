@@ -523,15 +523,26 @@ in
 
     deployHold = {
       enable = lib.mkEnableOption ''
-        holding a comin deploy while a card is running: a deploy that
-        restarts Hermes kills the running cards' workers, and they start over.
-        comin waits for confirmation (its deployConfirmer, "auto"); a timer
-        confirms as soon as no card is running, and comin itself after
+        holding a comin deploy that would restart Hermes while a card is
+        running: the restart kills the running cards' workers, and they start
+        over. comin waits for confirmation (its deployConfirmer, "auto"); a
+        timer confirms at once when the deploy leaves `units` unchanged,
+        otherwise as soon as no card is running, and comin itself after
         `maxMinutes` at the latest. Needs comin (hosts/common/optional/services/comin.nix)'';
       maxMinutes = lib.mkOption {
         type = lib.types.ints.positive;
         default = 30;
         description = "The longest a deploy waits for running cards; comin deploys after this whatever the board does.";
+      };
+      units = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ "hermes-agent.service" ];
+        description = ''
+          Units whose restart interrupts a running card (the workers run in
+          hermes-agent.service's cgroup). A deploy that leaves all of their
+          unit files unchanged goes ahead at once; only one that would
+          restart one of them waits for the board.
+        '';
       };
     };
 
@@ -1047,25 +1058,29 @@ in
           autoconfirm_duration = cfg.deployHold.maxMinutes * 60;
         };
         systemd.services.hermes-deploy-hold = {
-          description = "Confirm a waiting comin deploy once no Hermes card is running";
+          description = "Confirm a waiting comin deploy once it can't interrupt a Hermes card";
           path = [
+            pkgs.coreutils
             pkgs.jq
-            pkgs.util-linux
             config.services.comin.package
+            (pkgs.writeShellApplication {
+              name = "hermes-cards-running";
+              runtimeInputs = [
+                pkgs.jq
+                pkgs.util-linux
+              ];
+              # setpriv, not runuser: runuser opens a PAM session, two
+              # journal lines every minute.
+              text = ''
+                setpriv --reuid=${user} --regid=${group} --init-groups -- \
+                  env HOME=${cfg.stateDir} HERMES_HOME=${hermesHome} \
+                  ${lib.getExe' svc.package "hermes"} kanban list --json \
+                  | jq '[.[] | select(.status == "running")] | length'
+              '';
+            })
           ];
-          script = ''
-            # setpriv, not runuser: runuser opens a PAM session, two journal
-            # lines every minute.
-            running=$(setpriv --reuid=${user} --regid=${group} --init-groups -- \
-              env HOME=${cfg.stateDir} HERMES_HOME=${hermesHome} \
-              ${lib.getExe' svc.package "hermes"} kanban list --json \
-              | jq '[.[] | select(.status == "running")] | length') || exit 0
-            [ "$running" = 0 ] || exit 0
-            out=$(comin confirmation accept)
-            case $out in
-              *accepted*) echo "$out: no card running" ;;
-            esac
-          '';
+          environment.HOLD_UNITS = lib.concatStringsSep " " cfg.deployHold.units;
+          script = "exec ${pkgs.bash}/bin/bash ${./hermes-deploy-hold.sh}";
           serviceConfig.Type = "oneshot";
         };
         systemd.timers.hermes-deploy-hold = {
