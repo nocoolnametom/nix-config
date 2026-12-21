@@ -1054,7 +1054,10 @@ in
             config.services.comin.package
           ];
           script = ''
-            running=$(runuser -u ${user} -- env HOME=${cfg.stateDir} HERMES_HOME=${hermesHome} \
+            # setpriv, not runuser: runuser opens a PAM session, two journal
+            # lines every minute.
+            running=$(setpriv --reuid=${user} --regid=${group} --init-groups -- \
+              env HOME=${cfg.stateDir} HERMES_HOME=${hermesHome} \
               ${lib.getExe' svc.package "hermes"} kanban list --json \
               | jq '[.[] | select(.status == "running")] | length') || exit 0
             [ "$running" = 0 ] || exit 0
