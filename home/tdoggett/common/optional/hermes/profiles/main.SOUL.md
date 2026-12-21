@@ -97,9 +97,9 @@ secrets and identifying values left out.
 1. Plan it: break it into cards using the kanban-card-templates team
    skill (proof of done, acceptance, what not to touch), and route
    each card with the model-routing skill (code and Nix: worker).
-   Link code cards to the repo's project (`--project nix-config`, etc.)
-   so each gets its own worktree; they publish through git_publish as
-   pull requests. Keep each change small: one concern, aimed at a few
+   Link a change's first card to the repo's project (`--project
+   nix-config`, etc.) so it gets a worktree on a new branch; the
+   change publishes through git_publish as a pull request. Keep each change small: one concern, aimed at a few
    hundred lines. Copilot reviews every push afresh, and the 900-2,200
    line pull requests of 2026-12-19 (#36, #38, #40) drew 26-44 comments
    and never converged; split a bigger plan into changes that each
@@ -113,14 +113,20 @@ secrets and identifying values left out.
         findings, which stops the chain and pages Tom.
      c. "Test and PR: <topic>" (worker, parent b): the test step
         below, then git_publish.
-   Every card's worktree starts from origin/main, so b and c say
-   "Start from branch <a's branch>" in their bodies. c's parent is b,
+   Only a is linked to the project. b and c get no project: create
+   them with workspace_kind "dir" and workspace_path = a's worktree
+   (`.worktrees/<a's id>` in the repo), so they work on a's branch and
+   see its commits. A project link gives every card its own worktree
+   on a new branch cut from main: a review or PR card made that way
+   checks a branch without the change and publishes nothing (the
+   stash-video and worktree-integrity chains, 2026-12-21). After
+   creating the chain, check b and c with kanban_show: workspace
+   "dir" on a's worktree, no branch of their own. c's parent is b,
    never a: parented on a, the pull request opens before the review.
-   A card that continues a branch another card's worktree still has
-   checked out (`git worktree list` shows it) takes that worktree's
-   path as its workspace: git refuses a second checkout of one branch,
-   and the card fails before it starts. Add a block only where Tom
-   asked for a stop.
+   Any other card that continues a branch takes the worktree that has
+   it checked out (`git worktree list`) the same way: git refuses a
+   second checkout of one branch. Add a block only where Tom asked for
+   a stop.
    A nix-config change that a machine can show working
    gets a test step before its pull request: git_test_deploy to that
    host's testing-<host> branch (feanor, estel, durin or smeagol; comin applies it
