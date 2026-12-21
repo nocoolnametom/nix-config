@@ -190,10 +190,17 @@ wait_for_stability() {
 process_files() {
 	local pass=0
 	while true; do
-		# Find finished video files, excluding _unpack directories
-		mapfile -t files < <(find "$INPUT_ROOT" -type f \( -iname '*.mp4' -o -iname '*.mkv' \) \
+		# Find finished video files, excluding _unpack directories and
+		# hidden dirs/files below the root. -mindepth 1 exempts only the
+		# starting directory from the prune: the root must be treated as a
+		# literal pathname, not a find -path glob (a root like .queue[1]
+		# would prune itself, and a root like queue* would exempt its
+		# hidden subdirs from the prune).
+		mapfile -t files < <(find "$INPUT_ROOT" -mindepth 1 \
+			\( -type d -name '.*' \) -prune \
+			-o -type f \( -iname '*.mp4' -o -iname '*.mkv' \) \
 			-not -path "*/$UNPACKING_DIR_NAME/*" \
-			-not -path "*/.*" \
+			! -name '.*' \
 			-print | sort)
 
 		if [[ ${#files[@]} -eq 0 ]]; then

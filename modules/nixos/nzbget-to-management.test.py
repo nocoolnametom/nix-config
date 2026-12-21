@@ -258,6 +258,139 @@ def test_retry_delay_only_after_a_failed_encode():
         assert "Waiting" not in proc.stdout, proc.stdout
 
 
+def test_dot_prefixed_input_root_processed():
+    """(h) A video under an input root that itself sits under a dot-prefixed
+    ancestor is discovered and processed; hidden files, hidden dirs and
+    _unpack dirs under it stay excluded. Regression: the discovery find
+    matched every file against */.* because of the root's own path, so an
+    input root under a dot-prefixed ancestor was never processed."""
+    # Dot-free temp dir: the dot-prefixed ancestor is created by the test
+    # itself, never inherited from TMPDIR.
+    with tempfile.TemporaryDirectory(dir="/tmp") as td:
+        root = Path(td)
+        input_root = root / ".dot" / "td" / "input"
+        input_root.mkdir(parents=True)
+        transcode = root / "transcode"
+        final = root / "finished"
+        transcode.mkdir()
+        final.mkdir()
+        fixture = {
+            "root": root, "input": input_root, "transcode": transcode,
+            "final": final, "registry": root / "transcoded.log",
+        }
+        add_video(fixture, "hhh-dotroot.mp4")
+        # Entries that must stay excluded even under a dot-prefixed root.
+        (input_root / ".hhh-hidden.mp4").write_bytes(b"a video")
+        hidden_dir = input_root / ".hhhidendir"
+        hidden_dir.mkdir()
+        (hidden_dir / "inside.mp4").write_bytes(b"a video")
+        unpack_dir = input_root / "_unpack"
+        unpack_dir.mkdir()
+        (unpack_dir / "partial.mp4").write_bytes(b"a video")
+        proc = run_daemon(SCRIPT, fixture, {})
+        assert proc.returncode == 0, proc.stderr
+        final_names = sorted(p.name for p in final.iterdir())
+        assert final_names == ["hhh-dotroot.webm"], \
+            f"file under a dot-prefixed input root must be processed and nothing else: {final_names}"
+        registry = fixture["registry"].read_text() if fixture["registry"].exists() else ""
+        assert str(input_root / "hhh-dotroot.mp4") in registry, \
+            "processed input must be recorded in the registry"
+        # The excluded entries were not touched.
+        for kept in (
+            input_root / ".hhh-hidden.mp4",
+            hidden_dir / "inside.mp4",
+            unpack_dir / "partial.mp4",
+        ):
+            assert kept.exists(), f"{kept} must stay excluded and untouched"
+
+
+def test_hidden_input_root_with_glob_chars_processed():
+    """(i) A hidden input root whose own name contains glob characters
+    (.queue[1]) is processed: the old discovery guarded the prune with
+    `! -path "$INPUT_ROOT"`, but find -path matches the root against a
+    glob built from its own text, so the brackets matched a single '1'
+    instead of the literal '[1]' in the path and the root pruned itself,
+    discovering none of its videos. -mindepth 1 exempts only the starting
+    directory. Hidden files/dirs and _unpack below it stay excluded."""
+    # Dot-free temp dir: the dot-prefixed root is created by the test
+    # itself, never inherited from TMPDIR.
+    with tempfile.TemporaryDirectory(dir="/tmp") as td:
+        root = Path(td)
+        input_root = root / ".queue[1]"
+        input_root.mkdir()
+        transcode = root / "transcode"
+        final = root / "finished"
+        transcode.mkdir()
+        final.mkdir()
+        fixture = {
+            "root": root, "input": input_root, "transcode": transcode,
+            "final": final, "registry": root / "transcoded.log",
+        }
+        add_video(fixture, "iii-globroot.mp4")
+        # Entries that must stay excluded even under a hidden glob root.
+        (input_root / ".iii-hidden.mp4").write_bytes(b"a video")
+        hidden_dir = input_root / ".iiihiddendir"
+        hidden_dir.mkdir()
+        (hidden_dir / "inside.mp4").write_bytes(b"a video")
+        unpack_dir = input_root / "_unpack"
+        unpack_dir.mkdir()
+        (unpack_dir / "partial.mp4").write_bytes(b"a video")
+        proc = run_daemon(SCRIPT, fixture, {})
+        assert proc.returncode == 0, proc.stderr
+        final_names = sorted(p.name for p in final.iterdir())
+        assert final_names == ["iii-globroot.webm"], \
+            f"video under a hidden glob-char input root must be processed and nothing else: {final_names}"
+        registry = fixture["registry"].read_text() if fixture["registry"].exists() else ""
+        assert str(input_root / "iii-globroot.mp4") in registry, \
+            "processed input must be recorded in the registry"
+        for kept in (
+            input_root / ".iii-hidden.mp4",
+            hidden_dir / "inside.mp4",
+            unpack_dir / "partial.mp4",
+        ):
+            assert kept.exists(), f"{kept} must stay excluded and untouched"
+
+
+def test_glob_char_input_root_does_not_unhide_subdirs():
+    """(j) A non-hidden input root containing glob characters (queue*)
+    still prunes its hidden subdirectories: the old `! -path "$INPUT_ROOT"`
+    guard matched the root's own glob against the hidden dirs' paths and
+    exempted them from the prune, so videos inside them were transcoded
+    even though they should be excluded."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as td:
+        root = Path(td)
+        input_root = root / "queue*"
+        input_root.mkdir()
+        transcode = root / "transcode"
+        final = root / "finished"
+        transcode.mkdir()
+        final.mkdir()
+        fixture = {
+            "root": root, "input": input_root, "transcode": transcode,
+            "final": final, "registry": root / "transcoded.log",
+        }
+        add_video(fixture, "jjj-star.mp4")
+        # Entries that must stay excluded under a glob-char root.
+        (input_root / ".jjj-hidden.mp4").write_bytes(b"a video")
+        hidden_dir = input_root / ".jjjhiddendir"
+        hidden_dir.mkdir()
+        (hidden_dir / "inside.mp4").write_bytes(b"a video")
+        unpack_dir = input_root / "_unpack"
+        unpack_dir.mkdir()
+        (unpack_dir / "partial.mp4").write_bytes(b"a video")
+        proc = run_daemon(SCRIPT, fixture, {})
+        assert proc.returncode == 0, proc.stderr
+        final_names = sorted(p.name for p in final.iterdir())
+        assert final_names == ["jjj-star.webm"], \
+            f"only the root-level video must be processed, hidden dirs stay excluded: {final_names}"
+        for kept in (
+            input_root / ".jjj-hidden.mp4",
+            hidden_dir / "inside.mp4",
+            unpack_dir / "partial.mp4",
+        ):
+            assert kept.exists(), f"{kept} must stay excluded and untouched"
+
+
 def main():
     tests = [
         ("a: file killed N times moved aside/logged, not retried", test_given_up_after_n_failures),
@@ -267,6 +400,9 @@ def main():
         ("e: bound saved on interrupt is enforced, file moved aside without encoding", test_recovery_gives_up_when_bound_already_reached),
         ("f: attempt count is persisted before HandBrake launches", test_attempts_persisted_before_launch),
         ("g: retry delay only after a failed encode that will be retried", test_retry_delay_only_after_a_failed_encode),
+        ("h: input root under a dot-prefixed ancestor processed, hidden/_unpack excluded", test_dot_prefixed_input_root_processed),
+        ("i: hidden input root with glob chars processed, hidden/_unpack excluded", test_hidden_input_root_with_glob_chars_processed),
+        ("j: input root with glob chars does not unhide its subdirs", test_glob_char_input_root_does_not_unhide_subdirs),
     ]
     ok = True
     for desc, fn in tests:
