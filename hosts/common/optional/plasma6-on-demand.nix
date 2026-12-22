@@ -41,7 +41,24 @@ in
   };
 
   environment.sessionVariables.NIXOS_OZONE_WL = lib.mkDefault "1";
-  environment.systemPackages = [ startKde ];
+  environment.systemPackages = [
+    startKde
+    pkgs.unstable.kwi
+  ];
+
+  # Konsole is removed from the built system, not just hidden. Kwi's desktop
+  # file declares X-KDE-Shortcuts=Ctrl+Alt+T, so kglobalacceld picks it up
+  # as the launch shortcut once Konsole's own registration is gone.
+  environment.plasma6.excludePackages = [ pkgs.kdePackages.konsole ];
+
+  # Default terminal for KDE integrations such as Dolphin's "Open Terminal
+  # Here". This host has no plasma-manager config, so the system-wide XDG
+  # default is used; a user's own kdeglobals would take precedence over it.
+  environment.etc."xdg/kdeglobals".text = ''
+    [General]
+    TerminalApplication=kwi
+    TerminalService=org.kde.kwi.desktop
+  '';
 
   # Shown above the console login prompt (not over SSH).
   services.getty.helpLine = lib.mkAfter ''

@@ -1,3 +1,4 @@
+{ pkgs, ... }:
 {
   # Enable the Plasma 5 Desktop Environment.
   services.desktopManager.plasma6.enable = true;
@@ -12,4 +13,11 @@
     enable = true;
     platformTheme = "kde";
   };
+
+  # Kwi is the terminal on Plasma hosts. Konsole is removed from the built
+  # system (not just hidden) via environment.plasma6.excludePackages. Kwi's
+  # desktop file declares X-KDE-Shortcuts=Ctrl+Alt+T, so kglobalacceld picks
+  # it up as the launch shortcut once Konsole's own registration is gone.
+  environment.systemPackages = [ pkgs.unstable.kwi ];
+  environment.plasma6.excludePackages = [ pkgs.kdePackages.konsole ];
 }

@@ -36,7 +36,7 @@ let
         config.General.launchers = [
           "applications:systemsettings.desktop"
           "applications:org.kde.dolphin.desktop"
-          "applications:org.kde.konsole.desktop"
+          "applications:org.kde.kwi.desktop"
           "applications:google-chrome.desktop"
           "applications:firefox.desktop"
           "applications:helium.desktop"
@@ -88,6 +88,13 @@ in
       kdeglobals."WM"."inactiveBackground" = "42,46,50";
       kdeglobals."WM"."inactiveBlend" = "161,169,177";
       kdeglobals."WM"."inactiveForeground" = "161,169,177";
+
+      # Kwi is the default terminal for KDE integrations (Dolphin's "Open
+      # Terminal Here" and friends): the executable, and the desktop-file
+      # service it should launch. Ctrl+Alt+T needs no kglobalshortcutsrc
+      # entry: kwi's own desktop file declares X-KDE-Shortcuts=Ctrl+Alt+T.
+      kdeglobals."General"."TerminalApplication" = "kwi";
+      kdeglobals."General"."TerminalService" = "org.kde.kwi.desktop";
 
       # Monospace font for KDE apps (kdeglobals [Fonts] fixed). Stylix's KDE
       # target writes this key, but Stylix is inactive on this host (its
