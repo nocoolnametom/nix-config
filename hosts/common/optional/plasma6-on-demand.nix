@@ -32,6 +32,14 @@ in
   services.xserver.enable = lib.mkDefault false;
   services.displayManager.enable = lib.mkForce false;
 
+  # Qt applications should use KDE's platform theme rather than qt5ct (see
+  # hosts/common/optional/plasma6.nix for the full rationale); kept explicit
+  # here so both Plasma modules set the same value.
+  qt = {
+    enable = true;
+    platformTheme = "kde";
+  };
+
   environment.sessionVariables.NIXOS_OZONE_WL = lib.mkDefault "1";
   environment.systemPackages = [ startKde ];
 
