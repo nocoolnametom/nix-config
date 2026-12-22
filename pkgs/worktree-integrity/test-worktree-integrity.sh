@@ -59,6 +59,8 @@
 #       (PR #48 review r2)                     -> no L39 finding, exit 0
 #   T31  stale-scan git status must not execute a configured
 #       core.fsmonitor command (PR #48 review r2)   -> hook not run
+#   T32  unwritable objects/pack is NOT a fan-out directory
+#       (PR #48 review r2 follow-up)         -> no L39 finding, exit 0
 
 set -uo pipefail
 
@@ -750,6 +752,26 @@ run_check "$d/db.sqlite" --repo "$d/work"
 [ ! -e "$marker" ] && has "t_31aaaaaa done branch=nix-config/t_31aaaaaa-x clean: FAIL" && [ "$RC" -eq 1 ]
 ok=$?
 assert T31 "stale-scan status does not run core.fsmonitor" "$ok"
+
+# --------------------------------------------------------------------- T32
+# PR #48 review round 2 follow-up: the fan-out check must match the
+# objects/<xx> directories only. objects/pack and objects/info are not
+# fan-out directories and the worker never writes them (packs come from
+# fetch/gc, run as the host user), so an unwritable objects/pack must not
+# produce an L39 finding. (The test runs as the owner, so mode 0555
+# stands in for the hermes-owned shape.)
+d="$TMP/t32"
+mkdir -p "$d"
+make_origin "$d"
+git -C "$d/work" worktree add -q -b "hermes/t_t32ddddd-x" "$d/wt32" origin/main
+mkdir -p "$d/work/.git/objects/pack"
+chmod 0555 "$d/work/.git/objects/pack"
+make_db "$d/db.sqlite" "t_t32ddddd" "running" "hermes/t_t32ddddd-x" "$d/wt32" "worktree"
+run_check "$d/db.sqlite"
+hasnt "L39" && [ "$RC" -eq 0 ]
+ok=$?
+assert T32 "unwritable objects/pack: not a fan-out directory, no L39 finding, exit 0" "$ok"
+chmod 0755 "$d/work/.git/objects/pack"
 
 # ------------------------------------------------------------------ summary
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

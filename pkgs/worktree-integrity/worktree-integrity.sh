@@ -395,11 +395,16 @@ write_access_check() { # write_access_check <task-id> <ws-path> <is-worktree> [<
 			# Existing object fan-out directories (PR #48 review
 			# round 2): a loose object goes into objects/<xx>/, so a
 			# hermes-owned mode-0755 fan-out directory blocks objects
-			# whose hash starts with it. The object files themselves
-			# are immutable and need not be writable; missing fan-out
-			# directories are creatable because objects/ was checked
-			# above. Aggregated like the workspace file count: a
-			# hand-made gitdir fails every fan-out directory at once.
+			# whose hash starts with it. Only the <xx> fan-out
+			# directories are matched: objects/pack and objects/info
+			# are not fan-out directories and the worker never writes
+			# them (packs come from fetch/gc, which run as the host
+			# user), so flagging them would be a false positive. The
+			# object files themselves are immutable and need not be
+			# writable; missing fan-out directories are creatable
+			# because objects/ was checked above. Aggregated like the
+			# workspace file count: a hand-made gitdir fails every
+			# fan-out directory at once.
 			local od od_bad=0 od_total=0 odex=""
 			while IFS= read -r od; do
 				od_total=$((od_total + 1))
@@ -409,7 +414,7 @@ write_access_check() { # write_access_check <task-id> <ws-path> <is-worktree> [<
 						odex+=" $(stat -c '%U:%G %a' -- "$od" 2>/dev/null || echo '?') $od;"
 					fi
 				fi
-			done < <(find "$common/objects" -mindepth 1 -maxdepth 1 -type d 2>/dev/null)
+			done < <(find "$common/objects" -mindepth 1 -maxdepth 1 -type d -name '[0-9a-f][0-9a-f]' 2>/dev/null)
 			if [ "$od_bad" -gt 0 ]; then
 				emit_finding "L39 $id $od_bad of $od_total git object fan-out directories not writable by $AS_USER:$odex"
 				bad=1
