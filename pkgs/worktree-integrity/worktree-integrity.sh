@@ -34,13 +34,14 @@
 #           branch. That is exactly the PR #43 contamination vector (the
 #           dispatcher cuts new branches from the main checkout's HEAD).
 #   5. L39  the workspace, the worktree's gitdir, the shared objects dir,
-#           the workspace's nested directories and the workspace's files
-#           are writable by the user cards run as (--as, default agent-
-#           worker), judged from ownership and mode bits only — no test
-#           write is performed. A directory needs write AND execute
-#           (search): without it the worker cannot enter it, so cannot
-#           create or delete inside it. Reported for every active card
-#           with a workspace, any workspace kind.
+#           the branch's ref-directory hierarchy, the existing object
+#           fan-out directories, the workspace's nested directories and the
+#           workspace's files are writable by the user cards run as (--as,
+#           default agent-worker), judged from ownership and mode bits only
+#           — no test write is performed. A directory needs write AND
+#           execute (search): without it the worker cannot enter it, so
+#           cannot create or delete inside it. Reported for every active
+#           card with a workspace, any workspace kind.
 #   6. L41  stale worktrees — a second pass after the card loop: for every
 #           repo (--repo, repeatable; else inferred from worktree workspaces
 #           recorded in the board), each <repo>/.worktrees/<task-id> whose
@@ -74,9 +75,11 @@
 # Read-only: the database is opened with a mode=ro URI; every git command is
 # a read (rev-parse, merge-base, rev-list, symbolic-ref, log, and
 # status --porcelain with GIT_OPTIONAL_LOCKS=0 so git cannot refresh the
-# index). Nothing is fetched, checked out, written or pushed. origin/main is
-# used as the local ref stands — if the host has not fetched recently, that
-# is the host's state, and the check reports what is on disk.
+# index and core.fsmonitor=false so a worker-writable git config cannot run
+# an fsmonitor command as the check user). Nothing is fetched, checked out,
+# written or pushed. origin/main is used as the local ref stands — if the
+# host has not fetched recently, that is the host's state, and the check
+# reports what is on disk.
 #
 # Run on the host as the Hermes user (a worker sandbox cannot read kanban.db):
 #   nix shell nixpkgs#sqlite -c ./worktree-integrity.sh --db ~/.hermes/kanban.db --repo /path/to/main/checkout
@@ -201,7 +204,10 @@ SQL_ERR=""
 # (0 checked, exit 0 — the live-board bug found 2026-12-21). printf emits
 # the byte; command substitution keeps it (it only strips trailing newlines).
 SEP=$(printf '\x1f')
-db_query() { # db_query <sql> -> stdout; sets SQL_ERR and returns 1 on failure
+db_query() { # db_query <sql> -> stdout; on failure prints the sqlite error
+	# to stderr (every caller runs db_query in a command
+	# substitution, so SQL_ERR never reaches their shell) and
+	# returns 1
 	local sql="$1" out rc
 	if [ "$HAVE_SQLITE3" -eq 1 ]; then
 		out=$(sqlite3 -batch -cmd ".separator $SEP" "file:$DB_PATH?mode=ro" "$sql" 2>&1)
@@ -237,6 +243,12 @@ PY
 		fi
 		SQL_ERR="$SQL_ERR; python3: $out"
 	fi
+	# Emit the accumulated error before failing: callers run db_query in a
+	# command substitution, so SQL_ERR dies in the subshell, and the sqlite
+	# error is captured rather than printed. Without this a corrupt database
+	# or a missing table produces an empty "failed: " detail in the watch
+	# alert (PR #48 review round 2).
+	printf 'worktree-integrity: sqlite query failed: %s\n' "$SQL_ERR" >&2
 	return 1
 }
 
@@ -286,7 +298,7 @@ SQL_STATUSES="${SQL_STATUSES%,}"
 [ -n "$SQL_STATUSES" ] || die "--statuses is empty"
 
 CARDS_SQL="SELECT id, status, COALESCE(branch_name,''), COALESCE(workspace_path,''), COALESCE(workspace_kind,''), replace(COALESCE(title,''), char(10), ' ') FROM tasks WHERE status IN ($SQL_STATUSES) ORDER BY id"
-CARDS=$(db_query "$CARDS_SQL") || die "querying the board database failed: $SQL_ERR"
+CARDS=$(db_query "$CARDS_SQL") || die "querying the board database failed (sqlite error above)"
 
 # ------------------------------------------------------------- repo-level cache
 declare -A REPO_ORIGIN REPO_MAIN REPO_UNPUSHED
@@ -312,7 +324,11 @@ named_parent() { # named_parent <task-id> -> sets NP_RESULT to the sha or ""
 	case "$id" in
 	*[!A-Za-z0-9_]*) return 0 ;; # id not SQL-safe; skip rather than inject
 	esac
-	text=$(db_query "SELECT COALESCE(t.body,'') || char(10) || COALESCE((SELECT group_concat(c.body, char(10)) FROM task_comments c WHERE c.task_id = t.id), '') FROM tasks t WHERE t.id = '$id'") || return 0
+	# A failed lookup must not read as "no parent": a missing table or a
+	# database lock would otherwise let the card pass without its declared
+	# base being checked (PR #48 review round 2). Query failure is exit 2.
+	text=$(db_query "SELECT COALESCE(t.body,'') || char(10) || COALESCE((SELECT group_concat(c.body, char(10)) FROM task_comments c WHERE c.task_id = t.id), '') FROM tasks t WHERE t.id = '$id'") ||
+		die "named parent lookup for task $id failed"
 	shas=$(printf '%s\n' "$text" |
 		grep -oiE '(^|[[:space:]])base:[[:space:]]*(\*{0,2})(origin/main[[:space:]]*@[[:space:]]*)?(\*{0,2})[0-9a-f]{7,40}' |
 		grep -oiE '[0-9a-f]{7,40}$' | sort -u)
@@ -325,7 +341,7 @@ named_parent() { # named_parent <task-id> -> sets NP_RESULT to the sha or ""
 }
 
 # ------------------------------------------------------------------- L39 check
-write_access_check() { # write_access_check <task-id> <ws-path> <is-worktree>
+write_access_check() { # write_access_check <task-id> <ws-path> <is-worktree> [<branch>]
 	local id="$1" ws="$2" is_wt="$3"
 	local bad=0 file_bad=0 file_total=0 examples=""
 	local dir_bad=0 dir_total=0 dexamples=""
@@ -353,11 +369,59 @@ write_access_check() { # write_access_check <task-id> <ws-path> <is-worktree>
 		if [ -n "$common" ]; then
 			_wac_path "$common" "git common dir"
 			_wac_path "$common/objects" "git objects dir"
+			# Branch ref-directory hierarchy (PR #48 review round 2):
+			# committing writes <ref>.lock in the branch ref's
+			# directory, so a writable parent with a hermes-owned
+			# mode-0755 child under refs/heads passes the checks above
+			# but blocks the branch lock. Every existing directory
+			# from refs/heads down to the ref is checked; a missing
+			# level is creatable exactly when the nearest existing
+			# ancestor (the last level checked) is writable. Like the
+			# object files, the ref FILE itself need not be writable —
+			# the lock replaces it.
+			local dname refdir comp
+			if [ -n "${4:-}" ]; then
+				dname=$(dirname "$4")
+				refdir="$common/refs/heads"
+				[ -d "$refdir" ] && _wac_path "$refdir" "git ref directory"
+				if [ "$dname" != "." ]; then
+					while IFS= read -r comp; do
+						refdir="$refdir/$comp"
+						[ -d "$refdir" ] || break
+						_wac_path "$refdir" "git ref directory"
+					done < <(printf '%s\n' "$dname" | tr '/' '\n')
+				fi
+			fi
+			# Existing object fan-out directories (PR #48 review
+			# round 2): a loose object goes into objects/<xx>/, so a
+			# hermes-owned mode-0755 fan-out directory blocks objects
+			# whose hash starts with it. The object files themselves
+			# are immutable and need not be writable; missing fan-out
+			# directories are creatable because objects/ was checked
+			# above. Aggregated like the workspace file count: a
+			# hand-made gitdir fails every fan-out directory at once.
+			local od od_bad=0 od_total=0 odex=""
+			while IFS= read -r od; do
+				od_total=$((od_total + 1))
+				if ! can_write "$od"; then
+					od_bad=$((od_bad + 1))
+					if [ "$od_bad" -le 3 ]; then
+						odex+=" $(stat -c '%U:%G %a' -- "$od" 2>/dev/null || echo '?') $od;"
+					fi
+				fi
+			done < <(find "$common/objects" -mindepth 1 -maxdepth 1 -type d 2>/dev/null)
+			if [ "$od_bad" -gt 0 ]; then
+				emit_finding "L39 $id $od_bad of $od_total git object fan-out directories not writable by $AS_USER:$odex"
+				bad=1
+			fi
 		fi
 	fi
 
 	# File-level writability (the PR #44 shape included 0644 hermes-owned
-	# files): aggregate count with examples, one finding per card.
+	# files): aggregate count with examples, one finding per card. The .git
+	# entry of a linked worktree is a read-only POINTER file to its gitdir;
+	# the worker does not need to modify it to commit (PR #48 review round
+	# 2), so it is excluded alongside its contents.
 	while IFS= read -r -d '' f; do
 		file_total=$((file_total + 1))
 		if ! can_write "$f"; then
@@ -366,7 +430,7 @@ write_access_check() { # write_access_check <task-id> <ws-path> <is-worktree>
 				examples+=" $(stat -c '%U:%G %a' -- "$f" 2>/dev/null || echo '?') $f;"
 			fi
 		fi
-	done < <(find "$ws" -type f -not -path "$ws/.git/*" -print0 2>/dev/null)
+	done < <(find "$ws" -type f -not -path "$ws/.git" -not -path "$ws/.git/*" -print0 2>/dev/null)
 	if [ "$file_bad" -gt 0 ]; then
 		emit_finding "L39 $id $file_bad of $file_total workspace files not writable by $AS_USER:$examples"
 		bad=1
@@ -442,7 +506,7 @@ scan_worktree_dir() {
 	st=$(db_query "SELECT COALESCE(status, '') FROM tasks WHERE id = '$name'")
 	rc=$?
 	if [ $rc -ne 0 ]; then
-		emit_note "$name card status could not be queried ($SQL_ERR); stale-worktree verdict skipped"
+		emit_note "$name card status could not be queried (sqlite error above); stale-worktree verdict skipped"
 		return 0
 	fi
 	if [ -z "$st" ]; then
@@ -450,7 +514,14 @@ scan_worktree_dir() {
 	else
 		st_desc="$st"
 	fi
-	if [ -z "$(GIT_OPTIONAL_LOCKS=0 git -c safe.directory='*' -C "$p" status --porcelain 2>/dev/null)" ]; then
+	# core.fsmonitor=false (PR #48 review round 2): git status can execute
+	# an external fsmonitor command from the repository's git config;
+	# these repositories are writable by agent-worker, so a worker-
+	# controlled core.fsmonitor would run with the check user's access.
+	# GIT_OPTIONAL_LOCKS=0 does not disable it; the -c override wins over
+	# the repository config (verified: a marker-writing fsmonitor runs on
+	# a plain git status and not on this invocation).
+	if [ -z "$(GIT_OPTIONAL_LOCKS=0 git -c safe.directory='*' -c core.fsmonitor=false -C "$p" status --porcelain 2>/dev/null)" ]; then
 		clean="clean"
 	else
 		clean="dirty"
@@ -642,7 +713,7 @@ while IFS=$'\x1f' read -r id status branch ws kind _; do
 
 	# -- check 5: write access (L39) ------------------------------------------
 	if [ "$NO_WRITE_CHECK" -eq 0 ]; then
-		write_access_check "$id" "$WS" 1 || true
+		write_access_check "$id" "$WS" 1 "${BRANCH_NAME:-}" || true
 	fi
 
 	# -- verdict ---------------------------------------------------------------
@@ -677,7 +748,7 @@ if [ "${#REPOS[@]}" -gt 0 ]; then
 	done
 else
 	WT_PATHS=$(db_query "SELECT DISTINCT COALESCE(workspace_path, '') FROM tasks WHERE workspace_kind = 'worktree' AND COALESCE(workspace_path, '') != '' ORDER BY workspace_path") ||
-		die "querying the board database failed: $SQL_ERR"
+		die "querying the board database failed (sqlite error above)"
 	while IFS= read -r wp; do
 		[ -n "$wp" ] || continue
 		[ -e "$wp" ] || continue

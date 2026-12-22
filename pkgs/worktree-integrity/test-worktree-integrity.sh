@@ -47,6 +47,18 @@
 #       inside stay writable (PR #48 review)                  -> finding, exit 1
 #   T25  plain directory named like a task id under .worktrees
 #       with no local .git (PR #48 review)                    -> note, not L41
+#   T26  parent lookup query fails (no task_comments table)
+#       (PR #48 review r2)                           -> exit 2, not green
+#   T27  corrupt database: the sqlite error detail must reach
+#       the alert (PR #48 review r2)                       -> exit 2
+#   T28  unwritable branch ref directory under refs/heads
+#       (PR #48 review r2)                                  -> finding, exit 1
+#   T29  unwritable existing object fan-out directory
+#       (PR #48 review r2)                                  -> finding, exit 1
+#   T30  read-only .git pointer file of a linked worktree
+#       (PR #48 review r2)                     -> no L39 finding, exit 0
+#   T31  stale-scan git status must not execute a configured
+#       core.fsmonitor command (PR #48 review r2)   -> hook not run
 
 set -uo pipefail
 
@@ -617,6 +629,127 @@ has "t_25cccccc directory under .worktrees is not a git worktree" &&
 	[ "$RC" -eq 0 ]
 ok=$?
 assert T25 "plain dir under .worktrees: note not L41, exit 0" "$ok"
+
+# --------------------------------------------------------------------- T26
+# PR #48 review round 2: a failed parent lookup returned success with
+# NP_RESULT empty, so a card passed without its declared base being
+# checked (missing task_comments table, database lock). Query failure
+# must be exit 2, never green. Here the db has the tasks table but no
+# task_comments table, and the card declares a base.
+d="$TMP/t26"
+mkdir -p "$d"
+make_origin "$d"
+D=$(sha "$d/work" origin/main)
+git -C "$d/work" worktree add -q -b "hermes/t_t26aaaaa-x" "$d/wt26" origin/main
+python3 - "$d/db.sqlite" "$D" <<'PY'
+import sqlite3, sys
+db, dsha = sys.argv[1:3]
+con = sqlite3.connect(db)
+con.executescript("""
+CREATE TABLE tasks (
+    id TEXT PRIMARY KEY, title TEXT DEFAULT '', body TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'todo', workspace_kind TEXT NOT NULL DEFAULT 'scratch',
+    workspace_path TEXT NOT NULL DEFAULT '', branch_name TEXT NOT NULL DEFAULT ''
+);
+""")
+con.execute("INSERT INTO tasks (id, status, branch_name, workspace_path, workspace_kind, body) VALUES (?,?,?,?,?,?)",
+            ("t_t26aaaaa", "running", "hermes/t_t26aaaaa-x", sys.argv[1].replace("db.sqlite", "wt26"), "worktree", "base: " + dsha))
+con.commit()
+PY
+run_check "$d/db.sqlite"
+has "named parent lookup for task t_t26aaaaa failed" && has "no such table" && [ "$RC" -eq 2 ]
+ok=$?
+assert T26 "failed parent lookup (missing table) is exit 2, not green" "$ok"
+
+# --------------------------------------------------------------------- T27
+# PR #48 review round 2: every caller runs db_query in a command
+# substitution, so SQL_ERR never reached the caller's shell, and the
+# sqlite error was captured rather than printed: a corrupt database
+# produced "querying the board database failed: " with no detail. The
+# error must reach stderr (2>&1 captures it here).
+d="$TMP/t27"
+mkdir -p "$d"
+make_origin "$d"
+head -c 512 /dev/urandom >"$d/db.sqlite"
+run_check "$d/db.sqlite"
+has "querying the board database failed" && has "not a database" && [ "$RC" -eq 2 ]
+ok=$?
+assert T27 "corrupt database: sqlite error detail visible, exit 2" "$ok"
+
+# --------------------------------------------------------------------- T28
+# PR #48 review round 2: a writable common dir with a hermes-owned
+# mode-0755 refs/heads/<prefix> passed L39 although the worker cannot
+# create the branch lock there. The test runs as the owner, so mode
+# 0555 stands in for that shape.
+d="$TMP/t28"
+mkdir -p "$d"
+make_origin "$d"
+git -C "$d/work" worktree add -q -b "hermes/t_t28aaaaa-x" "$d/wt28" origin/main
+# the worktree's common dir is the clone's .git (worktree add ran there)
+chmod 0555 "$d/work/.git/refs/heads/hermes"
+make_db "$d/db.sqlite" "t_t28aaaaa" "running" "hermes/t_t28aaaaa-x" "$d/wt28" "worktree"
+run_check "$d/db.sqlite"
+has "L39 t_t28aaaaa git ref directory not writable by $me" && has "refs/heads/hermes" && [ "$RC" -eq 1 ]
+ok=$?
+assert T28 "unwritable branch ref directory (L39), exit 1" "$ok"
+chmod 0755 "$d/work/.git/refs/heads/hermes"
+
+# --------------------------------------------------------------------- T29
+# PR #48 review round 2: an existing objects/<xx> fan-out directory not
+# writable by the worker blocks loose objects whose hash starts with
+# it, although the top-level objects dir passes.
+d="$TMP/t29"
+mkdir -p "$d"
+make_origin "$d"
+git -C "$d/work" worktree add -q -b "hermes/t_t29bbbbb-x" "$d/wt29" origin/main
+# the worktree's common dir is the clone's .git (worktree add ran there)
+mkdir -p "$d/work/.git/objects/ab"
+chmod 0555 "$d/work/.git/objects/ab"
+make_db "$d/db.sqlite" "t_t29bbbbb" "running" "hermes/t_t29bbbbb-x" "$d/wt29" "worktree"
+run_check "$d/db.sqlite"
+has "git object fan-out directories not writable by $me" && has "objects/ab" && [ "$RC" -eq 1 ]
+ok=$?
+assert T29 "unwritable object fan-out directory (L39), exit 1" "$ok"
+chmod 0755 "$d/work/.git/objects/ab"
+
+# --------------------------------------------------------------------- T30
+# PR #48 review round 2: a linked worktree's .git FILE is a read-only
+# pointer to its gitdir; the worker does not need to modify it to
+# commit. A hermes-owned mode-0644 pointer must not produce an L39
+# finding when everything mutable is writable. (The test runs as the
+# owner, so mode 0444 stands in for that shape.)
+d="$TMP/t30"
+mkdir -p "$d"
+make_origin "$d"
+git -C "$d/work" worktree add -q -b "hermes/t_t30ccccc-x" "$d/wt30" origin/main
+chmod 0444 "$d/wt30/.git"
+make_db "$d/db.sqlite" "t_t30ccccc" "running" "hermes/t_t30ccccc-x" "$d/wt30" "worktree"
+run_check "$d/db.sqlite"
+hasnt "L39" && [ "$RC" -eq 0 ]
+ok=$?
+assert T30 "read-only .git pointer: no L39 finding, exit 0" "$ok"
+chmod 0644 "$d/wt30/.git"
+
+# --------------------------------------------------------------------- T31
+# PR #48 review round 2: git status can execute a worker-configured
+# core.fsmonitor command with the check user's privileges;
+# GIT_OPTIONAL_LOCKS=0 does not disable it. The stale scan's status
+# invocation must override it. The fake hook appends to a marker;
+# after the fix the marker must not exist, and the scan verdict must
+# still be produced.
+d="$TMP/t31"
+mkdir -p "$d"
+make_origin "$d"
+git -C "$d/work" worktree add -q -b "nix-config/t_31aaaaaa-x" "$d/work/.worktrees/t_31aaaaaa" origin/main
+marker="$d/fsmonitor-ran"
+printf '#!/usr/bin/env bash\necho ran >> "%s"\n' "$marker" >"$d/fake-fsmonitor.sh"
+chmod +x "$d/fake-fsmonitor.sh"
+git -C "$d/work" config core.fsmonitor "$d/fake-fsmonitor.sh"
+make_db "$d/db.sqlite" "t_31aaaaaa" "done" "nix-config/t_31aaaaaa-x" "$d/work/.worktrees/t_31aaaaaa" "worktree"
+run_check "$d/db.sqlite" --repo "$d/work"
+[ ! -e "$marker" ] && has "t_31aaaaaa done branch=nix-config/t_31aaaaaa-x clean: FAIL" && [ "$RC" -eq 1 ]
+ok=$?
+assert T31 "stale-scan status does not run core.fsmonitor" "$ok"
 
 # ------------------------------------------------------------------ summary
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
