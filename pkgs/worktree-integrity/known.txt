@@ -1,0 +1,5 @@
+# worktree-integrity known findings — EMPTY baseline: no suppressions.
+#
+# One exact output line per accepted finding (# comments and blank lines
+# ignored). Add a line only with a reason in the card or retro that accepted
+# it; findings are triaged by the main profile, which decides what lands here.
