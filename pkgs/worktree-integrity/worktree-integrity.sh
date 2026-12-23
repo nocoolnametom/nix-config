@@ -55,7 +55,7 @@
 #   - one verdict line per checked card: id, status, branch, base, commit
 #     count, ok/FAIL (--quiet suppresses ok lines);
 #   - one verdict line per scanned worktree: id, card status (or no-card),
-#     branch held, clean/dirty, ok/FAIL;
+#     branch held, ok/FAIL;
 #   - notes (never affect the exit code) are prefixed "note ";
 #   - exit 0 = no findings, 1 = findings, 2 = could not run (unreadable db,
 #     missing sqlite3/python3, unknown --as user). A check that cannot run
@@ -73,13 +73,14 @@
 # is skipped with a note (it never fails silently green).
 #
 # Read-only: the database is opened with a mode=ro URI; every git command is
-# a read (rev-parse, merge-base, rev-list, symbolic-ref, log, and
-# status --porcelain with GIT_OPTIONAL_LOCKS=0 so git cannot refresh the
-# index and core.fsmonitor=false so a worker-writable git config cannot run
-# an fsmonitor command as the check user). Nothing is fetched, checked out,
-# written or pushed. origin/main is used as the local ref stands — if the
-# host has not fetched recently, that is the host's state, and the check
-# reports what is on disk.
+# a read (rev-parse, merge-base, rev-list, symbolic-ref, log). No content
+# inspection runs: git status on a worker-writable repository can execute
+# worker-configured filter.<name>.clean / filter.<name>.process /
+# core.fsmonitor commands with the check user's privileges (PR #48 review
+# round 3), and the L41 verdict only needs the branch name. Nothing is
+# fetched, checked out, written or pushed. origin/main is used as the local
+# ref stands — if the host has not fetched recently, that is the host's
+# state, and the check reports what is on disk.
 #
 # Run on the host as the Hermes user (a worker sandbox cannot read kanban.db):
 #   nix shell nixpkgs#sqlite -c ./worktree-integrity.sh --db ~/.hermes/kanban.db --repo /path/to/main/checkout
@@ -87,7 +88,7 @@
 
 set -uo pipefail
 
-VERSION="1.2 (2026-12-21)"
+VERSION="1.3 (2026-12-22)"
 DB_PATH="${HERMES_KANBAN_DB:-$HOME/.hermes/kanban.db}"
 KNOWN_FILE=""
 REPOS=()
@@ -468,8 +469,9 @@ write_access_check() { # write_access_check <task-id> <ws-path> <is-worktree> [<
 # needs that branch deadlocks at spawn: git worktree add refuses to check
 # out a branch already checked out elsewhere (t_8762c27f, runs 887-888,
 # 2026-12-21; recovered by t_a9bd889c removing .worktrees/t_2c4867c5).
-# This pass is read-only: rev-parse, symbolic-ref, and status --porcelain
-# with GIT_OPTIONAL_LOCKS=0 (git status may otherwise rewrite the index).
+# This pass is read-only: rev-parse and symbolic-ref. No git status: on a
+# worker-writable repository it can run worker-configured filter/fsmonitor
+# commands as the check user (PR #48 review round 3).
 
 STALE_STATUSES=('done' 'archived')
 STALE_DIRS=0
@@ -496,7 +498,7 @@ is_stale_status() { # is_stale_status <status> -> 0 when the card is finished
 
 # scan_worktree_dir <path> <task-id> — verdict for one .worktrees/<task-id>.
 scan_worktree_dir() {
-	local p="$1" name="$2" br st st_desc rc clean verdict
+	local p="$1" name="$2" br st st_desc rc verdict
 	# A plain directory under .worktrees has no local .git entry; git
 	# resolves the PARENT checkout from it, and the verdict would then
 	# report the parent's branch as held here — a false L41 with an
@@ -511,35 +513,33 @@ scan_worktree_dir() {
 	st=$(db_query "SELECT COALESCE(status, '') FROM tasks WHERE id = '$name'")
 	rc=$?
 	if [ $rc -ne 0 ]; then
-		emit_note "$name card status could not be queried (sqlite error above); stale-worktree verdict skipped"
-		return 0
+		# A failed status query must not read as "not stale": the
+		# worktree's staleness is unknown, and a check that cannot run
+		# must never report green. Exit 2, like every other db query
+		# failure (PR #48 review round 3).
+		die "card status query for $name failed (sqlite error above); cannot determine staleness"
 	fi
 	if [ -z "$st" ]; then
 		st_desc="no-card"
 	else
 		st_desc="$st"
 	fi
-	# core.fsmonitor=false (PR #48 review round 2): git status can execute
-	# an external fsmonitor command from the repository's git config;
-	# these repositories are writable by agent-worker, so a worker-
-	# controlled core.fsmonitor would run with the check user's access.
-	# GIT_OPTIONAL_LOCKS=0 does not disable it; the -c override wins over
-	# the repository config (verified: a marker-writing fsmonitor runs on
-	# a plain git status and not on this invocation).
-	if [ -z "$(GIT_OPTIONAL_LOCKS=0 git -c safe.directory='*' -c core.fsmonitor=false -C "$p" status --porcelain 2>/dev/null)" ]; then
-		clean="clean"
-	else
-		clean="dirty"
-	fi
+	# No content inspection (PR #48 review round 3): git status on a
+	# worker-writable repository can run worker-configured
+	# filter.<name>.clean / filter.<name>.process / core.fsmonitor
+	# commands with the check user's privileges — safe.directory='*'
+	# makes the repository config apply, and round 2's
+	# core.fsmonitor=false closed only that one config key. The L41
+	# verdict only needs the branch name, so no git status runs.
 	verdict="ok"
 	if [ -n "$br" ] && { is_stale_status "$st_desc" || [ "$st_desc" = "no-card" ]; }; then
-		emit_finding "L41 $name stale worktree still holds branch $br: $p (card $st_desc, worktree $clean) — remove with 'git worktree remove $p' once no card needs the branch"
+		emit_finding "L41 $name stale worktree still holds branch $br: $p (card $st_desc) — remove with 'git worktree remove $p' once no card needs the branch"
 		verdict="FAIL"
 	elif [ -z "$br" ] && { is_stale_status "$st_desc" || [ "$st_desc" = "no-card" ]; }; then
 		emit_note "$name card $st_desc but HEAD is detached: no branch held, no stale-worktree finding"
 	fi
 	if [ "$verdict" = "FAIL" ] || [ "$QUIET" -eq 0 ]; then
-		printf '%s %s branch=%s %s: %s\n' "$name" "$st_desc" "${br:--}" "$clean" "$verdict"
+		printf '%s %s branch=%s: %s\n' "$name" "$st_desc" "${br:--}" "$verdict"
 	fi
 	return 0
 }

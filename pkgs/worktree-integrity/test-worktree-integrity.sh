@@ -36,7 +36,7 @@
 #   T17  L41 worktree whose card row is missing (no-card)     -> finding
 #   T17b no repo to scan (no --repo, nothing recorded)        -> skip note
 #   T18  L41 active card's clean worktree                     -> ok, exit 0
-#   T19  L41 done card's dirty worktree                       -> finding (dirty)
+#   T19  L41 done card's dirty worktree                       -> finding
 #   T20  L41 repo inferred from recorded workspaces (no --repo) -> finding
 #   T21  known.txt suppresses an L41 finding                  -> exit 0
 #   T22  blocked card worktree + done card detached HEAD +
@@ -57,10 +57,12 @@
 #       (PR #48 review r2)                                  -> finding, exit 1
 #   T30  read-only .git pointer file of a linked worktree
 #       (PR #48 review r2)                     -> no L39 finding, exit 0
-#   T31  stale-scan git status must not execute a configured
-#       core.fsmonitor command (PR #48 review r2)   -> hook not run
+#   T31  stale scan runs no git status, so a configured
+#        core.fsmonitor command cannot run (PR #48 r2/r3)  -> hook not run
 #   T32  unwritable objects/pack is NOT a fan-out directory
 #       (PR #48 review r2 follow-up)         -> no L39 finding, exit 0
+#   T33  stale-pass card-status query fails  -> exit 2, not
+#       green (PR #48 review r3)
 
 set -uo pipefail
 
@@ -80,6 +82,10 @@ cleanup() {
 trap cleanup EXIT
 
 me=$(id -un)
+
+# Absolute bash path for the shebang of files the tests generate: the Nix
+# build sandbox has no /usr/bin/env (PR #48 review round 3).
+BASH_BIN=$(command -v bash)
 
 # ------------------------------------------------------------------ helpers
 # make_origin <dir> -> creates bare origin.git + clone "work" with commit A,
@@ -452,8 +458,8 @@ git -C "$d/work" worktree add -q -b "nix-config/t_15aaaaaa-x" "$d/work/.worktree
 make_db "$d/db.sqlite" "t_15aaaaaa" "done" "nix-config/t_15aaaaaa-x" "$d/work/.worktrees/t_15aaaaaa" "worktree"
 run_check "$d/db.sqlite" --repo "$d/work"
 has "L41 t_15aaaaaa stale worktree still holds branch nix-config/t_15aaaaaa-x" &&
-	has "(card done, worktree clean)" &&
-	has "t_15aaaaaa done branch=nix-config/t_15aaaaaa-x clean: FAIL" &&
+	has "(card done)" &&
+	has "t_15aaaaaa done branch=nix-config/t_15aaaaaa-x: FAIL" &&
 	has "checked 0 active worktree card" &&
 	[ "$RC" -eq 1 ]
 ok=$?
@@ -466,7 +472,7 @@ make_origin "$d"
 git -C "$d/work" worktree add -q -b "nix-config/t_16bbbbbb-x" "$d/work/.worktrees/t_16bbbbbb" origin/main
 make_db "$d/db.sqlite" "t_16bbbbbb" "archived" "nix-config/t_16bbbbbb-x" "$d/work/.worktrees/t_16bbbbbb" "worktree"
 run_check "$d/db.sqlite" --repo "$d/work"
-has "L41 t_16bbbbbb" && has "(card archived, worktree clean)" && [ "$RC" -eq 1 ]
+has "L41 t_16bbbbbb" && has "(card archived)" && [ "$RC" -eq 1 ]
 ok=$?
 assert T16 "archived card's worktree, exit 1" "$ok"
 
@@ -478,8 +484,8 @@ make_origin "$d"
 git -C "$d/work" worktree add -q -b "nix-config/t_17cccccc-x" "$d/work/.worktrees/t_17cccccc" origin/main
 make_db "$d/db.sqlite" "t_t17zzzzz" "running" "" "$d/cleanws" "dir"
 run_check "$d/db.sqlite" --repo "$d/work"
-has "L41 t_17cccccc" && has "(card no-card, worktree clean)" &&
-	has "t_17cccccc no-card branch=nix-config/t_17cccccc-x clean: FAIL" && [ "$RC" -eq 1 ]
+has "L41 t_17cccccc" && has "(card no-card)" &&
+	has "t_17cccccc no-card branch=nix-config/t_17cccccc-x: FAIL" && [ "$RC" -eq 1 ]
 ok=$?
 assert T17 "worktree whose card row is missing, exit 1" "$ok"
 
@@ -502,12 +508,17 @@ make_origin "$d"
 git -C "$d/work" worktree add -q -b "hermes/t_18dddddd-x" "$d/work/.worktrees/t_18dddddd" origin/main
 make_db "$d/db.sqlite" "t_18dddddd" "running" "hermes/t_18dddddd-x" "$d/work/.worktrees/t_18dddddd" "worktree"
 run_check "$d/db.sqlite" --repo "$d/work"
-has "t_18dddddd running branch=hermes/t_18dddddd-x clean: ok" &&
+has "t_18dddddd running branch=hermes/t_18dddddd-x: ok" &&
 	has "checked 1 active worktree card" && hasnt "L41" && [ "$RC" -eq 0 ]
 ok=$?
 assert T18 "active card's clean worktree: ok verdict, exit 0" "$ok"
 
 # --------------------------------------------------------------------- T19
+# The stale scan inspects no content (PR #48 review round 3 removed the
+# git status run: it can execute worker-configured filter/fsmonitor
+# commands as the check user), so a dirty worktree is not described as
+# dirty — but a done card's worktree still holding its branch is a
+# finding either way.
 d="$TMP/t19"
 mkdir -p "$d"
 make_origin "$d"
@@ -515,9 +526,9 @@ git -C "$d/work" worktree add -q -b "nix-config/t_19cccccc-x" "$d/work/.worktree
 echo "uncommitted draft" >"$d/work/.worktrees/t_19cccccc/draft.txt"
 make_db "$d/db.sqlite" "t_19cccccc" "done" "nix-config/t_19cccccc-x" "$d/work/.worktrees/t_19cccccc" "worktree"
 run_check "$d/db.sqlite" --repo "$d/work"
-has "L41 t_19cccccc" && has "(card done, worktree dirty)" && [ "$RC" -eq 1 ]
+has "L41 t_19cccccc" && has "t_19cccccc done branch=nix-config/t_19cccccc-x: FAIL" && [ "$RC" -eq 1 ]
 ok=$?
-assert T19 "done card's dirty worktree still flagged, exit 1" "$ok"
+assert T19 "done card's dirty worktree still flagged (content not inspected), exit 1" "$ok"
 
 # --------------------------------------------------------------------- T20
 # No --repo: the repo is inferred from worktree workspaces recorded in the
@@ -530,7 +541,7 @@ git -C "$d/work" worktree add -q -b "nix-config/t_20eeeeee-x" "$d/work/.worktree
 make_db "$d/db.sqlite" "t_20dddddd" "running" "hermes/t_20dddddd-x" "$d/work/.worktrees/t_20dddddd" "worktree"
 add_card "$d/db.sqlite" "t_20eeeeee" "done" "nix-config/t_20eeeeee-x" "$d/work/.worktrees/t_20eeeeee" "worktree"
 run_check "$d/db.sqlite"
-has "L41 t_20eeeeee" && has "(card done, worktree clean)" &&
+has "L41 t_20eeeeee" && has "(card done)" &&
 	has "checked 1 active worktree card" && hasnt "stale-worktree check skipped" &&
 	[ "$RC" -eq 1 ]
 ok=$?
@@ -568,8 +579,8 @@ git -C "$d/work" worktree add -q -b "manual/wt" "$d/work/.worktrees/manual-wt" o
 make_db "$d/db.sqlite" "t_22aaaaaa" "blocked" "hermes/t_22aaaaaa-x" "$d/work/.worktrees/t_22aaaaaa" "worktree"
 add_card "$d/db.sqlite" "t_22bbbbbb" "done" "" "$d/work/.worktrees/t_22bbbbbb" "worktree"
 run_check "$d/db.sqlite" --repo "$d/work"
-has "t_22aaaaaa blocked branch=hermes/t_22aaaaaa-x clean: ok" &&
-	has "t_22bbbbbb done branch=- clean: ok" &&
+has "t_22aaaaaa blocked branch=hermes/t_22aaaaaa-x: ok" &&
+	has "t_22bbbbbb done branch=-: ok" &&
 	has "HEAD is detached" && hasnt "L41" && hasnt "manual-wt" &&
 	[ "$RC" -eq 0 ]
 ok=$?
@@ -733,25 +744,34 @@ assert T30 "read-only .git pointer: no L39 finding, exit 0" "$ok"
 chmod 0644 "$d/wt30/.git"
 
 # --------------------------------------------------------------------- T31
-# PR #48 review round 2: git status can execute a worker-configured
-# core.fsmonitor command with the check user's privileges;
-# GIT_OPTIONAL_LOCKS=0 does not disable it. The stale scan's status
-# invocation must override it. The fake hook appends to a marker;
-# after the fix the marker must not exist, and the scan verdict must
-# still be produced.
+# PR #48 review rounds 2/3: git status can execute worker-configured
+# commands (core.fsmonitor, filter.<name>.clean) with the check user's
+# privileges, so the stale scan runs no git status at all; a configured
+# fsmonitor must never run. The fake hook appends to a marker; the marker
+# must not exist, and the scan verdict must still be produced. The hook's
+# shebang uses the absolute bash path: /usr/bin/env does not exist inside
+# the Nix build sandbox, and a hook that cannot start would let this test
+# pass vacuously (PR #48 review round 3) — so it is first proven runnable
+# directly; if it cannot run here, the test is skipped, not passed.
 d="$TMP/t31"
 mkdir -p "$d"
 make_origin "$d"
 git -C "$d/work" worktree add -q -b "nix-config/t_31aaaaaa-x" "$d/work/.worktrees/t_31aaaaaa" origin/main
 marker="$d/fsmonitor-ran"
-printf '#!/usr/bin/env bash\necho ran >> "%s"\n' "$marker" >"$d/fake-fsmonitor.sh"
+printf '#!%s\necho ran >> "%s"\n' "$BASH_BIN" "$marker" >"$d/fake-fsmonitor.sh"
 chmod +x "$d/fake-fsmonitor.sh"
-git -C "$d/work" config core.fsmonitor "$d/fake-fsmonitor.sh"
-make_db "$d/db.sqlite" "t_31aaaaaa" "done" "nix-config/t_31aaaaaa-x" "$d/work/.worktrees/t_31aaaaaa" "worktree"
-run_check "$d/db.sqlite" --repo "$d/work"
-[ ! -e "$marker" ] && has "t_31aaaaaa done branch=nix-config/t_31aaaaaa-x clean: FAIL" && [ "$RC" -eq 1 ]
-ok=$?
-assert T31 "stale-scan status does not run core.fsmonitor" "$ok"
+"$d/fake-fsmonitor.sh"
+if [ ! -e "$marker" ]; then
+	printf 'SKIP T31 (the generated hook could not run here; the fsmonitor path cannot be exercised)\n'
+else
+	rm -f "$marker"
+	git -C "$d/work" config core.fsmonitor "$d/fake-fsmonitor.sh"
+	make_db "$d/db.sqlite" "t_31aaaaaa" "done" "nix-config/t_31aaaaaa-x" "$d/work/.worktrees/t_31aaaaaa" "worktree"
+	run_check "$d/db.sqlite" --repo "$d/work"
+	[ ! -e "$marker" ] && has "t_31aaaaaa done branch=nix-config/t_31aaaaaa-x: FAIL" && [ "$RC" -eq 1 ]
+	ok=$?
+	assert T31 "stale scan runs no git status: core.fsmonitor never runs" "$ok"
+fi
 
 # --------------------------------------------------------------------- T32
 # PR #48 review round 2 follow-up: the fan-out check must match the
@@ -772,6 +792,63 @@ hasnt "L39" && [ "$RC" -eq 0 ]
 ok=$?
 assert T32 "unwritable objects/pack: not a fan-out directory, no L39 finding, exit 0" "$ok"
 chmod 0755 "$d/work/.git/objects/pack"
+
+# --------------------------------------------------------------------- T33
+# PR #48 review round 3: a failed card-status query in the stale pass
+# emitted a note and skipped the worktree; with no other findings the
+# script then exited 0 without knowing whether the worktree is stale. A
+# db query failure must be exit 2, like every other one. The fake sqlite3
+# below passes every query through except the per-worktree status query
+# (the python3 fallback is blocked the same way), so the stale pass hits
+# the failure path deterministically.
+if command -v sqlite3 >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+	d="$TMP/t33"
+	mkdir -p "$d"
+	make_origin "$d"
+	git -C "$d/work" worktree add -q -b "nix-config/t_33aaaaaa-x" "$d/work/.worktrees/t_33aaaaaa" origin/main
+	make_db "$d/db.sqlite" "t_33aaaaaa" "done" "nix-config/t_33aaaaaa-x" "$d/work/.worktrees/t_33aaaaaa" "worktree"
+	real_sqlite3=$(command -v sqlite3)
+	real_python3=$(command -v python3)
+	fakebin="$TMP/t33bin"
+	mkdir -p "$fakebin"
+	t33_skip=0
+	for t in bash git id stat find grep sed dirname basename; do
+		p=$(command -v "$t") || {
+			printf 'SKIP T33 (needed tool %s not on PATH)\n' "$t"
+			t33_skip=1
+			break
+		}
+		ln -s "$p" "$fakebin/$t"
+	done
+	if [ "$t33_skip" -eq 0 ]; then
+		cat >"$fakebin/sqlite3" <<EOF
+#!$BASH_BIN
+for a in "\$@"; do
+	case "\$a" in
+	*"WHERE id ="*) exit 1 ;;
+	esac
+done
+exec "$real_sqlite3" "\$@"
+EOF
+		cat >"$fakebin/python3" <<EOF
+#!$BASH_BIN
+for a in "\$@"; do
+	case "\$a" in
+	*"WHERE id ="*) exit 1 ;;
+	esac
+done
+exec "$real_python3" "\$@"
+EOF
+		chmod +x "$fakebin/sqlite3" "$fakebin/python3"
+		OUT=$(PATH="$fakebin" bash "$SCRIPT_DIR/worktree-integrity.sh" --db "$d/db.sqlite" --as "$me" --repo "$d/work" 2>&1)
+		RC=$?
+		has "cannot determine staleness" && has "sqlite query failed" && hasnt "stale-worktree verdict skipped" && hasnt "summary:" && [ "$RC" -eq 2 ]
+		ok=$?
+		assert T33 "failed card-status query in stale pass is exit 2, not green" "$ok"
+	fi
+else
+	printf 'SKIP T33 (no sqlite3 CLI or python3 on PATH)\n'
+fi
 
 # ------------------------------------------------------------------ summary
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

@@ -54,7 +54,7 @@
 
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "worktree-integrity";
-  version = "1.2";
+  version = "1.3";
 
   src = lib.fileset.toSource {
     root = ../.;
