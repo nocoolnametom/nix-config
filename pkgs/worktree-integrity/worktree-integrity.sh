@@ -704,7 +704,7 @@ while IFS=$'\x1f' read -r id status branch ws kind _; do
 			if git -c safe.directory='*' -C "$WS" merge-base --is-ancestor "$u" HEAD 2>/dev/null; then
 				N_CONTAM=$((N_CONTAM + 1))
 				if [ "$N_CONTAM" -le 5 ]; then
-					SUBJ=$(git -c safe.directory='*' -C "$WS" log -1 --format=%s "$u" 2>/dev/null) || SUBJ=""
+					SUBJ=$(git -c safe.directory='*' -c log.showSignature=false -C "$WS" log -1 --format=%s "$u" 2>/dev/null) || SUBJ=""
 					CONTAM+=" ${u:0:8} '$SUBJ';"
 				fi
 			fi
