@@ -63,6 +63,8 @@
 #       (PR #48 review r2 follow-up)         -> no L39 finding, exit 0
 #   T33  stale-pass card-status query fails  -> exit 2, not
 #       green (PR #48 review r3)
+#   T34  stale scan must not execute a configured
+#       filter.<name>.clean command (PR #48 review r3) -> filter not run
 
 set -uo pipefail
 
@@ -848,6 +850,48 @@ EOF
 	fi
 else
 	printf 'SKIP T33 (no sqlite3 CLI or python3 on PATH)\n'
+fi
+
+# --------------------------------------------------------------------- T34
+# PR #48 review round 3: git status on a worker-writable repository can
+# execute a worker-configured filter.<name>.clean command — verified with
+# git 2.56.1: a tracked file changed to the SAME size with an mtime equal
+# to its index entry (the "racily clean" shape) makes status compare
+# contents, and the content comparison runs the clean filter (a plain
+# append does not trigger it: the stat shortcut reports it dirty without
+# reading). Under safe.directory='*' the repository's filter config
+# applies, so the command would run with the check user's privileges. The
+# stale scan runs no git status at all, so the configured filter must
+# never run. As in T31, the generated script's shebang uses the absolute
+# bash path and its runnability is proven before the assertion (skip, not
+# vacuous pass, if it cannot run here).
+d="$TMP/t34"
+mkdir -p "$d"
+make_origin "$d"
+wt="$d/work/.worktrees/t_34aaaaaa"
+git -C "$d/work" worktree add -q -b "nix-config/t_34aaaaaa-x" "$wt" origin/main
+marker="$d/filter-ran"
+printf '#!%s\necho ran >> "%s"\ncat\n' "$BASH_BIN" "$marker" >"$d/fake-clean-filter.sh"
+chmod +x "$d/fake-clean-filter.sh"
+printf 'base\n' >"$wt/file.txt"
+printf '*.txt filter=test\n' >"$wt/.gitattributes"
+git -C "$wt" add -A
+git -C "$wt" -c user.name=t -c user.email=t@example.com commit -q -m "tracked file"
+git -C "$d/work" config filter.test.clean "$d/fake-clean-filter.sh"
+"$d/fake-clean-filter.sh" </dev/null
+if [ ! -e "$marker" ]; then
+	printf 'SKIP T34 (the generated filter could not run here; the filter path cannot be exercised)\n'
+else
+	rm -f "$marker"
+	# Same-size change, mtime matched to the worktree's index: git status
+	# must compare contents here, and a status run executes the filter.
+	printf 'BASE\n' >"$wt/file.txt"
+	touch -r "$(git -C "$wt" rev-parse --git-path index)" "$wt/file.txt"
+	make_db "$d/db.sqlite" "t_34aaaaaa" "done" "nix-config/t_34aaaaaa-x" "$wt" "worktree"
+	run_check "$d/db.sqlite" --repo "$d/work"
+	[ ! -e "$marker" ] && has "L41 t_34aaaaaa" && [ "$RC" -eq 1 ]
+	ok=$?
+	assert T34 "stale scan runs no git status: filter.<name>.clean never runs" "$ok"
 fi
 
 # ------------------------------------------------------------------ summary
