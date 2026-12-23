@@ -36,7 +36,7 @@ let
         config.General.launchers = [
           "applications:systemsettings.desktop"
           "applications:org.kde.dolphin.desktop"
-          "applications:org.kde.konsole.desktop"
+          "applications:org.kde.kwi.desktop"
           "applications:google-chrome.desktop"
           "applications:firefox.desktop"
           "applications:helium.desktop"
@@ -88,6 +88,21 @@ in
       kdeglobals."WM"."inactiveBackground" = "42,46,50";
       kdeglobals."WM"."inactiveBlend" = "161,169,177";
       kdeglobals."WM"."inactiveForeground" = "161,169,177";
+
+      # Kwi is the default terminal for KDE integrations (Dolphin's "Open
+      # Terminal Here" and friends): the executable, and the desktop-file
+      # service it should launch. Ctrl+Alt+T needs no kglobalshortcutsrc
+      # entry: kwi's own desktop file declares X-KDE-Shortcuts=Ctrl+Alt+T.
+      kdeglobals."General"."TerminalApplication" = "kwi";
+      kdeglobals."General"."TerminalService" = "org.kde.kwi.desktop";
+
+      # Monospace font for KDE apps (kdeglobals [General] fixed). Stylix's
+      # KDE target writes this key, but Stylix is inactive on this host
+      # (its shared module is dropped by a lib.mkIf merge bug), so set the
+      # monospace font declared in hosts/common/optional/stylix.nix
+      # explicitly. The font itself is installed via appleFonts.sf-mono-nerd
+      # in hosts/pangolin11/default.nix.
+      kdeglobals."General"."fixed" = "SFMono Nerd Font,10";
 
       # Not sure if I need this
       krunnerrc."Plugins"."baloosearchEnabled" = false;
