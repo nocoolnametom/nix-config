@@ -96,13 +96,13 @@ in
       kdeglobals."General"."TerminalApplication" = "kwi";
       kdeglobals."General"."TerminalService" = "org.kde.kwi.desktop";
 
-      # Monospace font for KDE apps (kdeglobals [Fonts] fixed). Stylix's KDE
-      # target writes this key, but Stylix is inactive on this host (its
-      # shared module is dropped by a lib.mkIf merge bug), so set the
+      # Monospace font for KDE apps (kdeglobals [General] fixed). Stylix's
+      # KDE target writes this key, but Stylix is inactive on this host
+      # (its shared module is dropped by a lib.mkIf merge bug), so set the
       # monospace font declared in hosts/common/optional/stylix.nix
       # explicitly. The font itself is installed via appleFonts.sf-mono-nerd
       # in hosts/pangolin11/default.nix.
-      kdeglobals."Fonts"."fixed" = "SFMono Nerd Font,10";
+      kdeglobals."General"."fixed" = "SFMono Nerd Font,10";
 
       # Not sure if I need this
       krunnerrc."Plugins"."baloosearchEnabled" = false;
