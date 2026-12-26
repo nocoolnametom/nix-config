@@ -170,6 +170,14 @@ in
   services.nzbget-to-management.memoryHigh = "28G";
   services.nzbget-to-management.memoryMax = "29G";
   services.nzbget-to-management.sharedLockPath = "/var/lib/video-transcode.lock";
+  # Image jobs (ComfyUI, InvokeAI, some started from other machines) can take
+  # RAM at any time. Start an encode only with room for the full cap above,
+  # and only with disk for the output; an OOM kill or a full disk counts as
+  # an interruption, not a failed attempt. On 2026-12-22 a run of global OOM
+  # kills used up all three attempts of two 8K files in minutes, and a full
+  # disk on 2026-12-23 failed many more.
+  services.nzbget-to-management.minAvailableMemoryGB = 28;
+  services.nzbget-to-management.minFreeDiskGB = 20;
   services.stash-video-conversion.memoryHigh = "28G";
   services.stash-video-conversion.memoryMax = "29G";
   services.stash-video-conversion.sharedLockPath = "/var/lib/video-transcode.lock";

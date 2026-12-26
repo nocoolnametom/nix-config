@@ -31,7 +31,9 @@ def attempts_key(full_path: Path) -> str:
 
 FAKE_HANDBRAKE_TEMPLATE = r"""#!__BASH__
 # Fake HandBrakeCLI: exits non-zero when the -i basename is in FAKE_FAIL_ENCODE;
-# exits 137 when it is in FAKE_OOM_KILL; otherwise writes the -o output.
+# exits 137 when it is in FAKE_OOM_KILL; SIGKILLs its parent (the daemon) when
+# it is in FAKE_KILL_DAEMON, as the OOM killer stopping the whole unit does;
+# otherwise writes the -o output.
 INPUT=""; OUTPUT=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -45,6 +47,10 @@ IFS=',' read -ra bad <<< "${FAKE_FAIL_ENCODE:-}"
 for b in "${bad[@]}"; do
   [[ "$b" == "$base" ]] && { echo "[fake HandBrake] $base encode failed" >&2; exit 1; }
 done
+IFS=',' read -ra kd <<< "${FAKE_KILL_DAEMON:-}"
+for b in "${kd[@]}"; do
+  [[ "$b" == "$base" ]] && { kill -9 "$PPID"; exit 137; }
+done
 IFS=',' read -ra oom <<< "${FAKE_OOM_KILL:-}"
 for b in "${oom[@]}"; do
   [[ "$b" == "$base" ]] && { echo "[fake HandBrake] $base killed by kernel OOM killer" >&2; exit 137; }
@@ -52,6 +58,13 @@ done
 mkdir -p "$(dirname "$OUTPUT")"
 printf 'converted data for %s\n' "$base" > "$OUTPUT"
 exit 0
+"""
+
+FAKE_DF_TEMPLATE = r"""#!__BASH__
+# Fake df for `df -B1 --output=avail DIR`: reports FAKE_DF_AVAIL bytes free
+# (default: plenty).
+echo "Avail"
+echo "${FAKE_DF_AVAIL:-999999999999999}"
 """
 
 
@@ -76,6 +89,8 @@ def make_fake_bin(root: Path) -> Path:
     fake_bin.mkdir(exist_ok=True)
     (fake_bin / "HandBrakeCLI").write_text(FAKE_HANDBRAKE_TEMPLATE.replace("__BASH__", FAKE_BASH))
     (fake_bin / "HandBrakeCLI").chmod(0o755)
+    (fake_bin / "df").write_text(FAKE_DF_TEMPLATE.replace("__BASH__", FAKE_BASH))
+    (fake_bin / "df").chmod(0o755)
     return fake_bin
 
 
@@ -97,6 +112,7 @@ def run_daemon(script: Path, fixture: dict, extra_env: dict):
     # No retry delay unless a test asks for one.
     env["RETRY_DELAY"] = "0"
     env["MAX_ATTEMPTS"] = "3"
+    env["RESOURCE_WAIT"] = "0"
     env.update(extra_env)
     return subprocess.run(
         ["bash", str(script)], env=env, capture_output=True, text=True, timeout=120,
@@ -105,6 +121,14 @@ def run_daemon(script: Path, fixture: dict, extra_env: dict):
 
 def attempts_file(fixture: dict, basename: str) -> Path:
     return fixture["transcode"] / f"{attempts_key(fixture['input'] / basename)}.attempts"
+
+
+def interrupts_file(fixture: dict, basename: str) -> Path:
+    return fixture["transcode"] / f"{attempts_key(fixture['input'] / basename)}.interrupts"
+
+
+def count(path: Path) -> int:
+    return int(path.read_text().strip()) if path.exists() else 0
 
 
 def lock_file(fixture: dict, basename: str) -> Path:
@@ -161,20 +185,105 @@ def test_stale_inprogress_lock_removed():
 
 
 def test_oom_backoff_and_bound():
-    """(c) OOM-killed attempts count towards the bound and back off."""
+    """(c) OOM kills count as interruptions, bounded by MAX_INTERRUPTIONS."""
     with tempfile.TemporaryDirectory() as td:
         fixture = make_fixture(Path(td))
         add_video(fixture, "ccc-oom.mp4")
-        env = {"FAKE_OOM_KILL": "ccc-oom.mp4", "MAX_ATTEMPTS": "2", "RETRY_DELAY": "0"}
+        env = {"FAKE_OOM_KILL": "ccc-oom.mp4", "MAX_INTERRUPTIONS": "2", "RETRY_DELAY": "0"}
         proc = run_daemon(SCRIPT, fixture, env)
         assert proc.returncode == 0, proc.stderr
-        assert list(fixture["input"].glob("ccc-oom.mp4")), "attempt 1 must keep the file for retry"
-        assert attempts_file(fixture, "ccc-oom.mp4").exists(), "attempt 1 must keep the counter"
+        assert list(fixture["input"].glob("ccc-oom.mp4")), "interruption 1 must keep the file for retry"
+        assert count(interrupts_file(fixture, "ccc-oom.mp4")) == 1, "interruption 1 must be counted"
         proc = run_daemon(SCRIPT, fixture, env)
         assert proc.returncode == 0, proc.stderr
         assert not list(fixture["input"].glob("ccc-oom.mp4")), "after the bound the file must be moved aside"
         assert failed_file(fixture, "ccc-oom.mp4").exists()
+        assert not interrupts_file(fixture, "ccc-oom.mp4").exists()
         assert not attempts_file(fixture, "ccc-oom.mp4").exists()
+
+
+def test_oom_kill_is_not_a_failed_attempt():
+    """(k) An OOM kill (exit 137) does not use up a failed attempt: with
+    MAX_ATTEMPTS=1 the file is kept for a retry, not moved aside."""
+    with tempfile.TemporaryDirectory() as td:
+        fixture = make_fixture(Path(td))
+        add_video(fixture, "kkk-oom.mp4")
+        proc = run_daemon(SCRIPT, fixture, {"FAKE_OOM_KILL": "kkk-oom.mp4", "MAX_ATTEMPTS": "1"})
+        assert proc.returncode == 0, proc.stderr
+        assert list(fixture["input"].glob("kkk-oom.mp4")), "an OOM kill must keep the file for retry"
+        assert not failed_file(fixture, "kkk-oom.mp4").exists(), "an OOM kill must not move the file aside"
+        assert count(attempts_file(fixture, "kkk-oom.mp4")) == 0, "an OOM kill is not a failed attempt"
+
+
+def test_daemon_killed_mid_encode_is_not_a_failed_attempt():
+    """(l) The OOM killer stopping the whole unit mid-encode leaves an
+    interruption behind, not a failed attempt; the next run encodes the file
+    and clears both counters."""
+    with tempfile.TemporaryDirectory() as td:
+        fixture = make_fixture(Path(td))
+        add_video(fixture, "lll-unitkill.mp4")
+        proc = run_daemon(SCRIPT, fixture, {"FAKE_KILL_DAEMON": "lll-unitkill.mp4", "MAX_ATTEMPTS": "1"})
+        assert proc.returncode == -9, f"the fake must have SIGKILLed the daemon: {proc.returncode}"
+        assert count(attempts_file(fixture, "lll-unitkill.mp4")) == 0, "a killed unit is not a failed attempt"
+        assert count(interrupts_file(fixture, "lll-unitkill.mp4")) == 1, "a killed unit is an interruption"
+        proc = run_daemon(SCRIPT, fixture, {"MAX_ATTEMPTS": "1"})
+        assert proc.returncode == 0, proc.stderr
+        assert list(fixture["final"].glob("lll-unitkill.webm")), "the next run must encode the file"
+        assert not interrupts_file(fixture, "lll-unitkill.mp4").exists()
+        assert not attempts_file(fixture, "lll-unitkill.mp4").exists()
+
+
+def test_disk_full_failure_is_not_a_failed_attempt():
+    """(m) An encode that fails with the disk full counts as an interruption,
+    not a failed attempt."""
+    with tempfile.TemporaryDirectory() as td:
+        fixture = make_fixture(Path(td))
+        add_video(fixture, "mmm-full.mp4")
+        env = {"FAKE_FAIL_ENCODE": "mmm-full.mp4", "FAKE_DF_AVAIL": "1000", "MAX_ATTEMPTS": "1"}
+        proc = run_daemon(SCRIPT, fixture, env)
+        assert proc.returncode == 0, proc.stderr
+        assert list(fixture["input"].glob("mmm-full.mp4")), "a full disk must keep the file for retry"
+        assert count(attempts_file(fixture, "mmm-full.mp4")) == 0, "a full disk is not a failed attempt"
+        assert count(interrupts_file(fixture, "mmm-full.mp4")) == 1
+        assert "disk full" in proc.stderr, proc.stderr
+
+
+def test_memory_floor_defers_encode():
+    """(n) Below MIN_AVAILABLE_MEM_GB the encode is not started and nothing is
+    counted; with enough memory it runs."""
+    with tempfile.TemporaryDirectory() as td:
+        fixture = make_fixture(Path(td))
+        add_video(fixture, "nnn-mem.mp4")
+        meminfo = fixture["root"] / "meminfo"
+        meminfo.write_text("MemTotal: 65000000 kB\nMemAvailable: 8000000 kB\n")
+        env = {"MIN_AVAILABLE_MEM_GB": "24", "MEMINFO_FILE": str(meminfo)}
+        proc = run_daemon(SCRIPT, fixture, env)
+        assert proc.returncode == 0, proc.stderr
+        assert "Not starting" in proc.stdout and "available memory" in proc.stdout, proc.stdout
+        assert not list(fixture["final"].glob("nnn-mem.webm")), "must not encode below the memory floor"
+        assert not interrupts_file(fixture, "nnn-mem.mp4").exists()
+        assert not attempts_file(fixture, "nnn-mem.mp4").exists()
+        meminfo.write_text("MemTotal: 65000000 kB\nMemAvailable: 40000000 kB\n")
+        proc = run_daemon(SCRIPT, fixture, env)
+        assert proc.returncode == 0, proc.stderr
+        assert list(fixture["final"].glob("nnn-mem.webm")), "must encode once memory is available"
+
+
+def test_disk_floor_defers_encode():
+    """(o) Without room for the input's size plus MIN_FREE_DISK_GB the encode
+    is not started and nothing is counted."""
+    with tempfile.TemporaryDirectory() as td:
+        fixture = make_fixture(Path(td))
+        add_video(fixture, "ooo-disk.mp4")
+        env = {"MIN_FREE_DISK_GB": "20", "FAKE_DF_AVAIL": str(10 * 1024**3)}
+        proc = run_daemon(SCRIPT, fixture, env)
+        assert proc.returncode == 0, proc.stderr
+        assert "Not starting" in proc.stdout and "free disk" in proc.stdout, proc.stdout
+        assert not list(fixture["final"].glob("ooo-disk.webm"))
+        assert not interrupts_file(fixture, "ooo-disk.mp4").exists()
+        env["FAKE_DF_AVAIL"] = str(30 * 1024**3)
+        proc = run_daemon(SCRIPT, fixture, env)
+        assert list(fixture["final"].glob("ooo-disk.webm")), "must encode once there is room"
 
 
 
@@ -224,8 +333,8 @@ def test_recovery_gives_up_when_bound_already_reached():
 
 
 def test_attempts_persisted_before_launch():
-    """(f) The counter is written before HandBrake runs: a failed first pass
-    leaves the counter at exactly 1 (not re-incremented to 2 post-failure)."""
+    """(f) A failed first pass leaves the failed-attempt counter at exactly 1
+    and the interruption counter put back to 0."""
     with tempfile.TemporaryDirectory() as td:
         fixture = make_fixture(Path(td))
         add_video(fixture, "fff-persist.mp4")
@@ -233,6 +342,7 @@ def test_attempts_persisted_before_launch():
         assert proc.returncode == 0, proc.stderr
         key = attempts_key(fixture["input"] / "fff-persist.mp4")
         assert int((fixture["transcode"] / f"{key}.attempts").read_text().strip()) == 1
+        assert count(fixture["transcode"] / f"{key}.interrupts") == 0
 
 
 def test_retry_delay_only_after_a_failed_encode():
@@ -395,14 +505,19 @@ def main():
     tests = [
         ("a: file killed N times moved aside/logged, not retried", test_given_up_after_n_failures),
         ("b: stale .inprogress removed on startup, file retried", test_stale_inprogress_lock_removed),
-        ("c: OOM-killed attempts count and back off", test_oom_backoff_and_bound),
+        ("c: OOM kills count as interruptions, bounded", test_oom_backoff_and_bound),
         ("d: duplicate basenames tracked independently, failed dir disambiguates", test_duplicate_basenames_tracked_independently),
         ("e: bound saved on interrupt is enforced, file moved aside without encoding", test_recovery_gives_up_when_bound_already_reached),
-        ("f: attempt count is persisted before HandBrake launches", test_attempts_persisted_before_launch),
+        ("f: a failed encode counts one attempt, no interruption", test_attempts_persisted_before_launch),
         ("g: retry delay only after a failed encode that will be retried", test_retry_delay_only_after_a_failed_encode),
         ("h: input root under a dot-prefixed ancestor processed, hidden/_unpack excluded", test_dot_prefixed_input_root_processed),
         ("i: hidden input root with glob chars processed, hidden/_unpack excluded", test_hidden_input_root_with_glob_chars_processed),
         ("j: input root with glob chars does not unhide its subdirs", test_glob_char_input_root_does_not_unhide_subdirs),
+        ("k: an OOM kill is not a failed attempt", test_oom_kill_is_not_a_failed_attempt),
+        ("l: the unit killed mid-encode is not a failed attempt", test_daemon_killed_mid_encode_is_not_a_failed_attempt),
+        ("m: a disk-full failure is not a failed attempt", test_disk_full_failure_is_not_a_failed_attempt),
+        ("n: below the memory floor the encode waits", test_memory_floor_defers_encode),
+        ("o: without disk room the encode waits", test_disk_floor_defers_encode),
     ]
     ok = True
     for desc, fn in tests:
