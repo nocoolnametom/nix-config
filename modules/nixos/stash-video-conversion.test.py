@@ -78,7 +78,9 @@ exit 0
 
 FAKE_HANDBRAKE_TEMPLATE = r"""#!__BASH__
 # Fake HandBrakeCLI: exits non-zero when the -i basename is in FAKE_FAIL_ENCODE;
-# otherwise creates the -o output.
+# exits 137 when it is in FAKE_OOM_KILL; SIGKILLs its parent (the convert
+# script) when it is in FAKE_KILL_DAEMON, as the OOM killer stopping the whole
+# unit does; otherwise creates the -o output.
 INPUT=""; OUTPUT=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -92,6 +94,10 @@ IFS=',' read -ra bad <<< "${FAKE_FAIL_ENCODE:-}"
 for b in "${bad[@]}"; do
   [[ "$b" == "$base" ]] && { echo "[fake HandBrake] $base encode failed" >&2; exit 1; }
 done
+IFS=',' read -ra kd <<< "${FAKE_KILL_DAEMON:-}"
+for b in "${kd[@]}"; do
+  [[ "$b" == "$base" ]] && { kill -9 "$PPID"; exit 137; }
+done
 IFS=',' read -ra oom <<< "${FAKE_OOM_KILL:-}"
 for b in "${oom[@]}"; do
   [[ "$b" == "$base" ]] && { echo "[fake HandBrake] $base killed by kernel OOM killer" >&2; exit 137; }
@@ -99,6 +105,13 @@ done
 mkdir -p "$(dirname "$OUTPUT")"
 printf 'converted data for %s\n' "$base" > "$OUTPUT"
 exit 0
+"""
+
+FAKE_DF_TEMPLATE = r"""#!__BASH__
+# Fake df for `df -B1 --output=avail DIR`: reports FAKE_DF_AVAIL bytes free
+# (default: plenty).
+echo "Avail"
+echo "${FAKE_DF_AVAIL:-999999999999999}"
 """
 
 
@@ -160,6 +173,16 @@ def make_fixture(root: Path, scenario: str) -> dict:
         add("aaa-oom.mp4", "800", "/remote/lib/aaa-oom.mp4")
     elif scenario.startswith("k"):
         add("aaa-flaky.mp4", "940", "/remote/lib/aaa-flaky.mp4")
+    elif scenario.startswith("l"):
+        add("aaa-oom1.mp4", "950", "/remote/lib/aaa-oom1.mp4")
+    elif scenario.startswith("m"):
+        add("aaa-unitkill.mp4", "960", "/remote/lib/aaa-unitkill.mp4")
+    elif scenario.startswith("n"):
+        add("aaa-full.mp4", "970", "/remote/lib/aaa-full.mp4")
+    elif scenario.startswith("o"):
+        add("aaa-mem.mp4", "980", "/remote/lib/aaa-mem.mp4")
+    elif scenario.startswith("p"):
+        add("aaa-disk.mp4", "990", "/remote/lib/aaa-disk.mp4")
     elif scenario.startswith("i"):
         # Shared-lock contention: some other pipeline holds it.
         add("aaa-locked.mp4", "900", "/remote/lib/aaa-locked.mp4")
@@ -188,6 +211,8 @@ def make_fake_bin(root: Path) -> Path:
     (fake_bin / "ffprobe").chmod(0o755)
     (fake_bin / "HandBrakeCLI").write_text(FAKE_HANDBRAKE_TEMPLATE.replace("__BASH__", FAKE_BASH))
     (fake_bin / "HandBrakeCLI").chmod(0o755)
+    (fake_bin / "df").write_text(FAKE_DF_TEMPLATE.replace("__BASH__", FAKE_BASH))
+    (fake_bin / "df").chmod(0o755)
     return fake_bin
 
 
@@ -338,8 +363,9 @@ def scenario_i(fixture, script):
 
 
 def scenario_j(fixture, script):
-    # OOM-killed encode: kept for retry until the attempt bound, then moved aside.
-    env = {"FAKE_OOM_KILL": "aaa-oom.mp4", "MAX_ATTEMPTS": "3", "OOM_BACKOFF": "0"}
+    # OOM-killed encode: an interruption, kept for retry until the
+    # interruption bound, then moved aside.
+    env = {"FAKE_OOM_KILL": "aaa-oom.mp4", "MAX_INTERRUPTIONS": "3"}
     for i in range(1, 4):
         proc = run_script(script, fixture, env)
         assert proc.returncode == 0, f"attempt {i}: {proc.stderr}"
@@ -355,6 +381,7 @@ def scenario_j(fixture, script):
     assert sidecar_dest, "sidecar must be preserved in failed/metadata/ without clobbering the video"
     assert sidecar_dest[0].read_text().splitlines()[0] == "800", "sidecar content must be unchanged"
     assert not (fixture["attempts_dir"] / "800").exists(), "counter must be removed on give-up"
+    assert not (fixture["attempts_dir"] / "800.interrupts").exists(), "interruption counter must be removed on give-up"
 
 
 def scenario_k(fixture, script):
@@ -379,6 +406,78 @@ def scenario_k(fixture, script):
     assert not (fixture["attempts_dir"] / "940").exists(), "counter must be removed on give-up"
 
 
+def count(path: Path) -> int:
+    return int(path.read_text().strip()) if path.exists() else 0
+
+
+def scenario_l(fixture, script):
+    # An OOM kill does not use up a failed attempt: with MAX_ATTEMPTS=1 the
+    # file is kept for a retry, not moved aside.
+    proc = run_script(script, fixture, {"FAKE_OOM_KILL": "aaa-oom1.mp4", "MAX_ATTEMPTS": "1"})
+    assert proc.returncode == 0, proc.stderr
+    assert list(fixture["incoming"].glob("aaa-oom1.mp4")), "an OOM kill must keep the file for retry"
+    assert "950" not in read_ids(fixture["failed"]), "an OOM kill must not mark the file failed"
+    assert count(fixture["attempts_dir"] / "950") == 0, "an OOM kill is not a failed attempt"
+    assert count(fixture["attempts_dir"] / "950.interrupts") == 1, "an OOM kill is an interruption"
+
+
+def scenario_m(fixture, script):
+    # The OOM killer stopping the whole unit mid-encode leaves an
+    # interruption, not a failed attempt; the next run converts the file.
+    proc = run_script(script, fixture, {"FAKE_KILL_DAEMON": "aaa-unitkill.mp4", "MAX_ATTEMPTS": "1"})
+    assert proc.returncode == -9, f"the fake must have SIGKILLed the script: {proc.returncode}"
+    assert count(fixture["attempts_dir"] / "960") == 0, "a killed unit is not a failed attempt"
+    assert count(fixture["attempts_dir"] / "960.interrupts") == 1, "a killed unit is an interruption"
+    proc = run_script(script, fixture, {"MAX_ATTEMPTS": "1"})
+    assert proc.returncode == 0, proc.stderr
+    assert "960" in read_ids(fixture["completed"]), "the next run must convert the file"
+    assert not (fixture["attempts_dir"] / "960.interrupts").exists()
+
+
+def scenario_n(fixture, script):
+    # An encode that fails with the disk full is an interruption, not a
+    # failed attempt.
+    env = {"FAKE_FAIL_ENCODE": "aaa-full.mp4", "FAKE_DF_AVAIL": "1000", "MAX_ATTEMPTS": "1"}
+    proc = run_script(script, fixture, env)
+    assert proc.returncode == 0, proc.stderr
+    assert list(fixture["incoming"].glob("aaa-full.mp4")), "a full disk must keep the file for retry"
+    assert "970" not in read_ids(fixture["failed"]), "a full disk must not mark the file failed"
+    assert count(fixture["attempts_dir"] / "970") == 0, "a full disk is not a failed attempt"
+    assert "disk full" in proc.stderr, proc.stderr
+
+
+def scenario_o(fixture, script):
+    # Below MIN_AVAILABLE_MEM_GB the encode is not started, nothing is
+    # counted, and the cycle ends (empty flag); with enough memory it runs.
+    meminfo = fixture["root"] / "meminfo"
+    meminfo.write_text("MemTotal: 65000000 kB\nMemAvailable: 8000000 kB\n")
+    env = {"MIN_AVAILABLE_MEM_GB": "24", "MEMINFO_FILE": str(meminfo)}
+    proc = run_script(script, fixture, env)
+    assert proc.returncode == 0, proc.stderr
+    assert "Not starting" in proc.stdout and "available memory" in proc.stdout, proc.stdout
+    assert (fixture["state"] / "empty-incoming-flag").exists(), "a shortage must end the cycle"
+    assert list(fixture["incoming"].glob("aaa-mem.mp4")), "input must be kept"
+    assert not (fixture["attempts_dir"] / "980").exists() and not (fixture["attempts_dir"] / "980.interrupts").exists()
+    meminfo.write_text("MemTotal: 65000000 kB\nMemAvailable: 40000000 kB\n")
+    proc = run_script(script, fixture, env)
+    assert proc.returncode == 0, proc.stderr
+    assert "980" in read_ids(fixture["completed"]), "must convert once memory is available"
+
+
+def scenario_p(fixture, script):
+    # Without room for the input's size plus MIN_FREE_DISK_GB the encode is
+    # not started and nothing is counted.
+    env = {"MIN_FREE_DISK_GB": "20", "FAKE_DF_AVAIL": str(10 * 1024**3)}
+    proc = run_script(script, fixture, env)
+    assert proc.returncode == 0, proc.stderr
+    assert "Not starting" in proc.stdout and "free disk" in proc.stdout, proc.stdout
+    assert (fixture["state"] / "empty-incoming-flag").exists(), "a shortage must end the cycle"
+    assert not (fixture["attempts_dir"] / "990.interrupts").exists()
+    env["FAKE_DF_AVAIL"] = str(30 * 1024**3)
+    proc = run_script(script, fixture, env)
+    assert "990" in read_ids(fixture["completed"]), "must convert once there is room"
+
+
 SCENARIOS = [
     ("a", scenario_a, "leftover A fails + new B succeeds: A failed, B completed, B not skipped"),
     ("b", scenario_b, "both files succeed: both completed"),
@@ -389,14 +488,19 @@ SCENARIOS = [
     ("g", scenario_g, "interrupted encode is recorded before upload can consume it"),
     ("h", scenario_h, "OOM-killed encode is kept for retry, never failed"),
     ("i", scenario_i, "shared-lock contention is a successful skip: exit 0 + empty flag, nothing touched or recorded"),
-    ("j", scenario_j, "OOM-killed encode kept for retry until the attempt bound, then moved aside"),
+    ("j", scenario_j, "OOM-killed encode kept for retry until the interruption bound, then moved aside"),
     ("k", scenario_k, "non-OOM encode failure kept for retry until the attempt bound, then moved aside"),
+    ("l", scenario_l, "an OOM kill is not a failed attempt"),
+    ("m", scenario_m, "the unit killed mid-encode is not a failed attempt"),
+    ("n", scenario_n, "a disk-full failure is not a failed attempt"),
+    ("o", scenario_o, "below the memory floor the cycle ends, nothing counted"),
+    ("p", scenario_p, "without disk room the cycle ends, nothing counted"),
 ]
 
 EXPECTED = {name: "pass" for name, _, _ in SCENARIOS}
 # Old (pre-fix 24154cb) inline logic: per-file ID gaps, hard-abort on ffprobe
 # failure, shared current-video-id - these must all FAIL.
-EXPECTED_OLD = {"a": "fail", "b": "fail", "c": "fail", "d": "pass", "e": "fail", "f": "pass", "g": "fail", "h": "fail", "i": "fail", "j": "fail", "k": "fail"}
+EXPECTED_OLD = {"a": "fail", "b": "fail", "c": "fail", "d": "pass", "e": "fail", "f": "pass", "g": "fail", "h": "fail", "i": "fail", "j": "fail", "k": "fail", "l": "fail", "m": "fail", "n": "fail", "o": "fail", "p": "fail"}
 
 
 def run_all(script, expected):

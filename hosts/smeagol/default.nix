@@ -181,6 +181,9 @@ in
   services.stash-video-conversion.memoryHigh = "28G";
   services.stash-video-conversion.memoryMax = "29G";
   services.stash-video-conversion.sharedLockPath = "/var/lib/video-transcode.lock";
+  # Same floors and reasoning as nzbget-to-management above.
+  services.stash-video-conversion.minAvailableMemoryGB = 28;
+  services.stash-video-conversion.minFreeDiskGB = 20;
   # 8K VR sources can need more than 29 GiB (one was OOM-killed at the cap on
   # 2026-12-19): while ComfyUI is idle, unload its models and let the encode
   # use what is free. Back to the caps above when ComfyUI gets work.

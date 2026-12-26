@@ -16,6 +16,22 @@
 # Everything keyed by scene ID: the finished output file and the finished
 # origin record. The intended sibling name (derived from the original's path)
 # is used only by the upload service, never here.
+#
+# Retries: two counters per scene ID live in $STATE_DIR/attempts:
+#   <id>             real encode failures (HandBrake exited non-zero with
+#                    memory and disk to spare), bounded by MAX_ATTEMPTS;
+#   <id>.interrupts  encodes cut short by something outside the file: the OOM
+#                    killer (HandBrake alone, or the whole unit) or a full
+#                    disk. Incremented and written BEFORE HandBrake starts, so
+#                    a hard-killed unit still leaves the count behind, and put
+#                    back when HandBrake returns with any other result.
+#                    Bounded by MAX_INTERRUPTIONS so a file that always takes
+#                    the host down cannot loop forever.
+# Either bound reached, the input moves aside to $STATE_DIR/failed. Before an
+# encode starts, available memory and free disk are checked against the
+# optional floors (MIN_AVAILABLE_MEM_GB, MIN_FREE_DISK_GB); below them the
+# cycle ends like a busy shared lock, with nothing counted, and the launcher
+# timer resumes it later.
 
 set -euo pipefail
 
@@ -37,6 +53,80 @@ QUAR_DIR="$STATE_DIR/quarantine"
 FAILED_DIR="$STATE_DIR/failed"
 ATTEMPTS_DIR="$STATE_DIR/attempts"
 MAX_ATTEMPTS=${MAX_ATTEMPTS:-3}
+MAX_INTERRUPTIONS=${MAX_INTERRUPTIONS:-20}
+# Resource floors checked before each encode; empty disables the check.
+# Memory is /proc/meminfo's MemAvailable; disk is the free space where the
+# encode writes, which must also hold the input's size (an upper bound for
+# the output).
+MIN_AVAILABLE_MEM_GB=${MIN_AVAILABLE_MEM_GB:-}
+MIN_FREE_DISK_GB=${MIN_FREE_DISK_GB:-}
+MEMINFO_FILE=${MEMINFO_FILE:-/proc/meminfo}
+# A failed encode that leaves less free space than this ran out of disk.
+DISK_FULL_BYTES=${DISK_FULL_BYTES:-1073741824}
+GIB=1073741824
+
+free_disk_bytes() {
+	df -B1 --output=avail "$TRANSCODING_DIR" | tail -n 1 | tr -d ' '
+}
+
+available_mem_bytes() {
+	awk '/^MemAvailable:/ { print $2 * 1024; exit }' "$MEMINFO_FILE"
+}
+
+# Print why an encode of $1 should not start now, or nothing if it may.
+resource_shortage() {
+	local input_file="$1"
+	if [[ -n $MIN_AVAILABLE_MEM_GB ]]; then
+		local mem
+		mem=$(available_mem_bytes)
+		if [[ $mem -lt $((MIN_AVAILABLE_MEM_GB * GIB)) ]]; then
+			echo "available memory $((mem / GIB)) GiB is below ${MIN_AVAILABLE_MEM_GB} GiB"
+			return
+		fi
+	fi
+	if [[ -n $MIN_FREE_DISK_GB ]]; then
+		local free need
+		free=$(free_disk_bytes)
+		need=$(($(stat -c%s "$input_file") + MIN_FREE_DISK_GB * GIB))
+		if [[ $free -lt $need ]]; then
+			echo "free disk $((free / GIB)) GiB is below the $((need / GIB)) GiB this encode needs"
+			return
+		fi
+	fi
+}
+
+read_count() {
+	if [[ -f $1 ]]; then cat "$1"; else echo 0; fi
+}
+
+# Move an input (and its sidecar) aside to the failed dir, record its ID as
+# failed and clear its counters. Arguments: input file, sidecar, video ID,
+# reason for the log.
+give_up() {
+	local input_file="$1" side_file="$2" video_id="$3" why="$4"
+	local filename failed_file n=0
+	filename=$(basename "$input_file")
+	echo "[ERROR] Conversion of $filename gave up after $why" >&2
+	failed_file="$FAILED_DIR/$filename"
+	while [[ -e $failed_file ]]; do
+		n=$((n + 1))
+		failed_file="$FAILED_DIR/${filename}.${n}"
+	done
+	mkdir -p "$FAILED_DIR"
+	mv "$input_file" "$failed_file"
+	if [[ -f $side_file ]]; then
+		# The sidecar carries the origin record; keep it in a metadata dir
+		# named by the chosen failed file so it cannot clobber the video.
+		mkdir -p "$FAILED_DIR/metadata"
+		mv "$side_file" "$FAILED_DIR/metadata/$(basename "$failed_file")"
+	fi
+	echo "$video_id" >>"$FAILED_IDS"
+	echo "[ERROR] Marked video ID $video_id as failed" >&2
+	rm -f "$ATTEMPTS_DIR/$video_id" "$ATTEMPTS_DIR/$video_id.interrupts"
+	if [[ $LEGACY_FALLBACK -eq 1 ]]; then
+		rm -f "$CURRENT_VIDEO_ID"
+	fi
+}
 
 mkdir -p "$TRANSCODING_DIR" "$FINISHED_DIR" "$SIDE_DIR" "$PENDING_DIR" "$QUAR_DIR" "$FINISHED_ORIGINS" "$FAILED_DIR" "$ATTEMPTS_DIR"
 
@@ -234,41 +324,34 @@ for input_file in "${FILES[@]}"; do
 	# A stale output from an earlier run must not be presented as fresh output.
 	rm -f "$output_file" "$final_file"
 
-	# Persist the attempt count before launching HandBrake: if the unit is
-	# killed mid-encode, the saved count still reflects the interrupted attempt.
 	attempts_file="$ATTEMPTS_DIR/$VIDEO_ID"
-	attempts=0
-	[[ -f $attempts_file ]] && attempts=$(cat "$attempts_file")
+	interrupts_file="$ATTEMPTS_DIR/$VIDEO_ID.interrupts"
+	attempts=$(read_count "$attempts_file")
+	interrupts=$(read_count "$interrupts_file")
 
-	# Give up immediately (on recovery) for an encode that already reached the
+	# Give up immediately (on recovery) for an encode that already reached a
 	# bound when a previous run was interrupted.
-	if [[ $attempts -ge $MAX_ATTEMPTS ]]; then
-		echo "[ERROR] Conversion of $filename already failed $attempts attempt(s); giving up" >&2
+	if [[ $attempts -ge $MAX_ATTEMPTS || $interrupts -ge $MAX_INTERRUPTIONS ]]; then
 		rm -f "$output_file"
-		failed_file="$FAILED_DIR/$filename"
-		n=0
-		while [[ -e $failed_file ]]; do
-			n=$((n + 1))
-			failed_file="$FAILED_DIR/${filename}.${n}"
-		done
-		mkdir -p "$FAILED_DIR"
-		mv "$input_file" "$failed_file"
-		if [[ -f $side_file ]]; then
-			mkdir -p "$FAILED_DIR/metadata"
-			mv "$side_file" "$FAILED_DIR/metadata/$(basename "$failed_file")"
-		fi
-		echo "$VIDEO_ID" >>"$FAILED_IDS"
-		rm -f "$attempts_file"
-		if [[ $LEGACY_FALLBACK -eq 1 ]]; then
-			rm -f "$CURRENT_VIDEO_ID"
-		fi
+		give_up "$input_file" "$side_file" "$VIDEO_ID" "$attempts failed attempt(s), $interrupts interruption(s)"
 		continue
 	fi
 
-	attempts=$((attempts + 1))
-	echo "$attempts" >"$attempts_file"
+	# Not enough memory or disk right now: end the cycle like a busy shared
+	# lock. Nothing is counted; the launcher timer resumes the cycle later.
+	shortage=$(resource_shortage "$input_file")
+	if [[ -n $shortage ]]; then
+		echo "[INFO] Not starting $filename: $shortage; ending this cycle"
+		touch "$EMPTY_FLAG"
+		break
+	fi
 
-	echo "[INFO] Converting: $input_file -> $output_file (attempt $attempts/$MAX_ATTEMPTS)"
+	# Persist the interruption count before launching HandBrake: if the unit
+	# is killed (OOM) mid-encode, the saved count reflects it, and it is put
+	# back below for any outcome that is not an interruption.
+	echo "$((interrupts + 1))" >"$interrupts_file"
+
+	echo "[INFO] Converting: $input_file -> $output_file (failed attempts $attempts/$MAX_ATTEMPTS, interruptions $interrupts/$MAX_INTERRUPTIONS)"
 
 	if HandBrakeCLI --preset-import-file "$PRESET_FILE" \
 		--preset "$PRESET_NAME" \
@@ -319,7 +402,7 @@ for input_file in "${FILES[@]}"; do
 		# Mark as completed - only this file's ID, never a shared one.
 		echo "$VIDEO_ID" >>"$COMPLETED_IDS"
 		echo "[INFO] Marked video ID $VIDEO_ID as completed"
-		rm -f "$ATTEMPTS_DIR/$VIDEO_ID"
+		rm -f "$attempts_file" "$interrupts_file"
 
 		rm -f "$pend_record"
 		if [[ $LEGACY_FALLBACK -eq 1 ]]; then
@@ -328,16 +411,22 @@ for input_file in "${FILES[@]}"; do
 	else
 		code=$?
 
-		# Killed by the kernel OOM killer: transient by definition; the saved
-		# counter (already incremented before the encode) keeps the retry bound
-		# across restarts. Either way, an encode that has reached the attempt
-		# bound gives up below.
 		if [[ $code -eq 137 ]]; then
-			echo "[WARN] HandBrake killed by the kernel OOM killer (exit 137); keeping $input_file for a later retry (attempt $attempts/$MAX_ATTEMPTS)" >&2
-		elif [[ $attempts -lt $MAX_ATTEMPTS ]]; then
-			echo "[ERROR] Conversion failed (exit $code) for $filename; keeping it for a later retry (attempt $attempts/$MAX_ATTEMPTS)" >&2
+			# Killed by the kernel OOM killer: memory ran short because of
+			# something else on the host, not because of the file.
+			interrupts=$((interrupts + 1))
+			echo "[WARN] HandBrake killed by the kernel OOM killer (exit 137); keeping $input_file for a later retry (interruption $interrupts/$MAX_INTERRUPTIONS, not a failed attempt)" >&2
+		elif [[ $(free_disk_bytes) -lt $DISK_FULL_BYTES ]]; then
+			# Measured before the partial output is removed: the disk filled up.
+			interrupts=$((interrupts + 1))
+			echo "[WARN] Conversion stopped with the disk full (exit $code); keeping $input_file for a later retry (interruption $interrupts/$MAX_INTERRUPTIONS, not a failed attempt)" >&2
+		else
+			echo "$interrupts" >"$interrupts_file"
+			attempts=$((attempts + 1))
+			echo "$attempts" >"$attempts_file"
+			echo "[ERROR] Conversion failed (exit $code) for $filename (failed attempt $attempts/$MAX_ATTEMPTS)" >&2
 		fi
-		if [[ $attempts -lt $MAX_ATTEMPTS ]]; then
+		if [[ $attempts -lt $MAX_ATTEMPTS && $interrupts -lt $MAX_INTERRUPTIONS ]]; then
 			# A kept input is retried by the launcher timer, not straight away:
 			# the flag ends this convert -> upload -> fetch cycle after the
 			# upload, so a failing file can't use up its attempts in one go.
@@ -346,35 +435,11 @@ for input_file in "${FILES[@]}"; do
 			continue
 		fi
 
-		# Give up after MAX_ATTEMPTS: move the input aside to the failed dir
-		# and log loudly. Files without a sidecar still move aside; an
+		# A bound reached: move the input aside to the failed dir and log
+		# loudly. Files without a sidecar still move aside; an
 		# unresolved-origin file is already quarantined above, not here.
 		rm -f "$output_file"
-		if [[ $code -eq 137 ]]; then
-			echo "[ERROR] HandBrake OOM-killed $filename after $attempts attempts; giving up" >&2
-		else
-			echo "[ERROR] Conversion of $filename failed after $attempts attempts; giving up" >&2
-		fi
-		failed_file="$FAILED_DIR/$filename"
-		n=0
-		while [[ -e $failed_file ]]; do
-			n=$((n + 1))
-			failed_file="$FAILED_DIR/${filename}.${n}"
-		done
-		mkdir -p "$FAILED_DIR"
-		mv "$input_file" "$failed_file"
-		if [[ -f $side_file ]]; then
-			# The sidecar carries the origin record; keep it in a metadata dir
-			# named by the chosen failed file so it cannot clobber the video.
-			mkdir -p "$FAILED_DIR/metadata"
-			mv "$side_file" "$FAILED_DIR/metadata/$(basename "$failed_file")"
-		fi
-		echo "$VIDEO_ID" >>"$FAILED_IDS"
-		echo "[ERROR] Marked video ID $VIDEO_ID as failed (gave up after $attempts attempts)" >&2
-		rm -f "$attempts_file"
-		if [[ $LEGACY_FALLBACK -eq 1 ]]; then
-			rm -f "$CURRENT_VIDEO_ID"
-		fi
+		give_up "$input_file" "$side_file" "$VIDEO_ID" "$attempts failed attempt(s), $interrupts interruption(s)"
 	fi
 done
 

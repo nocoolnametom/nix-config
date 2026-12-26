@@ -558,6 +558,36 @@ in
       '';
     };
 
+    maxInterruptions = mkOption {
+      type = ints.positive;
+      default = 20;
+      description = ''
+        How many times an encode of one video may be cut short by something
+        outside the file (the OOM killer, or a full disk) before the file is
+        moved aside. These do not count as failed attempts.
+      '';
+    };
+
+    minAvailableMemoryGB = mkOption {
+      type = nullOr ints.positive;
+      default = null;
+      description = ''
+        Do not start an encode while the host's available memory
+        (MemAvailable) is below this many GiB; the cycle ends and the
+        launcher timer resumes it later. Null disables the check.
+      '';
+    };
+
+    minFreeDiskGB = mkOption {
+      type = nullOr ints.positive;
+      default = null;
+      description = ''
+        Do not start an encode unless the transcoding directory's filesystem
+        has room for the input's size plus this many GiB; the cycle ends and
+        the launcher timer resumes it later. Null disables the check.
+      '';
+    };
+
     user = mkOption {
       type = str;
       default = "stash-video-conversion";
@@ -650,6 +680,13 @@ in
         ORIGINS_DIR = originsDir;
         PRESET_FILE = cfg.handbrakePresetJsonFilePath;
         PRESET_NAME = cfg.handbrakePreset;
+        MAX_INTERRUPTIONS = toString cfg.maxInterruptions;
+      }
+      // lib.optionalAttrs (cfg.minAvailableMemoryGB != null) {
+        MIN_AVAILABLE_MEM_GB = toString cfg.minAvailableMemoryGB;
+      }
+      // lib.optionalAttrs (cfg.minFreeDiskGB != null) {
+        MIN_FREE_DISK_GB = toString cfg.minFreeDiskGB;
       }
       // lib.optionalAttrs (cfg.sharedLockPath != null) {
         SHARED_LOCK_PATH = cfg.sharedLockPath;
