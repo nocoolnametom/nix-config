@@ -64,6 +64,8 @@
       principals = lib.concatStringsSep "," [
         configVars.gitHubEmail
         configVars.gitLabEmail
+        # Public address for PebbleOS contributions, which refuse GitHub noreply addresses
+        "tom+pebble@${configVars.domain}"
         configVars.email.work
       ];
     in

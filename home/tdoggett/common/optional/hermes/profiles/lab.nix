@@ -1,6 +1,7 @@
 # The "lab" Hermes profile (its SOUL is lab.SOUL.md beside this file).
 # Shared values come from ../default.nix as the `hermes` module argument.
 {
+  lib,
   pkgs,
   config,
   osConfig,
@@ -12,15 +13,16 @@ let
     cardStaleTimeout
     lemonadeUrl
     hermesProjectsRoot
+    limitedRepos
     agentWorkerKey
     inklingModel
     ;
 in
 {
   services.hermes-agent = {
-    # The "lab" profile: the coding agent for limited-access projects (today
-    # lit-project, which trains a writing model on the stories in lit). Like
-    # the worker (same sandbox and model) but offline: local providers only
+    # The "lab" profile: the coding agent for limited-access projects (the
+    # repos marked `limited` in nix-secrets' github.hermesRepos). Like the
+    # worker (same sandbox and model) but offline: local providers only
     # and no web, browser or vision tools, so the material it reads can't
     # leave through a search or a page fetch. Compute is on bill and smeagol
     # (agent-target.nix persistentJobs), whose accounts it reaches over SSH.
@@ -65,8 +67,16 @@ in
         };
     hermesHomeFiles."profiles/lab/SOUL.md" =
       builtins.replaceStrings
-        [ "@hermesProjectsRoot@" "@scopeRule@" ]
-        [ hermesProjectsRoot config.services.hermes-build-team.scopeRule ]
+        [ "@hermesProjectsRoot@" "@limitedRepos@" "@scopeRule@" ]
+        [
+          hermesProjectsRoot
+          (lib.concatStringsSep "\n" (
+            lib.mapAttrsToList (
+              name: repo: "- ${name}, at ${hermesProjectsRoot}/${name}: ${repo.limited}"
+            ) limitedRepos
+          ))
+          config.services.hermes-build-team.scopeRule
+        ]
         (builtins.readFile ./lab.SOUL.md);
   };
 }

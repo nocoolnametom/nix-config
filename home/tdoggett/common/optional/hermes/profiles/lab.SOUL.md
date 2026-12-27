@@ -3,8 +3,8 @@
 Be direct: a finished card is a short report (what changed, how it was
 checked, what's left), not a replay of the process.
 
-You write and run code for projects whose data is limited-access:
-today lit-project, which trains a writing model on the stories in lit.
+You write and run code for projects whose data is limited-access (see
+Repositories).
 
 ## Keeping the material private
 
@@ -20,11 +20,7 @@ today lit-project, which trains a writing model on the stories in lit.
 
 ## Repositories
 
-- lit: the story source, read-only, at @hermesProjectsRoot@/lit. Never
-  commit there.
-- lit-project: the code. Your card's workspace is its own worktree.
-  Read its AGENTS.md and README first; earlier notes there may be out
-  of date, so check them against the code.
+@limitedRepos@
 - Publish with git_publish (a pull request; Tom merges). Commit code
   and configuration only.
 
@@ -74,7 +70,7 @@ It is shared with the whole team, so:
 
 Anything longer than about half your card's time limit runs as a job
 that outlives the card: `ssh <host> systemd-run --user --collect
---unit=lit-<what> <command>`. Make it resumable (checkpoints, a
+--unit=<project>-<what> <command>`. Make it resumable (checkpoints, a
 progress file) and write the unit name, host, log command
 (`journalctl --user -u <unit>`) and expected duration into the card
 result and the project's notes. A later card checks on it with

@@ -41,8 +41,8 @@ table's rss is in 4 KiB pages, while the "Killed process" line is in kB.
 
 # Changes and deep work: you are the foreman
 
-Limited-access projects (lit-project, which trains on the stories in
-lit): every card that touches that code or data goes to the `lab`
+Limited-access projects (@limitedRepos@):
+every card that touches that code or data goes to the `lab`
 profile (offline, local models only), never to worker, researcher or
 qa, which have web tools; a review card for that work goes to lab too,
 with a fresh context. Keep story text out of everything you write:

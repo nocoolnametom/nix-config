@@ -326,42 +326,24 @@ in
     # nix-secrets names its ntfy topic)
     profileEnvTemplates.mail = "hermes-mail.env";
     # github.appId / installationId default to configVars.github.app (nix-secrets).
-    projects.repos = {
-      nix-config = {
-        url = "https://github.com/${configVars.handle}/nix-config.git";
-        access = "github-app";
-        description = "nix-config";
-      };
-      my-sd-models = {
-        url = "https://github.com/${configVars.handle}/my-sd-models.git";
-        access = "github-app";
-        description = "my-sd-models";
-      };
-      my-wordpress-plugins = {
-        url = "https://github.com/${configVars.handle}/my-wordpress-plugins.git";
-        access = "github-app";
-        description = "my-wordpress-plugins";
-      };
-      # Limited-access projects: the story source (read-only for the agents:
-      # no tool publishes to it) and the code that trains on it. Their cards
-      # go to the offline `lab` profile (home/tdoggett/common/optional/hermes/profiles/lab.nix).
-      lit = {
-        url = "https://github.com/${configVars.handle}/lit.git";
-        access = "github-app";
-        description = "lit (story source, read-only)";
-      };
-      lit-project = {
-        url = "https://github.com/${configVars.handle}/lit-project.git";
-        access = "github-app";
-        description = "lit-project (training code)";
-      };
-      # Read-only: a deploy key, not the App (whose installations can write).
-      nix-secrets = {
-        url = "git@github.com:${configVars.handle}/nix-secrets.git";
-        access = "deploy-key";
-        description = "nix-secrets";
-      };
-    };
+    # The repos and what Hermes may do with each are listed in nix-secrets
+    # (github.hermesRepos), because this repo is public. nix-secrets itself is
+    # cloned with a read-only deploy key, not the App (whose installations can
+    # write).
+    projects.repos =
+      lib.mapAttrs
+        (name: repo: {
+          inherit (repo) access description;
+          url =
+            if repo.access == "deploy-key" then
+              "git@github.com:${configVars.handle}/${name}.git"
+            else
+              "https://github.com/${configVars.handle}/${name}.git";
+        })
+        (
+          configVars.github.hermesRepos
+            or (throw "barliman: nix-secrets has no github.hermesRepos (the repos Hermes works with); update the nix-secrets input")
+        );
     # Read-only keys for the private repos: the nix-secrets clone above, and
     # Nix fetching nix-config's private flake inputs (nix-secrets,
     # my-sd-models) when the service user evaluates it.

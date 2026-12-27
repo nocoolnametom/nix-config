@@ -166,6 +166,13 @@ let
   systemMode = hermesSystem.enable or false;
   # Where the main profile reads Tom's repos (hermes-system's project clones).
   hermesProjectsRoot = hermesSystem.projects.root or "/var/lib/hermes-projects";
+  # The repos Hermes works with, by name: listed in nix-secrets, because this
+  # repo is public (hosts/barliman/default.nix clones them from the same list).
+  hermesRepos =
+    configVars.github.hermesRepos
+      or (throw "home/tdoggett/common/optional/hermes: nix-secrets has no github.hermesRepos; update the nix-secrets input");
+  # The limited-access ones, which only the offline lab profile works on.
+  limitedRepos = lib.filterAttrs (_: repo: repo ? limited) hermesRepos;
   # Key the Hermes profiles log in to agent-worker with: the service user's
   # copy once Hermes runs as a system service.
   agentWorkerKey =
@@ -404,6 +411,7 @@ in
       imageJobsDir
       systemMode
       hermesProjectsRoot
+      limitedRepos
       agentWorkerKey
       billInService
       billPrimaryLLMs
@@ -499,12 +507,9 @@ in
     ];
     # The GitHub App is installed on each; every one needs a ruleset on its
     # default branch that the App can't bypass.
-    repos = map (name: "${configVars.handle}/${name}") [
-      "nix-config"
-      "my-sd-models"
-      "my-wordpress-plugins"
-      "lit-project"
-    ];
+    repos = map (name: "${configVars.handle}/${name}") (
+      lib.attrNames (lib.filterAttrs (_: repo: repo.publish) hermesRepos)
+    );
     # git_test_deploy: push a card branch to testing-<host> for comin to try
     # with `nixos-rebuild test` before the PR. Only hosts with comin's
     # testing branch on that the worker can check afterwards: its SSH targets
