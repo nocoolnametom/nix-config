@@ -48,6 +48,14 @@ let
         -r ${src}/requirements.txt -r ${ggufNodes}/requirements.txt
       echo "$stamp" > "$venv/.nix-stamp"
     fi
+    # The virtualenv links to the Python it was made with. After an update that
+    # Python still uses the previous glibc, which finds no libraries in this
+    # environment, so point the virtualenv at the current one. Installed
+    # packages stay.
+    if [ "$(readlink "$venv/bin/python3")" != ${python312}/bin/python3 ]; then
+      rm -f "$venv"/bin/python*
+      ${python312}/bin/python3 -m venv --without-pip "$venv"
+    fi
     exec "$venv/bin/python" ${src}/main.py "$@"
   '';
 in
