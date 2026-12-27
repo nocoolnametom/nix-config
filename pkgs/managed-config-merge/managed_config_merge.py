@@ -67,6 +67,9 @@ def _strip_jsonc(text: str) -> str:
                 i += 2
                 while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
                     i += 1
+                if i + 1 >= n:
+                    raise ValueError("unterminated JSONC block comment")
+                out.append(" ")
                 i += 2
                 continue
         out.append(c)
