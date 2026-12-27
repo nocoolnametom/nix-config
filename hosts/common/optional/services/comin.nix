@@ -132,6 +132,10 @@ in
       # A broken commit should not be rebuilt forever; three tries covers a flaky fetch.
       buildAttemptsLimit = 3;
       buildRetryTimer = 120;
+      # comin's default cuts a build off after 30 minutes. bill and barliman compile
+      # llama.cpp, torch and the like themselves, and on 2026-12-27 all three tries hit
+      # that limit, so neither host deployed anything.
+      buildTimeout = 4 * 60 * 60;
       postBuildCommand = lib.mkIf pushoverEnabled failureAlert;
       postDeploymentCommand = lib.mkIf (deploymentHooks != [ ]) deploymentHook;
     };

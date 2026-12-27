@@ -364,7 +364,6 @@ in
   imports = [
     ../services/hermes-build-team.nix # Hermes Kanban lead/builder/qa profiles
     ../services/hermes-git-publish.nix # git_publish: sandboxed agents push hermes/* branches, open PRs
-    ../services/qwen4-watch.nix # daily Hermes cron script: when Qwen 4 can run here
     ../services/hermes-board-watch.nix # board watch timer (liveness alerts) + kanban.db backup
     # Hermes Agent - must be imported after inputs are available
     inputs.hermes-agent.homeManagerModules.default

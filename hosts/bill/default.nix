@@ -68,7 +68,7 @@
     "hosts/common/optional/amdgpu_top.nix"
     "hosts/common/optional/nvtop.nix"
     "hosts/common/optional/llama-cpp.nix" # llama.cpp CLI tools (Vulkan)
-    "hosts/common/optional/llama-cpp-bleeding.nix" # all llama.cpp builds on master's source, for Qwen 4 (temporary)
+    "hosts/common/optional/gufo.nix" # Gufo inference engine CLI, to compare with llama.cpp
     "hosts/common/optional/llmfit.nix" # LLM fit estimates, told the real GPU limit
 
     #################### Users to Create ####################
@@ -106,13 +106,6 @@
   nixpkgs.config.cudaSupport = lib.mkForce false;
   nixpkgs.config.cudnnSupport = lib.mkForce false;
   nixpkgs.config.rocmSupport = true;
-  # nix-amd-ai pins a different whisper-cpp than this nixpkgs ffmpeg-full
-  # expects for --enable-whisper (same workaround as barliman).
-  nixpkgs.overlays = [
-    (final: prev: {
-      ffmpeg-full = prev.ffmpeg-full.override { withWhisper = false; };
-    })
-  ];
 
   # Let the iGPU borrow most of the 192 GB. ONLY together with the BIOS iGPU
   # memory at its minimum - see hosts/common/optional/amd-unified-memory.nix.

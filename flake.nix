@@ -97,8 +97,13 @@
     # Nixified.AI
     nixified-ai.url = "github:nixified-ai/flake";
 
-    # AMD-focused Lemonade/ROCm/NPU stack for Strix hardware
-    nix-amd-ai.url = "github:noamsto/nix-amd-ai";
+    # AMD-focused Lemonade/ROCm/NPU stack for Strix hardware. A fork: the
+    # original (noamsto/nix-amd-ai) was archived in December 2026.
+    nix-amd-ai.url = "github:eyduh/nix-amd-ai";
+
+    # Gufo inference engine for Strix Halo, pinned to a release. Keeps its own
+    # nixpkgs so its binary cache matches (hosts/common/optional/gufo.nix).
+    gufo.url = "github:gufo-org/gufo/v0.45.0";
 
     # Declarative Flatpak management (like homebrew on nix-darwin)
     # "latest" should be the most recent released version

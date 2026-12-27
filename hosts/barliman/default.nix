@@ -67,12 +67,10 @@ in
     "hosts/common/optional/bluetooth.nix"
     "hosts/common/optional/foreign-binaries.nix"
     "hosts/common/optional/llama-cpp.nix" # llama.cpp CLI tools (Vulkan)
-    "hosts/common/optional/llama-cpp-bleeding.nix" # all llama.cpp builds on master's source, for Qwen 4 (temporary)
     "hosts/common/optional/llmfit.nix" # LLM fit estimates, told the real GPU limit
     "hosts/common/optional/image-prompt-loop.nix" # ComfyUI/InvokeAI prompt refinement with vision models
     "hosts/common/optional/manga-photo.nix" # manga pages rebuilt as photorealistic comics on ComfyUI
     "hosts/common/optional/build-cbz-summary.nix" # CBZ comics into searchable screenplays (Magiv3 + bill's vision model)
-    # "hosts/common/optional/inkling-2-mini.nix" # TODO: Re-enable once nixpkgs catches up to llama.cpp b12600+ and strata 0.2.20+
 
     #################### Users to Create ####################
     # "home/${configVars.username}/persistence/barliman.nix"
@@ -188,14 +186,6 @@ in
   nixpkgs.config.cudaSupport = lib.mkForce false;
   nixpkgs.config.cudnnSupport = lib.mkForce false;
   nixpkgs.config.rocmSupport = true;
-  # nix-amd-ai pins a different whisper-cpp than this nixpkgs ffmpeg-full expects
-  # for --enable-whisper. Disable that ffmpeg feature locally so unrelated
-  # packages (like open-webui) keep building while Lemonade is evaluated.
-  nixpkgs.overlays = [
-    (final: prev: {
-      ffmpeg-full = prev.ffmpeg-full.override { withWhisper = false; };
-    })
-  ];
 
   # Let the iGPU borrow most of system RAM. ONLY enable this together with
   # setting the BIOS iGPU memory (UMA frame buffer) to its minimum - see

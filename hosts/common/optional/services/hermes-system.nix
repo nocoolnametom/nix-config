@@ -149,7 +149,7 @@ let
   systemTemplateName = kind: "hermes-system/${templates.${kind}}";
   systemTemplatePath = kind: config.sops.templates.${systemTemplateName kind}.path;
 
-  # `notify-email`, for cron scripts (e.g. qwen4-watch), when the user has it.
+  # `notify-email`, for cron scripts, when the user has it.
   userHasNotifyEmail = lib.any (p: (p.name or "") == "notify-email") hmUser.home.packages;
   smtpKeys = [
     "host"
