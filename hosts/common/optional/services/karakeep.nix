@@ -7,8 +7,7 @@
 }:
 let
   # Karakeep tags and summarises both text and images, so it needs a model that
-  # accepts image input: bill's "visual" role (its stock Qwen4 since
-  # 2026-12-20, replacing barliman's Qwen3-VL-8B), reached through barliman's
+  # accepts image input: bill's "visual" role (its Qwen4), reached through barliman's
   # Lemonade and its `bill` cloud provider (bill.<id>, without the user.
   # prefix). Tested that way with an image and Karakeep's JSON schema: valid
   # JSON after a short think. Taking it from my-sd-models rather than

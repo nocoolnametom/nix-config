@@ -894,7 +894,7 @@ in
       );
       default = { };
       example = lib.literalExpression ''
-        { lead = { provider = "lemonade-local"; model = "bill.Qwen3.5-122B-A10B-MTP-GGUF"; }; }
+        { lead = { provider = "lemonade-local"; model = "bill.Qwen4-35B-A3B-Q6_K-GGUF"; }; }
       '';
       description = ''
         Per-role model overrides (keys: lead, tester, builder, qa, retro).

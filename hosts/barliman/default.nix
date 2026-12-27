@@ -20,6 +20,8 @@ let
   # there against each host's Lemonade catalog.
   primaryLLMs = pkgs.my-sd-models.machinePrimaryLLMs.barliman;
   billPrimaryLLMs = pkgs.my-sd-models.machinePrimaryLLMs.bill;
+  # As Lemonade lists it (no `user.`).
+  billCodingModel = lib.removePrefix "user." billPrimaryLLMs.coding;
 in
 {
   imports = [
@@ -78,8 +80,7 @@ in
   ]);
 
   # Caption model from my-sd-models' machinePrimaryLLMs/barliman.nix; the
-  # critic is bill's (its stock Qwen4 since 2026-12-20, replacing barliman's
-  # Qwen3-VL-8B), through this Lemonade's `bill` cloud provider.
+  # critic is bill's Qwen4, through this Lemonade's `bill` cloud provider.
   programs.image-prompt-loop.captionModel = primaryLLMs.caption;
   programs.image-prompt-loop.criticModel = "bill.${lib.removePrefix "user." billPrimaryLLMs.critic}";
   # Hermes runs it too (its image-restyle skill), with a shared batch folder
@@ -102,24 +103,14 @@ in
   # between the hosts (and gains or loses `bill.`) needs its grant set again.
   services.open-webui.lemonadeChatModels = [
     "Llama-3.2-3B-Instruct-GGUF"
-    "Inkling-2-Mini-GGUF"
     # The default (below): the pinned Inkling copy every Hermes profile and
-    # the screenshot reader already use, so chats here add no memory. The
-    # plain entry is a second ~19 GB copy, loaded into this host's one other
-    # chat slot.
+    # the screenshot reader already use, so chats here add no memory.
     "Inkling-2-Mini-GGUF-hermes"
     # Bill's chat models, via local Lemonade's cloud provider. Duplicates,
-    # other Hermes adapters and audio models stay out. The coder and Huihui
-    # moved there from barliman on 2026-12-05.
-    "bill.Qwen3.5-122B-A10B-MTP-GGUF"
-    "bill.gpt-oss-120b-mxfp-GGUF"
-    "bill.Qwen4-35B-A3B-Q8_0-GGUF"
-    # The only coder: Qwen3-Coder-30B-A3B was dropped on 2026-12-10, after
-    # scoring last of the four candidates in the worker model trials.
-    "bill.Qwen3-Coder-Next-GGUF"
+    # other Hermes adapters and audio models stay out.
     "bill.Huihui-Qwen3.8-27B-abliterated-GGUF-Q6_K"
-    # The explicit-fiction model (thinking off by default; see its entry in
-    # my-sd-models' machineLemonadeModels/bill.nix).
+    # bill's main model, which Hermes uses too (thinks by default; see its
+    # entry in my-sd-models' machineLemonadeModels/bill.nix).
     "bill.Qwen4-35B-A3B-dealignai-Q6_K-GGUF"
   ];
   # How the uncensored chat models should write generate_video prompts (the
@@ -136,8 +127,8 @@ in
   services.open-webui.declaredSkills.video-batch = import "${inputs.my-sd-models}/prompts/owu-video-batch-skill.nix";
   # Workspace models (their prompts and settings live in my-sd-models).
   services.open-webui.declaredModels = import "${inputs.my-sd-models}/open-webui/models.nix";
-  # The story bibles' keeper: Hermes's planning model on bill (Qwen4 Q8 since
-  # 2026-12-20; the 122B before), so keeping them loads no extra model.
+  # The story bibles' keeper: Hermes's planning model on bill, so keeping
+  # them loads no extra model.
   services.open-webui.declaredFunctions.story_keeper.valves.keeper_model =
     "bill.${lib.removePrefix "user." billPrimaryLLMs.planning}";
   # Hermes's "hermesFast" role, as Lemonade lists it (no `user.`).
@@ -151,15 +142,13 @@ in
   # third of bill's weight (100) has bill take its requests first: this
   # host's GPU keeps only one chat slot free.
   services.olla.backends.barliman.priority = 33;
-  # Olla also routes Qwen3-Coder-Next (bill only) for smolcoder, which can't
-  # send Lemonade's key (home/tdoggett/barliman.nix). smolcoder speaks the
-  # Ollama API and sends the name as Lemonade's Ollama listing tags it,
+  # Olla also routes bill's "coding" model for smolcoder, which can't send
+  # Lemonade's key (home/tdoggett/barliman.nix). smolcoder speaks the Ollama
+  # API and sends the name as Lemonade's Ollama listing tags it,
   # "<name>:latest", which Olla doesn't map back to the bare name by itself.
-  # Side effect: it is also offered as pool.Qwen3-Coder-Next-GGUF.
-  services.olla.models = [ billPrimaryLLMs.coding ];
-  services.olla.extraSettings.model_aliases."${billPrimaryLLMs.coding}:latest" = [
-    billPrimaryLLMs.coding
-  ];
+  # Side effect: it is also offered as pool.<name>.
+  services.olla.models = [ billCodingModel ];
+  services.olla.extraSettings.model_aliases."${billCodingModel}:latest" = [ billCodingModel ];
 
   # Lemonade's cloud backend forwards chat only. Audio goes directly to Bill.
   # Both hosts already share this API key; the

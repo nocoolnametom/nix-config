@@ -28,15 +28,15 @@
     common/optional/hermes # Hermes Agent: service, profiles and SOULs
   ];
 
-  # smolcoder's web UI on Qwen3-Coder-Next (bill), through Olla's Lemonade
+  # smolcoder's web UI on bill's "coding" model, through Olla's Lemonade
   # route: Olla adds the Lemonade key that smolcoder can't send, and sends the
   # model to bill, the only host serving it. This host's Olla (hosts/barliman)
-  # routes Coder-Next and maps the ":latest" name smolcoder sends to it. The
+  # routes it and maps the ":latest" name smolcoder sends to it. The
   # window is bill's (n_ctx 262144), so smolcoder's num_ctx causes no reload.
   services.smolcoder-web = {
     ollamaHost = "http://127.0.0.1:${toString osConfig.services.olla.port}/olla/lemonade";
-    # bill's "coding" role (Qwen3-Coder-Next); Olla must offer it.
-    model = pkgs.my-sd-models.machinePrimaryLLMs.bill.coding;
+    # Olla must offer it, under the name Lemonade lists (no `user.`).
+    model = lib.removePrefix "user." pkgs.my-sd-models.machinePrimaryLLMs.bill.coding;
     contextWindow = 262144;
   };
   assertions = [

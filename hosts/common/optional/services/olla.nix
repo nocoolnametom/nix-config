@@ -10,8 +10,7 @@
 #  (bill.<model>, ...) still go to that host only.
 #
 #  Pooled by default: the custom models (my-sd-models customModels) whose
-#  definitions are identical in this host's catalog and every peer's, which
-#  for the Qwen4 entry is nix/lemonade-pooled.nix there. A model defined
+#  definitions are identical in this host's catalog and every peer's. A model defined
 #  differently anywhere is left out rather than served unevenly; only the
 #  number of requests a host runs at once (--parallel) may differ.
 #

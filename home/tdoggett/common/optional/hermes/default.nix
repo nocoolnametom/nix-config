@@ -201,7 +201,9 @@ let
   # The image-restyle skill's careful critic: bill's `critic` role, a
   # thinking vision model (a review takes minutes, not seconds).
   imageDeepCritic = if billPrimaryLLMs != null then viaBill billPrimaryLLMs.critic else null;
-  # Window bill serves its planning model with (hosts/bill/default.nix, recipeOptions)
+  # Window Hermes is told for bill's planning and reviewer model, which bill
+  # serves with twice this, shared by all its requests (my-sd-models,
+  # machineLemonadeModels/bill.nix).
   billContextLength = 131072;
   # The window each Hermes profile is told for barliman's Inkling-2-Mini-GGUF-hermes
   # (the "hermes"/"hermesFast" role). Its my-sd-models entry serves four
@@ -211,8 +213,8 @@ let
 
   # barliman's pinned Inkling (the "hermes" role) as a profile model. The
   # -hermes models have no output cap. The lab profile runs on it (its data
-  # is the limited-access stories, which gpt-oss tends to refuse), and the
-  # worker falls back to it (worker.nix fallback_providers).
+  # is the limited-access stories), and the worker falls back to it
+  # (worker.nix fallback_providers).
   inklingModel = {
     provider = "lemonade-local";
     default = hostPrimaryLLMs.hermes or hermesModel;
@@ -223,10 +225,10 @@ let
   # 262K cache, and Hermes compresses at half this, so four sessions fit).
   billWorkerContextLength = 131072;
   # The worker profile's model, which runs every Implement / Review / Test and
-  # PR card: bill's "worker" role (the stock Qwen4 since 2026-12-20, 55-70
-  # tok/s alone; gpt-oss-120b from 2026-12-19), else Inkling. From 2026-12-11 to 2026-12-19 the worker shared barliman's Inkling
-  # with main chat, vision and titles: with two cards and a chat running it fell
-  # to 0.2-12 tok/s while bill sat idle.
+  # PR card: bill's "worker" role, else Inkling. From 2026-12-11 to 2026-12-19
+  # the worker shared barliman's Inkling with main chat, vision and titles:
+  # with two cards and a chat running it fell to 0.2-12 tok/s while bill sat
+  # idle.
   workerModel =
     if billPrimaryLLMs != null && billPrimaryLLMs ? worker then
       {
@@ -460,14 +462,11 @@ in
         tester = fastModel;
       }
       // lib.optionalAttrs (billPrimaryLLMs != null) {
-        # The reviewer: bill's "reviewer" (the stock Qwen4 since 2026-12-20,
-        # after a review test where it found the most known defects; Gemma 4
-        # and GPT-OSS before), thinking at "high", the level tested.
-        # Screenshots go to the vision tool (visionModel).
+        # The reviewer: bill's "reviewer", thinking at "high", the level its
+        # review test used. Screenshots go to the vision tool (visionModel).
         qa = {
           provider = "lemonade-local";
           model = viaBill (billPrimaryLLMs.reviewer or billPrimaryLLMs.worker);
-          # bill serves it with the same window (hosts/bill, recipeOptions).
           contextLength = billContextLength;
           reasoningEffort = "high";
           # barliman's Inkling when bill can't answer, as for the worker: a
@@ -529,7 +528,7 @@ in
     # ran (#31, #33, #35, #36, #38, #39) claimed fixes it hadn't made; #40's,
     # moved to Qwen4, fixed all 20 comments with honest replies.
     prWatch = {
-      model = "bill.Qwen4-35B-A3B-Q8_0-GGUF";
+      model = workerModel.default;
       provider = "lemonade-local";
     };
   };

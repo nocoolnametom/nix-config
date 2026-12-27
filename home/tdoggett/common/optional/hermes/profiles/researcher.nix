@@ -2,6 +2,7 @@
 # Shared values come from ../default.nix as the `hermes` module argument.
 {
   pkgs,
+  lib,
   config,
   osConfig,
   hermes,
@@ -75,6 +76,11 @@ in
           skills.external_dirs = [ config.services.hermes-build-team.skillsDir ];
           agent.local_stream_stale_timeout = cardStaleTimeout;
           agent.run_budget_seconds = 14400;
+          # bill's Qwen4 rejects Hermes's default "medium", and Hermes then
+          # retries at "low" (as for the lead and retro): send that at once.
+          agent.reasoning_overrides = lib.optionalAttrs (billPrimaryLLMs != null) {
+            ${viaBill billPrimaryLLMs.planning} = "low";
+          };
           # Session titles on the loaded Inkling, as for the build team.
           auxiliary.title_generation = {
             provider = "lemonade-local";

@@ -5,19 +5,19 @@ Run (offline; no network):
 
 What it does:
   1. Builds the real worker config.yaml for barliman (nix build --no-link).
-  2. Resolves the effective reasoning_effort for the worker's default
-     (Inkling) model and for the bill Qwen4 model, using Hermes's documented
+  2. Resolves the effective reasoning_effort for the worker's default model
+     (bill's Qwen4) and for its Inkling fallback, using Hermes's documented
      precedence: session override (n/a here) > per-model override from
      agent.reasoning_overrides > global agent.reasoning_effort > "medium".
   3. Sends each resolved request to an in-process fake OpenAI server that
      rejects "medium" for the bill Qwen4 model (400) and accepts everything
      else. It asserts:
-       - the worker's default Inkling model keeps its previous level (medium)
+       - the Inkling fallback keeps Hermes's default level (medium)
        - the bill Qwen4 model gets "high" (anything but medium)
 
 Why: bill's Qwen4-35B-A3B 400s on reasoning_effort=medium (supported: low,
 high, xhigh). The worker config inherits the "medium" default, so the
-per-model override is the only thing between the trial and a 400.
+per-model override is the only thing between the worker and a 400.
 
 Note: localhost TCP is blocked in this sandbox, so the "server" is an
 in-process stub, not a socket; the rejection logic is identical.
@@ -28,7 +28,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[6]
 DEFAULT_HOST = "barliman"
-QWEN_MODEL = "bill.Qwen4-35B-A3B-Q8_0-GGUF"
+INKLING_MODEL = "user.Inkling-2-Mini-GGUF-hermes"
 
 
 def parse_config(path):
@@ -116,15 +116,17 @@ def main():
     print(f"worker config: {cfg_path}")
     cfg = parse_config(cfg_path)
 
-    inkling = cfg["model"]["default"]
+    qwen = cfg["model"]["default"]
+    assert qwen.startswith("bill.Qwen4"), f"worker default is not bill's Qwen4: {qwen}"
+    inkling = INKLING_MODEL
     inkling_effort = resolve_effort(cfg, inkling)
-    qwen_effort = resolve_effort(cfg, QWEN_MODEL)
+    qwen_effort = resolve_effort(cfg, qwen)
     print(f"Inkling ({inkling}):         {inkling_effort}")
-    print(f"Qwen4 ({QWEN_MODEL}):  {qwen_effort}")
+    print(f"Qwen4 ({qwen}):  {qwen_effort}")
 
     status, body = fake_openai(inkling, inkling_effort)
     assert status == 200, f"Inkling request failed: {status} {body}"
-    status, body = fake_openai(QWEN_MODEL, qwen_effort)
+    status, body = fake_openai(qwen, qwen_effort)
     assert status == 200, f"Qwen4 request failed at {qwen_effort!r}: {status} {body}"
 
     # The regression half: the Qwen4 model must NOT keep the default level.
@@ -132,9 +134,9 @@ def main():
         "Qwen4 still resolves to medium, which bill's Qwen4 rejects (400): "
         "add agent.reasoning_overrides in the worker profile"
     )
-    # The previous level is kept for the default model.
+    # The override must not leak to the fallback.
     assert inkling_effort == "medium", (
-        f"Inkling default no longer medium: {inkling_effort!r}"
+        f"Inkling fallback no longer medium: {inkling_effort!r}"
     )
     print("OK: Inkling keeps medium; Qwen4 resolves to", qwen_effort)
 

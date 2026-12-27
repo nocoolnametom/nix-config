@@ -1017,7 +1017,7 @@ in
       model = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
         default = null;
-        example = "bill.Qwen4-35B-A3B-Q8_0-GGUF";
+        example = "bill.Qwen4-35B-A3B-Q6_K-GGUF";
         description = "Model the follow-up cards (review fixes, their check, merge conflicts) are pinned to; null keeps the profile's own model.";
       };
       provider = lib.mkOption {
