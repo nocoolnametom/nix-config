@@ -29,6 +29,85 @@ from pathlib import Path
 MISSING = object()
 
 
+def _strip_jsonc(text: str) -> str:
+    """Remove the JSONC extras a strict JSON parser rejects: ``//`` and
+    ``/* */`` comments, and trailing commas. VS Code's settings.json is JSONC
+    and it writes both. Quoted strings are respected, so a ``//`` inside a
+    value is not treated as a comment. The result is parsed as strict JSON; on
+    rewrite the file is written as strict JSON, so any comments that were there
+    are lost (the state file, not the file text, carries a user's edits)."""
+    # Pass 1: drop comments, string-aware.
+    out = []
+    i, n = 0, len(text)
+    in_string = False
+    while i < n:
+        c = text[i]
+        if in_string:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if c == '"':
+                in_string = False
+            i += 1
+            continue
+        if c == '"':
+            in_string = True
+            out.append(c)
+            i += 1
+            continue
+        if c == "/" and i + 1 < n:
+            if text[i + 1] == "/":
+                i += 2
+                while i < n and text[i] != "\n":
+                    i += 1
+                continue
+            if text[i + 1] == "*":
+                i += 2
+                while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                    i += 1
+                if i + 1 >= n:
+                    raise ValueError("unterminated JSONC block comment")
+                out.append(" ")
+                i += 2
+                continue
+        out.append(c)
+        i += 1
+    text = "".join(out)
+    # Pass 2: drop trailing commas (a comma whose next non-space char is } or ]).
+    out = []
+    in_string = False
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if in_string:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if c == '"':
+                in_string = False
+            i += 1
+            continue
+        if c == '"':
+            in_string = True
+            out.append(c)
+            i += 1
+            continue
+        if c == ",":
+            j = i + 1
+            while j < n and text[j] in " \t\r\n":
+                j += 1
+            if j < n and text[j] in "}]":
+                i += 1
+                continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
 def load(path: Path, fmt: str):
     if not path.exists():
         return {}
@@ -39,7 +118,7 @@ def load(path: Path, fmt: str):
         import yaml
 
         return yaml.safe_load(text) or {}
-    return json.loads(text)
+    return json.loads(_strip_jsonc(text))
 
 
 def dump(data, fmt: str) -> str:
@@ -113,7 +192,14 @@ def main() -> int:
     state_path = args.state or args.file.with_name(f".{args.file.name}.nix-state.json")
     defaults = json.loads(args.defaults.read_text())
     pinned = json.loads(args.pinned.read_text()) if args.pinned else {}
-    current = load(args.file, fmt)
+    try:
+        current = load(args.file, fmt)
+    except ValueError as err:
+        # json.JSONDecodeError and UnicodeDecodeError are both ValueErrors. A
+        # live file we cannot parse is left exactly as it is: report loudly and
+        # write nothing (neither the file nor the state).
+        print(f"{args.file}: cannot parse as {fmt} ({err}); leaving it untouched", file=sys.stderr)
+        return 1
     last = json.loads(state_path.read_text()) if state_path.exists() else None
 
     notes: list = []
