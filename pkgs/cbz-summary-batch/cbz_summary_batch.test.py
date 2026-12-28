@@ -71,6 +71,9 @@ if "--magi-only" in a:
         sys.exit(1)
     if not os.path.exists(side["magiv"]):
         put(side["magiv"], json.dumps({"book": name, "pages": []}))
+    if "magiconflict" in name:
+        with open(os.path.join(os.environ["LIBRARY"], "Manga", name), "ab") as f:
+            f.write(b"edited elsewhere")
     if "--write-comicinfo" in a:
         mark("Magiv")
     sys.exit(0)
@@ -279,6 +282,7 @@ def main():
     shutil.rmtree(os.path.join(state, "mirror"))
     os.rename(os.path.join(manga, "z-lowmem.cbz"), os.path.join(manga, "y-later.cbz"))
     make_book(os.path.join(manga, "m-flag.cbz"))
+    make_book(os.path.join(manga, "n-magiconflict.cbz"))
     cfg = config("write", sidecars="write")
     assert batch.main(["--config", cfg, "--limit", "1"]) == 0
     assert statuses()["a-ok.cbz"][0] == "done" and statuses()["d-conflict.cbz"][0] == "reported"
@@ -291,6 +295,9 @@ def main():
     mg = statuses("magiv")
     assert mg["z-lowmem.cbz"] == ("missing", 0) and statuses()["z-lowmem.cbz"][0] == "missing", mg
     assert mg["m-flag.cbz"] == ("done", 0) and mg["y-later.cbz"] == ("done", 0), mg
+    assert mg["n-magiconflict.cbz"] == ("failed", 3)
+    assert "Magiv" not in info(os.path.join(manga, "n-magiconflict.cbz"))
+    assert not os.path.exists(os.path.join(manga, ".magiv", "n-magiconflict.json"))
     assert os.path.isfile(os.path.join(manga, ".magiv", "m-flag.json"))  # uploaded at once
     assert "Magiv" in info(os.path.join(manga, "m-flag.cbz"))
     assert batch.main(["--config", cfg]) == 0

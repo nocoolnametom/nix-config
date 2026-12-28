@@ -85,10 +85,10 @@ let
     a book queued again keeps its entry. `sudo cbz-summary-batch-status` lists
     the books flagged now.
 
-    A flagged book keeps no generated output: its screenplay, summary, Magiv3
-    output, sidecars and work folder are deleted. Its earlier Magiv tag remains
-    in ComicInfo.xml even though the Magiv3 output is gone. Both stages skip it
-    ("flagged" in state.db).
+    A flagged run writes no new summary: its Magiv3 output, sidecars and work
+    folder are deleted. Any earlier ComicInfo.xml summary and Magiv tag remain,
+    even though the Magiv3 output is gone. Both stages skip it ("flagged" in
+    state.db).
 
     To review one: read the reason, then the book itself (`path` is on
     ${cfg.sourceHost}).

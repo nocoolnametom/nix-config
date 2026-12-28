@@ -220,8 +220,7 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS books (
   path TEXT PRIMARY KEY, size INTEGER, mtime TEXT, status TEXT NOT NULL DEFAULT 'pending',
   attempts INTEGER NOT NULL DEFAULT 0, note TEXT, updated TEXT);
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);"""
-# Added for the two stages: the magiv stage's own status, attempts and note, and whether the
-# mirror has sidecar changes the library lacks.
+# Stage state, unsynced sidecars, and requeue progress (1: clear work, 2: already cleared).
 COLUMNS = {"magiv": "TEXT NOT NULL DEFAULT 'pending'", "magiv_attempts": "INTEGER NOT NULL DEFAULT 0",
            "magiv_note": "TEXT", "unsynced": "INTEGER NOT NULL DEFAULT 0",
            "redo": "INTEGER NOT NULL DEFAULT 0"}
@@ -572,7 +571,7 @@ def main(argv=None):
                     help='upload no sidecars this run (as sidecars = "dry-run"): they stay listed and unsynced')
     ap.add_argument("--requeue", nargs="+", metavar="PATH",
                     help="queue these books again (flagged, failed or finished; paths as --status shows "
-                         "them), dropping their screenplay sidecars and work folders, then exit")
+                         "them), dropping mirrored screenplay sidecars and clearing work when processed")
     ap.add_argument("--move-root", nargs=2, metavar=("OLD", "NEW"),
                     help="the library moved: rename the queue's paths under OLD to NEW, then exit")
     a = ap.parse_args(argv)
