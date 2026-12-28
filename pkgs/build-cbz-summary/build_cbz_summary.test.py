@@ -62,15 +62,16 @@ class Fake(http.server.BaseHTTPRequestHandler):
         elif c.startswith("You tag a manga"):
             text = json.dumps({
                 "present": [{"tag": "Green Tea", "confidence": "certain", "pages": "001", "evidence": "matcha"},
-                            {"tag": "Cooking", "confidence": "likely", "pages": "002", "evidence": "a pot"}],
+                            {"tag": "Cooking", "confidence": "likely", "pages": "002", "evidence": "a pot"},
+                            {"tag": "Magiv", "confidence": "certain", "pages": "001", "evidence": "guessed"}],
                 "contradicted": [{"tag": "No Cooking", "pages": "002", "evidence": "Ann cooks dinner"}]})
         elif "Which of these pairs are the SAME person" in c:
             text = json.dumps({"merges": []})
         elif c.startswith("Screenplay ("):
             text = json.dumps({"scenes": [{"pages": "1-3", "setting": "a kitchen",
-                                           "summary": "Ann serves Bob tea, three times."}]})
+                                           "summary": 'ANN serves BOB tea, three times. "THANKS, ANN!"'}]})
         else:
-            text = json.dumps({"synopsis": "Ann and Bob share tea.", "chapters": [],
+            text = json.dumps({"synopsis": "ANN and BOB share tea.", "chapters": [],
                                "themes": ["hospitality"], "keywords": ["tea"]})
         r = json.dumps({"choices": [{"message": {"content": text}, "finish_reason": "stop"}],
                         "usage": {"prompt_tokens": 10, "completion_tokens": 5}}).encode()
@@ -139,19 +140,22 @@ def main():
 
     md = open(os.path.join(tmp, "Tea Time 01.md")).read()  # -o defaults to the book's name
     assert "### Page 001" in md and "### Page 003" in md, md[:500]
-    assert "> **BOB**: Thanks, Ann." in md and "> **ANN**: Here you go, Bob!" in md, md
+    assert "> **Bob**: Thanks, Ann." in md and "> **Ann**: Here you go, Bob!" in md, md
     assert "SFX: clink" in md and "## Story summary" in md and "Ann and Bob share tea." in md, md
+    assert '"THANKS, ANN!"' in md, md
     cast = open(f"{out}/cast.md").read()
-    assert "**ANN** (3 lines)" in cast and "**BOB** (3 lines)" in cast and "long red hair" in cast, cast
+    assert "**Ann** (3 lines)" in cast and "**Bob** (3 lines)" in cast and "long red hair" in cast, cast
     summary = open(f"{out}/summary.md").read()
     assert summary.startswith("# Tea Time 01.cbz") and "Ann serves Bob tea" in summary, summary
     assert "---" not in summary.splitlines()[:3], summary
     doc = json.load(open(f"{out}/book.json"))
-    assert len(doc["pages"]) == 3 and doc["cast"]["C2"]["name"] == "BOB" and doc["index"]["keywords"] == ["tea"]
+    assert len(doc["pages"]) == 3 and doc["cast"]["C2"]["name"] == "Bob" and doc["index"]["keywords"] == ["tea"]
 
     page_calls = [c for c in CALLS if isinstance(c["messages"][-1]["content"], list)]
     assert len(page_calls) == 2, len(page_calls)  # two pages per call
     assert all(c["model"] == "fake-vision" for c in CALLS)
+    summary_calls = [c for c in CALLS if isinstance(c["messages"][-1]["content"], str)]
+    assert any("Match the source's register and tone" in c["messages"][0]["content"] for c in summary_calls)
     # Without --thinking every request turns thinking off (some servers think by default).
     assert all(c.get("chat_template_kwargs") == {"enable_thinking": False} for c in CALLS), CALLS[0].keys()
     first = page_calls[0]["messages"][-1]["content"][0]["text"]
@@ -182,9 +186,31 @@ def main():
     assert sent == ["001, 002", "001, 003"], sent
     pages = [json.loads(ln)["page"] for ln in open(os.path.join(work, "pages.jsonl"))]
     assert pages == ["001", "002", "003"], pages
+    # Older saved screenplays have all-caps resolved names. A summary-only rerun fixes
+    # labels and narrative without changing verbatim dialogue or reading the pages again.
+    spath, ppath = os.path.join(work, "summary.json"), os.path.join(work, "pages.jsonl")
+    saved = json.load(open(spath))
+    for person in saved["cast"].values():
+        if person.get("name"):
+            person["name"] = person["name"].upper()
+    json.dump(saved, open(spath, "w"))
+    old_pages = [json.loads(line) for line in open(ppath)]
+    for page in old_pages:
+        for panel in page["panels"]:
+            panel["characters"] = [s.upper() for s in panel["characters"]]
+            panel["description"] = panel["description"].replace("Ann", "ANN").replace("Bob", "BOB")
+            for line in panel["dialogue"]:
+                line["speaker"] = line["speaker"].upper()
+    with open(ppath, "w") as f:
+        for page in old_pages:
+            f.write(json.dumps(page) + "\n")
     n = len(CALLS)
     build_cbz_summary.main(["-i", book, "--config", cfg, "--summary-only", "-o", f"{out}/resummary.md"])
     assert len(CALLS) - n == 2 and "Ann and Bob share tea." in open(f"{out}/resummary.md").read()
+    redone = json.loads(open(ppath).readline())["panels"][0]
+    assert redone["dialogue"][0]["speaker"] == "Ann"
+    assert redone["dialogue"][0]["text"] == old_pages[0]["panels"][0]["dialogue"][0]["text"]
+    assert "Ann hands Bob" in redone["description"]
 
     # ComicInfo.xml from the finished run, without the model: a dry run first, then for real.
     n = len(CALLS)
@@ -195,6 +221,7 @@ def main():
     with zipfile.ZipFile(book) as z:
         ci = z.read("ComicInfo.xml").decode()
     assert "<Characters>Ann, Bob</Characters>" in ci and "Ann and Bob share tea." in ci, ci
+    assert "<Tags>AI Summary</Tags>" in ci, ci
     assert "build-cbz-summary: v" in ci and "model=fake-vision" in ci, ci
     assert len(CALLS) == n and build_cbz_summary.default_work(book) == work
 
@@ -208,12 +235,15 @@ def main():
             "Cooking": {"description": "someone cooks"},
             "No Cooking": {"description": "no cooking anywhere; eating may still appear", "removable": True},
             "Glasses": {"description": "wears glasses", "aliases": ["Spectacles"]},
+            "Magiv": {"description": "panel analysis completed", "removable": True},
+            "AI Summary": {"description": "summary completed", "removable": True},
             "Comedy": {"description": "played for laughs", "field": "Genre"}}}, f)
     with open(cfg, "a") as f:
         f.write(f'[tags]\nvocabulary = "{vocab}"\nprompt_rules = ["Count tea only when it is drunk."]\n')
     with zipfile.ZipFile(book) as z:
         xml = z.read("ComicInfo.xml").decode()
-    xml = xml.replace("<Notes>", "<Tags>Spectacles, No Cooking, Misc, Mystery</Tags><Genre>comedy</Genre><Notes>")
+    xml = xml.replace("<Tags>AI Summary</Tags>", "<Tags>Spectacles, No Cooking, Misc, Mystery, AI Summary</Tags>")
+    xml = xml.replace("<Notes>", "<Genre>comedy</Genre><Notes>")
     staged = book + ".new"
     rezip(book, staged, xml)
     os.replace(staged, book)
@@ -230,12 +260,14 @@ def main():
     assert len(CALLS) - n == 1 and len(tag_calls) == 1, CALLS[n:]
     assert "The book already has these tags: Glasses, No Cooking, Comedy" in tag_calls[0]["messages"][-1]["content"]
     assert "\n- Count tea only when it is drunk.\n- \"contradicted\"" in tag_calls[0]["messages"][-1]["content"]
+    assert "panel analysis completed" not in tag_calls[0]["messages"][-1]["content"]
     assert open(book, "rb").read() == before and os.path.exists(os.path.join(work, "tags.json"))
     build_cbz_summary.main(["-i", book, "--config", cfg, "--tags-only", "--remove-tags", "--dry-run"])
     assert open(book, "rb").read() == before and len(CALLS) - n == 1  # answer reused
     build_cbz_summary.main(["-i", book, "--config", cfg, "--tags-only", "--remove-tags"])
     ci = info()
-    assert "<Tags>Glasses, Mystery, Green Tea, Tea</Tags>" in ci and "<Genre>Comedy</Genre>" in ci, ci
+    assert "<Tags>Glasses, Mystery, AI Summary, Green Tea, Tea</Tags>" in ci and "<Genre>Comedy</Genre>" in ci, ci
+    assert "Magiv" not in ci, ci
     assert "| tags vocab 7: added Green Tea, Tea; removed No Cooking, Misc" in ci, ci
     assert "Ann and Bob share tea." in ci and len(CALLS) - n == 1, ci  # summary untouched, no new call
     after = open(book, "rb").read()
@@ -383,22 +415,34 @@ def main():
 
     # --magi-only runs the detector, writes .magiv/BOOK.json (group-writable) and reads no page.
     n = len(CALLS)
-    build_cbz_summary.main(["-i", lbook, "--config", config("rev1"), "--sidecars", "--magi-only", "--work", w[1]])
+    before = open(lbook, "rb").read()
+    build_cbz_summary.main(["-i", lbook, "--config", config("rev1"), "--sidecars", "--magi-only",
+                            "--write-comicinfo", "--dry-run", "--work", w[1]])
+    assert open(lbook, "rb").read() == before
+    build_cbz_summary.main(["-i", lbook, "--config", config("rev1"), "--sidecars", "--magi-only",
+                            "--write-comicinfo", "--work", w[1]])
+    assert "Magiv" in zipfile.ZipFile(lbook).read("ComicInfo.xml").decode()
     assert runs == ["rev1"] and len(CALLS) == n, (runs, len(CALLS) - n)
     mdoc = json.load(open(side["magiv"]))
     assert mdoc["format"] == sidecar.MAGIV_FORMAT and mdoc["revision"] == "rev1", mdoc
     assert mdoc["book_key"] == build_cbz_summary.book_key(lbook) and len(mdoc["pages"]) == 3
     assert os.stat(side["magiv"]).st_mode & 0o060 == 0o060
 
-    # A full run reuses it (no detector) and writes .screenplay/BOOK.json and BOOK.md.
+    # A report-mode detector may have left only the sidecar; a later full write
+    # recognizes it and adds Magiv as well as AI Summary.
+    with zipfile.ZipFile(lbook) as z:
+        xml = z.read("ComicInfo.xml").decode().replace(", Magiv", "")
+    rezip(lbook, lbook + ".new", xml)
+    os.replace(lbook + ".new", lbook)
     build_cbz_summary.main(["-i", lbook, "--config", config("rev1"), "--sidecars", "--work", w[1],
-                            "--suggest-tags", "-o", os.path.join(tmp, "side.md")])
+                            "--write-comicinfo", "--suggest-tags", "-o", os.path.join(tmp, "side.md")])
     assert runs == ["rev1"], runs
+    assert "Magiv" in zipfile.ZipFile(lbook).read("ComicInfo.xml").decode()
     sdoc = json.load(open(side["screenplay"]))
     assert sdoc["format"] == sidecar.SCREENPLAY_FORMAT and sdoc["book_key"] == mdoc["book_key"]
     assert sdoc["magiv"] == {"revision": "rev1", "file": "../.magiv/Tea Time 01.json"}, sdoc["magiv"]
     assert len(sdoc["pages"]) == 3 and sdoc["index"]["synopsis"] == "Ann and Bob share tea."
-    assert {c["name"] for c in sdoc["cast"].values()} == {"ANN", "BOB"} and sdoc["tag_answers"]["present"]
+    assert {c["name"] for c in sdoc["cast"].values()} == {"Ann", "Bob"} and sdoc["tag_answers"]["present"]
     # BOOK.md is the screenplay with its summary, then the tags found only likely (not added to
     # ComicInfo.xml), marked so; a certain one is not listed there.
     md = open(side["markdown"]).read()
@@ -463,6 +507,35 @@ def main():
     assert not os.path.exists(os.path.join(lib, ".magiv")) and not os.path.exists(os.path.join(lib, ".screenplay"))
     CHECK.update(minor="no", reason="adults only")
     del sys.modules["magi"]
+
+    # Partial and no-summary runs must not claim a finished AI summary.
+    for flags in (["--limit", "1"], ["--no-summary"]):
+        partial = os.path.join(tmp, "partial-" + flags[0][2:] + ".cbz")
+        rezip(book, partial, "<ComicInfo><Tags>Existing</Tags></ComicInfo>")
+        build_cbz_summary.main(["-i", partial, "--config", cfg, "--no-magi", "--write-comicinfo",
+                                "--work", partial + ".work", "-o", partial + ".md"] + flags)
+        assert b"AI Summary" not in zipfile.ZipFile(partial).read("ComicInfo.xml")
+
+    # An incomplete detector output cannot mark a book finished.
+    partial_magi = os.path.join(tmp, "partial-magi.json")
+    json.dump([magi_record("001")], open(partial_magi, "w"))
+    partial = os.path.join(tmp, "partial-limit.cbz")
+    before = open(partial, "rb").read()
+    try:
+        build_cbz_summary.main(["-i", partial, "--config", cfg, "--magi-only", "--magi", partial_magi,
+                                "--write-comicinfo"])
+        raise AssertionError("incomplete Magiv output was accepted")
+    except SystemExit as e:
+        assert "does not cover every page" in str(e)
+    assert open(partial, "rb").read() == before
+
+    # Discarding one book's cache never deletes another book with the same title.
+    target_work = build_cbz_summary.default_work(partial)
+    other_work = os.path.join(os.path.dirname(target_work), "partial-limit-aaaaaaaaaa")
+    os.makedirs(target_work, exist_ok=True)
+    os.makedirs(other_work, exist_ok=True)
+    build_cbz_summary.main(["-i", partial, "--discard-work"])
+    assert not os.path.exists(target_work) and os.path.isdir(other_work)
 
     # Without a configured model it says what to set.
     try:

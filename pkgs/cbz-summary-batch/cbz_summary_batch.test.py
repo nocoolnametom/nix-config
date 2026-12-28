@@ -35,7 +35,7 @@ exec bash -c "${args[$((i+1))]}"
 """
 
 FAKE_BUILD = """#!PYTHON
-import json, os, sys, zipfile
+import json, os, shutil, sys, zipfile
 a = sys.argv[1:]
 book = a[a.index("-i") + 1]
 name = os.path.basename(book)
@@ -43,6 +43,10 @@ stem, folder = os.path.splitext(name)[0], os.path.dirname(book)
 side = {k: os.path.join(folder, d, stem + ext) for k, d, ext in
         (("magiv", ".magiv", ".json"), ("json", ".screenplay", ".json"), ("md", ".screenplay", ".md"))}
 work = os.path.join(os.environ["XDG_CACHE_HOME"], "build-cbz-summary", stem + "-0123456789")  # <stem>-<book key>
+if "--discard-work" in a:
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    sys.exit(0)
 os.makedirs(work, exist_ok=True)
 print(f"work folder: {work}", file=sys.stderr)
 with open(os.environ["ARGS_LOG"], "a") as f:
@@ -53,13 +57,25 @@ if "lowmem" in name:
 def put(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     open(path, "w").write(text)
+def mark(tag):
+    with zipfile.ZipFile(book) as zi:
+        items = [(i, zi.read(i)) for i in zi.infolist()]
+    with zipfile.ZipFile(book, "w") as zo:
+        for i, data in items:
+            if i.filename == "ComicInfo.xml" and tag.encode() not in data:
+                data = data.replace(b"</Tags>", b", " + tag.encode() + b"</Tags>")
+            zo.writestr(i, data)
 if "--magi-only" in a:
     if "magifail" in name:
         print("detector crashed", file=sys.stderr)
         sys.exit(1)
     if not os.path.exists(side["magiv"]):
         put(side["magiv"], json.dumps({"book": name, "pages": []}))
+    if "--write-comicinfo" in a:
+        mark("Magiv")
     sys.exit(0)
+with open(os.environ["REUSE_LOG"], "a") as f:
+    f.write(json.dumps([name, os.path.exists(side["json"])]) + "\\n")
 if not os.path.exists(side["magiv"]):
     print("no .magiv file", file=sys.stderr)
     sys.exit(1)
@@ -85,6 +101,8 @@ with zipfile.ZipFile(book, "w") as zo:
         zo.writestr(i, data)
 put(side["json"], json.dumps({"source": name}))
 put(side["md"], "# " + name)
+if "--write-comicinfo" in a:
+    mark("AI Summary")
 js = a[a.index("--json") + 1]
 json.dump({"source": name}, open(js, "w"))
 """
@@ -98,7 +116,7 @@ with zipfile.ZipFile(book) as zi:
     items = [(i, zi.read(i)) for i in zi.infolist()]
 with zipfile.ZipFile(book, "w") as zo:
     for i, data in items:
-        zo.writestr(i, data.replace(b"<Tags>busty</Tags>", b"<Tags>Busty</Tags>") if i.filename == "ComicInfo.xml" else data)
+        zo.writestr(i, data.replace(b"<Tags>busty", b"<Tags>Busty") if i.filename == "ComicInfo.xml" else data)
 """
 
 
@@ -125,7 +143,7 @@ def main():
             f.write(text.replace("PYTHON", sys.executable).replace("BASH", shutil.which("bash")))
         os.chmod(p, 0o755)
     os.environ.update(PATH=bin_ + os.pathsep + os.environ.get("PATH", ""), LIBRARY=lib,
-                      ARGS_LOG=os.path.join(tmp, "args.jsonl"))
+                      ARGS_LOG=os.path.join(tmp, "args.jsonl"), REUSE_LOG=os.path.join(tmp, "reuse.jsonl"))
     names = ["a-ok.cbz", "b-flag.cbz", "c-broken.cbz", "d-conflict.cbz", "e-magifail.cbz", "z-lowmem.cbz"]
     for n in names:
         make_book(os.path.join(manga, n))
@@ -195,8 +213,8 @@ def main():
             assert open(os.path.join(manga, n), "rb").read() == originals[n], n
     assert dot_dirs(lib) == [], dot_dirs(lib)
     report = [json.loads(line) for line in open(os.path.join(state, "report.jsonl"))]
-    ok = next(r for r in report if r["path"].endswith("a-ok.cbz"))
-    assert ok["written"] is False and ok["changes"]["Tags"] == ["busty", "Busty"], ok
+    ok = next(r for r in report if r["path"].endswith("a-ok.cbz") and r.get("stage") != "magiv")
+    assert ok["written"] is False and ok["changes"]["Tags"] == ["busty", "Busty, AI Summary"], ok
     assert ok["changes"]["Characters"] == ["", "Ann"], ok
     assert ok["sidecars_uploaded"] is False and "put .screenplay/a-ok.json" in ok["sidecars"], ok
     assert os.path.isfile(mirrored(".screenplay", "a-ok.md"))
@@ -265,7 +283,7 @@ def main():
     assert batch.main(["--config", cfg, "--limit", "1"]) == 0
     assert statuses()["a-ok.cbz"][0] == "done" and statuses()["d-conflict.cbz"][0] == "reported"
     target = os.path.join(manga, "a-ok.cbz")
-    assert "<Characters>Ann</Characters>" in info(target) and "<Tags>Busty</Tags>" in info(target)
+    assert "<Characters>Ann</Characters>" in info(target) and "<Tags>Busty, AI Summary</Tags>" in info(target)
     assert stat.S_IMODE(os.stat(target).st_mode) == 0o640
     assert not [f for f in os.listdir(manga) if f.endswith(".cbz-summary-batch")]
     assert batch.main(["--config", cfg, "--discover"]) == 0
@@ -274,6 +292,7 @@ def main():
     assert mg["z-lowmem.cbz"] == ("missing", 0) and statuses()["z-lowmem.cbz"][0] == "missing", mg
     assert mg["m-flag.cbz"] == ("done", 0) and mg["y-later.cbz"] == ("done", 0), mg
     assert os.path.isfile(os.path.join(manga, ".magiv", "m-flag.json"))  # uploaded at once
+    assert "Magiv" in info(os.path.join(manga, "m-flag.cbz"))
     assert batch.main(["--config", cfg]) == 0
     st = statuses()
     assert st["d-conflict.cbz"] == ("failed", 3), st
@@ -283,6 +302,7 @@ def main():
     assert st["y-later.cbz"][0] == "done" and os.path.isfile(os.path.join(manga, ".screenplay", "y-later.json"))
     # Flagged after its Magiv3 sidecar was uploaded: the library's copy goes too.
     assert st["m-flag.cbz"][0] == "flagged" and not os.path.exists(os.path.join(manga, ".magiv", "m-flag.json"))
+    assert "Magiv" in info(os.path.join(manga, "m-flag.cbz"))
 
     # Queued again by hand: the flagged book goes back to both stages (its Magiv3 output is gone);
     # a finished one loses its screenplay sidecar and work folder but keeps its Magiv3 output.
@@ -290,6 +310,11 @@ def main():
     mirror_later = os.path.join(state, "mirror", manga.lstrip("/"))
     assert os.path.isfile(os.path.join(mirror_later, ".screenplay", "y-later.json"))
     assert glob.glob(os.path.join(state, "cache", "build-cbz-summary", "y-later-*"))
+    other_work = os.path.join(state, "cache", "build-cbz-summary", "y-later-aaaaaaaaaa")
+    os.makedirs(other_work)
+    db = batch.open_db(state)
+    db.execute("UPDATE books SET unsynced = 1 WHERE path = ?", (later,))
+    db.commit()
     assert batch.main(["--config", cfg, "--requeue", flag + "x"]) == 2
     assert batch.main(["--config", cfg, "--requeue", flag, later]) == 0
     db = batch.open_db(state)
@@ -298,9 +323,14 @@ def main():
     assert row(later)[:3] == ("pending", 0, "done"), row(later)
     assert not os.path.exists(os.path.join(mirror_later, ".screenplay", "y-later.json"))
     assert os.path.isfile(os.path.join(mirror_later, ".magiv", "y-later.json"))
-    assert not glob.glob(os.path.join(state, "cache", "build-cbz-summary", "y-later*"))
+    assert os.path.isdir(other_work)
+    assert batch.main(["--config", cfg, "--sync"]) == 0
+    assert os.path.isfile(os.path.join(manga, ".screenplay", "y-later.json"))
     assert any("m-flag" in line for line in open(os.path.join(state, "flagged.jsonl")))  # the record stays
     assert batch.main(["--config", cfg, "--stage", "magiv"]) == 0 and batch.main(["--config", cfg]) == 0
+    reused = [json.loads(line) for line in open(os.environ["REUSE_LOG"])]
+    assert [present for name, present in reused if name == "y-later.cbz"][-1] is False, reused
+    assert os.path.isdir(other_work)
     st = statuses()
     assert st["m-flag.cbz"][0] == "flagged" and st["y-later.cbz"][0] == "done", st
     assert sum("m-flag" in line for line in open(os.path.join(state, "flagged.jsonl"))) == 2

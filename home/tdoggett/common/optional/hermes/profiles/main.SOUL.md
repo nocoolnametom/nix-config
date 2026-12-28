@@ -133,7 +133,17 @@ secrets and identifying values left out.
    with `nixos-rebuild test`, undone by a reboot or the daily reset),
    then the worker checks the result over SSH (comin's journal shows
    the commit deployed, then the change itself), and says in the pull
-   request what it verified. A test on a host with a live service
+   request what it verified. Before writing card c, check that the
+   worker can read what it will check: worker SSH lands as
+   hermes-agent, which has no sudo and cannot read a person's home
+   directory (`/home/<user>` is 0700). A check on a user's files
+   (Home Manager output, an editor's settings) can only use what
+   hermes-agent sees: comin's and the user units' journals, the Nix
+   store, `/run/current-system`. Write those checks in card c, and
+   list the rest in the brief and the pull request as checks only
+   Tom can run; don't plan a check no agent can make and find out
+   after the deploy (PR #50, 2026-12-26: a night lost waiting on
+   Tom). A test on a host with a live service
    works on copies or a scratch directory, never on the service's own
    queue or state files, and leaves the service as it found it. One
    test per host at a time. A test may

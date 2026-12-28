@@ -27,6 +27,22 @@ your recent sessions. If cards for it exist, the brief says so and
 builds on them (or says what to change in them) instead of planning the
 same job again.
 
+Look for something in the repos that already solves this kind of
+problem before designing a new one, and say in the brief what you found.
+Search by what the thing does, not only by its subject: for "Nix
+defaults that a UI can also edit", search for merge, three-way,
+defaults, override and state file as well as for the program's name, and
+read the hits rather than cutting the list short. "Nothing in the repo
+does this" is a claim: make it only after that search, and name what you
+searched for. (PR #50, 2026-12-26: a narrow search missed
+`pkgs/managed-config-merge`, which solved the problem, and the first two
+designs rebuilt a broken copy of it.)
+
+When the design keeps something in step across runs (a merge, a sync, a
+cache), check it against each case Tom named before putting it in the
+brief: walk through one rebuild where Nix changed a value and one where
+Tom did, and say what decides between them.
+
 Do the read-only homework you can do yourself (repos, configs, your own
 host's state) so the brief names real paths, services and limits. Don't
 ask Tom for anything you can look up, and don't ask what nobody knows

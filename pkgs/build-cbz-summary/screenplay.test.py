@@ -11,6 +11,7 @@ from PIL import Image  # noqa: E402
 
 from screenplay import (annotate, cluster_names, fix_page_labels, name_key, page_label, parse_compact,  # noqa: E402
                         resolve_names, scrub_ids)
+import screenplay  # noqa: E402
 
 # ---------- compact answer parser ----------
 ans = """```
@@ -126,6 +127,20 @@ assert assigned == {"C1": "HANAKO", "C2": "TARO"}, assigned
 # A real self-introduction (the speaker is the person named) keeps its weight.
 assigned, _ = resolve_names([{"page": "01", "name_evidence": [ev("self_intro", "HITAKE", "C1", "C1")]}])
 assert assigned == {"C1": "HITAKE"}, assigned
+
+# Resolved names are display-cased, but the original dialogue and evidence remain verbatim.
+old_pages = [{"panels": [{"characters": ["AKIRA", "C2 (short hair)"],
+                          "description": "AKIRA greets C2.",
+                          "dialogue": [{"speaker": "AKIRA", "speaker_id": "C1", "text": "HI, AKIRA!"}]}],
+              "name_evidence": [{"name": "AKIRA", "quote": "HI, AKIRA!"}]}]
+old_cast = {"C1": {"name": "AKIRA", "role": "AKIRA is C2's friend"},
+            "C2": {"name": None, "look": "short hair"}}
+new_pages, new_cast = screenplay.display_names(old_pages, old_cast)
+assert new_cast["C1"]["name"] == "Akira"
+assert new_pages[0]["panels"][0]["description"] == "Akira greets C2."
+assert new_pages[0]["panels"][0]["dialogue"][0]["speaker"] == "Akira"
+assert new_pages[0]["panels"][0]["dialogue"][0]["text"] == "HI, AKIRA!"
+assert new_pages[0]["name_evidence"] == old_pages[0]["name_evidence"]
 
 # ---------- annotate ----------
 # Magi sometimes returns boxes with their corners swapped; drawing must not fail.

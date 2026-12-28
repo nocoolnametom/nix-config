@@ -46,7 +46,7 @@ check: check-fast check-eval
 check-fast:
 	SKIP="$(SLOW_HOOKS)" $(NIX_DEVELOP) -c pre-commit run --hook-stage pre-push --all-files
 
-# Parallel eval of every nixos + darwin configuration. See shell.nix
+# Parallel eval of every nixos, darwin and standalone home-manager configuration. See shell.nix
 # (`nix-config-eval-all`) for the runner.
 check-eval:
 	$(NIX_DEVELOP) -c nix-config-eval-all

@@ -60,6 +60,14 @@ let
           .#darwinConfigurations 2>/dev/null || true
       )
 
+      # Standalone Home Manager configurations (the Steam machines), which no
+      # nixos/darwin host includes: without these, a change to a home module
+      # they import is never evaluated for them.
+      mapfile -t HOME_CONFIGS < <(
+        nix eval "''${override[@]}" --raw --apply 'cs: builtins.concatStringsSep "\n" (builtins.attrNames cs)' \
+          .#homeConfigurations 2>/dev/null || true
+      )
+
       declare -a LABELS=() ATTRS=()
       for h in "''${NIXOS_HOSTS[@]:-}"; do
         [ -z "$h" ] && continue
@@ -70,6 +78,11 @@ let
         [ -z "$h" ] && continue
         LABELS+=("darwin/$h")
         ATTRS+=(".#darwinConfigurations.$h.config.system.build.toplevel")
+      done
+      for h in "''${HOME_CONFIGS[@]:-}"; do
+        [ -z "$h" ] && continue
+        LABELS+=("home/$h")
+        ATTRS+=(".#homeConfigurations.\"$h\".activationPackage")
       done
 
       if [ "''${#LABELS[@]}" -eq 0 ]; then

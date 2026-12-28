@@ -18,6 +18,8 @@ and everything as one JSON document (pages, cast, summary) for search indexing.
 --write-comicinfo also puts the results into the book's own ComicInfo.xml, where readers such
 as Kavita show them: the synopsis and cast after the existing Summary (which is kept), the
 named characters in Characters, and a provenance line in Notes (see comicinfo.py).
+It also adds AI Summary to Tags when a complete, successful summary is written. With
+--magi-only, --write-comicinfo instead adds Magiv after every page has been analyzed.
 --comicinfo-only does just that from an earlier run, without the model; --dry-run shows the
 changes and writes nothing.
 
@@ -43,6 +45,7 @@ moving the book keeps it), kept after the run unless --clean. A run that stops p
 resumes from there when started again; --fresh starts over. --summary-only rewrites just the
 summary. manga-photo (pkgs/manga-photo) finds this folder from the book and reads magi.json
 and the screenplay from it, so keep it (no --clean) for books you mean to render.
+--discard-work removes just this book's work folder, leaving the book and sidecars alone.
 
 --sidecars keeps the expensive output beside the book, where it travels with the library
 (see sidecar.py): .magiv/BOOK.json (Magiv3's marks; reused instead of running the detector
@@ -151,12 +154,14 @@ def parse_args(argv):
                      help="with --sidecars, skip the readable .screenplay/BOOK.md")
     io_.add_argument("--work", help="work folder (default: ~/.cache/build-cbz-summary/<book>-<hash>)")
     io_.add_argument("--fresh", action="store_true", help="discard earlier work for this book and start over")
+    io_.add_argument("--discard-work", action="store_true",
+                     help="delete this book's work folder and exit; leave its sidecars and CBZ alone")
     io_.add_argument("--clean", action="store_true",
                      help="delete the work folder after a finished run (it is kept by default, for --summary-only)")
 
     ci = ap.add_argument_group("ComicInfo.xml")
     ci.add_argument("--write-comicinfo", action="store_true",
-                    help="also write synopsis, cast and characters into the book's ComicInfo.xml")
+                    help="write synopsis, cast, characters and completion tag; with --magi-only, mark Magiv")
     ci.add_argument("--comicinfo-only", action="store_true",
                     help="only write ComicInfo.xml, from the work folder of a finished run (no model)")
     ci.add_argument("--dry-run", action="store_true", help="with the above: show the changes, write nothing")
@@ -223,7 +228,7 @@ def magi_covers(doc, cbz):
     labels kept dots in names, it may have one record for the whole book)."""
     with zipfile.ZipFile(cbz) as zf:
         want = {screenplay.page_label(n) for n in screenplay.list_pages(zf)}
-    return want <= {p.get("page") for p in sidecar.magi_pages(doc)}
+    return bool(want) and want <= {p.get("page") for p in sidecar.magi_pages(doc)}
 
 
 def run_magi(a, cfg, work):
@@ -444,6 +449,12 @@ def run_tags(a, cfg, work, summary, named):
         vocab = tags.load_vocab(path)
     except (OSError, tags.VocabularyError) as e:
         raise SystemExit(f"tag vocabulary: {e}")
+    # Completion markers are recorded by the pipeline, not inferred from the story.
+    markers = {name for name in vocab["tags"] if tags.key(name) in {"magiv", "ai summary"}}
+    for name, spec in vocab["tags"].items():
+        if name in markers:
+            spec.update(suggest=False, removable=False, add=False)
+        spec["implies"] = [t for t in spec["implies"] if t not in markers]
     fields = {f: tags.split_values(comicinfo.current(comicinfo.read(a.input)).get(f)) for f in tags.FIELDS}
     existing = tags.normalize(vocab, fields)["canonical"]
     summary_sha = file_sha(os.path.join(work, "summary.json"), os.path.join(work, "pages.jsonl"))
@@ -514,8 +525,22 @@ def update_comicinfo(a, cfg, summary, named, change=None):
         note += " " + tag_note(old_note, change)
     elif "| tags " in old_note:
         note += " " + old_note[old_note.index("| tags "):]
+    with zipfile.ZipFile(a.input) as zf:
+        pages = {screenplay.page_label(n) for n in screenplay.list_pages(zf)}
+    complete = (pages and pages == {str(p.get("page")) for p in named}
+                and not any(p.get("error") for p in named))
+    completion = []
+    if summary and not a.limit and a.sidecars and not a.no_magi:
+        magiv = sidecar.load(sidecar.paths(a.input)["magiv"], sidecar.MAGIV_FORMAT, a.book_key,
+                             revision=cfg["magi"].get("revision"))
+        if magiv and magi_covers(magiv, a.input):
+            completion.append("Magiv")
+    if complete and summary and not a.limit and not summary.get("index_error") \
+            and (summary.get("index") or {}).get("synopsis"):
+        completion.append("AI Summary")
     changes = comicinfo.write(a.input, summary, named, note, dry_run=a.dry_run,
-                              tags=change["fields"] if change is not None else None)
+                              tags=change["fields"] if change is not None else None,
+                              completion_tags=completion)
     verb = "would change" if a.dry_run else "changed"
     if not changes:
         print("ComicInfo.xml: already up to date", file=sys.stderr)
@@ -601,8 +626,13 @@ def main(argv=None):
     a = parse_args(argv)
     if not os.path.isfile(a.input):
         raise SystemExit(f"not a file: {a.input}")
-    cfg = load_config(a.config)
     work = a.work or default_work(a.input)
+    if a.discard_work:
+        if os.path.isdir(work):
+            shutil.rmtree(work)
+        print(f"discarded work folder: {work}", file=sys.stderr)
+        return
+    cfg = load_config(a.config)
     if a.fresh and os.path.isdir(work):
         shutil.rmtree(work)
     os.makedirs(work, exist_ok=True)
@@ -618,7 +648,19 @@ def main(argv=None):
     if a.magi_only:
         if gate:
             gate.check_memory()
-        run_magi(a, cfg, work)
+        magi_path = run_magi(a, cfg, work)
+        if a.write_comicinfo and not a.limit:
+            if not magi_path:
+                raise SystemExit("--magi-only --write-comicinfo needs Magiv3 enabled")
+            with open(magi_path) as f:
+                doc = json.load(f)
+            if not magi_covers(doc, a.input):
+                raise SystemExit("Magiv3 output does not cover every page; not marking ComicInfo.xml")
+            xml, changes = comicinfo.add_tags(comicinfo.read(a.input), ["Magiv"])
+            if changes and not a.dry_run:
+                comicinfo.replace_xml(a.input, xml)
+            print("ComicInfo.xml: " + ("would add" if a.dry_run else "added") + " Magiv"
+                  if changes else "ComicInfo.xml: Magiv already present", file=sys.stderr)
         return
     reuse = a.comicinfo_only or a.tags_only
     # A restored screenplay is finished: only --summary-only redoes part of it.

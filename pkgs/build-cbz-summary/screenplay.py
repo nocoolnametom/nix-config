@@ -266,7 +266,13 @@ def parse_compact(text):
 
 
 SUMMARY_SYSTEM = """You write detailed plot summaries of manga from machine-made screenplays.
-The screenplay is your only source. You reply with JSON only, never with advice or questions."""
+The screenplay is your only source. Match the source's register and tone: when adult material
+uses vulgar or slang terms, use natural comparable language rather than clinical euphemisms.
+Keep the account clear and factual, without adding details, exaggerating, or forcing slang.
+Use normal capitalization for character names and prose, even when dialogue is in all caps;
+do not put "the" before a person's name. Preserve actual acronyms and the wording and
+capitalization of direct quotations.
+You reply with JSON only, never with advice or questions."""
 
 SCENES_PROMPT = """Screenplay ({part} a manga {unit}, pages {first} to {last}):
 
@@ -278,7 +284,8 @@ TASK: Write a detailed scene-by-scene plot summary of the screenplay above.
 - For each scene write 3-6 sentences: who is there, what they do and say that matters,
   why, and what it changes. Name concrete places, objects, events and turning points;
   keep the most important lines as short quotes.
-- Call each named character exactly as the screenplay labels their lines. A character
+- Call each named character by the name the screenplay labels their lines, using normal
+  capitalization rather than copying all-caps lettering. A character
   labelled only by an ID such as C3 has no known name: call them by role or look
   ("the bespectacled farm worker"), never by the ID, and keep that description the
   same throughout. Never give one character's actions to another, and add nothing
@@ -694,6 +701,37 @@ def apply_names(pages, assigned, cast):
     return out
 
 
+def display_names(pages, cast):
+    """Normalize resolved name labels and narrative, not transcribed dialogue or evidence."""
+    pages = json.loads(json.dumps(pages))
+    cast = json.loads(json.dumps(cast))
+    names = {}
+    for person in cast.values():
+        name = person.get("name")
+        if name and name.isupper():
+            names[name] = re.sub(r"[A-Za-z]+", lambda m: m.group(0).capitalize(), name)
+            person["name"] = names[name]
+    pattern = (re.compile(r"(?<!\w)(?:" + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+                          + r")(?!\w)") if names else None)
+
+    def replace(text):
+        return pattern.sub(lambda m: names[m.group(0)], text) if pattern and isinstance(text, str) else text
+
+    for person in cast.values():
+        for field in ("look", "role"):
+            if field in person:
+                person[field] = replace(person[field])
+    for page in pages:
+        for panel in page.get("panels") or []:
+            panel["characters"] = [replace(c) for c in panel.get("characters") or []]
+            if "description" in panel:
+                panel["description"] = replace(panel["description"])
+            for line in panel.get("dialogue") or []:
+                if "speaker" in line:
+                    line["speaker"] = replace(line["speaker"])
+    return pages, cast
+
+
 # ---------- merging split IDs ----------
 
 MERGE_PROMPT = """These are the people an earlier pass tracked through one manga chapter,
@@ -898,6 +936,18 @@ def cast_line(cast_named):
     return "; ".join(rows) or "unknown"
 
 
+def summary_name_case(text, cast):
+    """Fix all-caps resolved names in generated prose, leaving quoted dialogue verbatim."""
+    names = {c["name"].upper(): c["name"] for c in cast.values() if c.get("name")}
+    if not names or not isinstance(text, str):
+        return text
+    pattern = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+                         + r")(?!\w)")
+    parts = re.split(r'("[^"]*"|“[^”]*”)', text)
+    return "".join(part if i % 2 else pattern.sub(lambda m: names[m.group(0)], part)
+                   for i, part in enumerate(parts))
+
+
 def summarize(args, named, cast_named):
     """Scene-by-scene plot account, then synopsis/chapters/keywords from that account.
 
@@ -925,7 +975,12 @@ def summarize(args, named, cast_named):
         prompt = SCENES_PROMPT.format(part=part, unit=unit, first=ch[0][0].get("page"), last=ch[-1][0].get("page"),
                                       prior=prior, text="".join(t for _, t in ch))
         data, dt = _json_call(args, prompt, 8000, f"scene summary {k + 1}/{len(chunks)}")
-        scenes += [s for s in data.get("scenes") or [] if isinstance(s, dict) and s.get("summary")]
+        for scene in data.get("scenes") or []:
+            if isinstance(scene, dict) and scene.get("summary"):
+                scene["summary"] = summary_name_case(scene["summary"], cast_named)
+                if isinstance(scene.get("characters"), list):
+                    scene["characters"] = [summary_name_case(c, cast_named) for c in scene["characters"]]
+                scenes.append(scene)
         seconds += dt
     heads = [f"{p.get('chapter_title')} (page {p.get('page')})" for p in named if p.get("chapter_title")]
     account = "\n".join(f"[pages {s.get('pages')}] {s.get('setting', '')}: {s['summary']}" for s in scenes)
@@ -936,10 +991,17 @@ def summarize(args, named, cast_named):
     def call(prompt, max_tokens, what):
         return _json_call(args, prompt, max_tokens, what)
     index["synopsis"], extra = scrub_ids(index.get("synopsis"), cast_named, call)
+    index["synopsis"] = summary_name_case(index["synopsis"], cast_named)
     dt += extra
+    for person in index.get("cast") or []:
+        if isinstance(person, dict):
+            for key in ("name", "role"):
+                if key in person:
+                    person[key] = summary_name_case(person[key], cast_named)
     for ch in index.get("chapters") or []:
         if isinstance(ch, dict) and ch.get("summary"):
             ch["summary"], extra = scrub_ids(ch["summary"], cast_named, call)
+            ch["summary"] = summary_name_case(ch["summary"], cast_named)
             dt += extra
     index["scenes"] = scenes
     return index, round(seconds + dt, 1)
@@ -1183,11 +1245,12 @@ def main(argv=None):
     json.dump(report, open(os.path.join(args.out, "names.json"), "w"), indent=2, ensure_ascii=False)
     print(f"names: {assigned or 'none resolved'}", file=sys.stderr)
     named = apply_names(pages, assigned, cast)
+    named, cast_named = display_names(named, {cid: dict(c, name=assigned.get(cid)) for cid, c in cast.items()})
     with open(os.path.join(args.out, "pages.jsonl"), "w") as f:
         for p in named:
             f.write(json.dumps(p, ensure_ascii=False) + "\n")
     summary = {"source": os.path.basename(args.cbz), "page_count": len(names),
-               "cast": {cid: dict(c, name=assigned.get(cid)) for cid, c in cast.items()},
+               "cast": cast_named,
                "story_so_far": story, "calls": stats,
                "total_seconds": round(sum(s["seconds"] for s in stats), 1),
                "total_prompt_tokens": sum(s["prompt_tokens"] or 0 for s in stats),
@@ -1200,6 +1263,10 @@ def summary_only(args):
     """Redo only the story summary of a finished run (OUT/pages.jsonl + OUT/summary.json)."""
     named = [json.loads(line) for line in open(os.path.join(args.out, "pages.jsonl"))]
     summary = json.load(open(os.path.join(args.out, "summary.json")))
+    named, summary["cast"] = display_names(named, summary.get("cast") or {})
+    with open(os.path.join(args.out, "pages.jsonl"), "w") as f:
+        for page in named:
+            f.write(json.dumps(page, ensure_ascii=False) + "\n")
     write_summary(args, named, summary.get("cast") or {}, summary)
     print(f"summary: {summary.get('synopsis_seconds')}s, {len((summary.get('index') or {}).get('scenes') or [])} scenes",
           file=sys.stderr)

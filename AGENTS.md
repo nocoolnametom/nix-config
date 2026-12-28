@@ -96,7 +96,7 @@ imports = [
 ```bash
 nix develop -c true   # once per new clone or git worktree, before the first commit (seconds)
 make check-fast       # formatting and lint hooks, including the no-identifying-values check
-make check-eval       # evaluates every host in parallel
+make check-eval       # evaluates every host (and standalone Home Manager config) in parallel
 ```
 
 - The git hooks need `.pre-commit-config.yaml`, which `nix develop` generates (gitignored, so a fresh

@@ -91,6 +91,15 @@ f5 = fields(comicinfo.updated_xml(FAKKU.encode(), summary(""), named(), "v1")[0]
 assert f5["Summary"] == "I'll ease all your bedding worries. ❤"
 assert comicinfo.title_case("O'BRIEN MARY-JANE") == "O'Brien Mary-Jane"
 
+# Completion markers preserve other fields, are case-insensitively idempotent and do not
+# create a summary provenance note for the detector-only stage.
+marked, changes = comicinfo.add_tags(FAKKU.encode(), ["Magiv"])
+assert fields(marked)["Tags"] == "Busty, Glasses, Vanilla, Magiv"
+assert fields(marked)["Notes"] == "Tagged by update-cbz-tags"
+assert comicinfo.add_tags(marked, ["magiv"])[1] == {}
+marked, _ = comicinfo.add_tags(marked, ["AI Summary"])
+assert fields(marked)["Tags"].endswith("Magiv, AI Summary")
+
 # ---------- the archive ----------
 tmp = tempfile.mkdtemp(prefix="comicinfo-test-")
 try:

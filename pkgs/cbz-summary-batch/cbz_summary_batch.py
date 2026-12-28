@@ -6,7 +6,8 @@
 
 Two stages, each its own process (they share the queue, state_dir/state.db):
   magiv       Magiv3 only (build-cbz-summary --magi-only, on a GPU if magiv_args say so): the
-              book's .magiv/BOOK.json. Fast; it runs ahead of the other stage.
+              book's .magiv/BOOK.json and, in write mode, its Magiv completion tag.
+              Fast; it runs ahead of the other stage.
   screenplay  (the default) books whose Magiv3 stage is done: normalize the tags
               (normalize-cbz-tags), then build-cbz-summary with the configured flags (the
               screenplay and summary, ComicInfo.xml, tags, the content check), reusing the
@@ -29,7 +30,9 @@ the config says: it uploads nothing, neither what earlier runs left nor its own.
 
 Exit codes of build-cbz-summary (see its guard.py):
   3   the content check flagged the book: nothing about it is kept (its JSON, work folder, copy and
-      sidecars, here and in the library, are deleted); its path and the reason are recorded with
+      sidecars, here and in the library, are deleted); a Magiv tag already written by the first
+      stage remains, recording that detection ran even though its output was deleted. Its path and
+      the reason are recorded with
       status "flagged", and the magiv stage skips it. Every flag is also added to
       state_dir/flagged.jsonl (date, path, reason), which keeps it after the book is queued again
   75  low memory, or the model server unreachable through every retry: the book stays queued
@@ -220,7 +223,8 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);"""
 # Added for the two stages: the magiv stage's own status, attempts and note, and whether the
 # mirror has sidecar changes the library lacks.
 COLUMNS = {"magiv": "TEXT NOT NULL DEFAULT 'pending'", "magiv_attempts": "INTEGER NOT NULL DEFAULT 0",
-           "magiv_note": "TEXT", "unsynced": "INTEGER NOT NULL DEFAULT 0"}
+           "magiv_note": "TEXT", "unsynced": "INTEGER NOT NULL DEFAULT 0",
+           "redo": "INTEGER NOT NULL DEFAULT 0"}
 
 
 def open_db(state_dir):
@@ -360,7 +364,7 @@ class Mirror:
         """Upload what earlier runs left unsynced (only with sidecars = "write")."""
         if not self.upload:
             return 0
-        paths = [r[0] for r in self.db.execute("SELECT path FROM books WHERE unsynced = 1 ORDER BY path")]
+        paths = [r[0] for r in self.db.execute("SELECT path FROM books WHERE unsynced = 1 AND redo = 0 ORDER BY path")]
         for path in paths:
             changes = self.push(path)
             log(f"synced {path}: {', '.join(f'{a} {n}' for a, n, _ in changes) or 'already the same'}")
@@ -383,7 +387,8 @@ def failure(r):
 def process_magiv(db, remote, mirror, cfg, path):
     """The magiv stage for one book. Returns its new magiv status and a note."""
     state, tools = cfg["batch"]["state_dir"], cfg["tools"]
-    if remote.stat(path) is None:
+    stat = remote.stat(path)
+    if stat is None:
         return "missing", "no longer on the source"
     local = mirror.book(path)
     os.makedirs(os.path.dirname(local), exist_ok=True)
@@ -391,7 +396,9 @@ def process_magiv(db, remote, mirror, cfg, path):
     try:
         remote.fetch(path, local)
         theirs = mirror.pull(path)
-        r = run_tool([tools.get("build_cbz_summary", "build-cbz-summary"), "-i", local, "--magi-only", "--sidecars"]
+        before = comicinfo(local)
+        r = run_tool([tools.get("build_cbz_summary", "build-cbz-summary"), "-i", local, "--magi-only", "--sidecars",
+                      "--write-comicinfo"]
                      + list(tools.get("magiv_args") or []), env)
         work = work_folder(r.stderr)
         if work and os.path.isdir(work):  # the sidecar has it all; the other stage starts from that
@@ -400,7 +407,20 @@ def process_magiv(db, remote, mirror, cfg, path):
             return failure(r)
         if sidecar_names(path)[0] not in mirror.local(path):
             return "error", "build-cbz-summary wrote no .magiv file"
+        after = comicinfo(local)
+        old, new = fields(before), fields(after)
+        info_changes = {k: [old.get(k, ""), v] for k, v in new.items() if old.get(k, "") != v}
+        written = False
+        if info_changes and cfg["batch"].get("mode", "report") == "write":
+            if not remote.replace(path, local, *stat):
+                return "error", "changed on the source while being processed"
+            written = True
         changes = mirror.push(path, theirs)
+        with open(os.path.join(state, "report.jsonl"), "a") as f:
+            f.write(json.dumps({"path": path, "time": now(), "stage": "magiv",
+                                "mode": cfg["batch"].get("mode", "report"), "written": written,
+                                "changes": info_changes, "sidecars": [f"{a} {n}" for a, n, _ in changes],
+                                "sidecars_uploaded": mirror.upload}, ensure_ascii=False) + "\n")
         return "done", "sidecar " + ("unchanged" if not changes else "uploaded" if mirror.upload else "not uploaded (dry run)")
     finally:
         if os.path.exists(local):
@@ -423,6 +443,18 @@ def process(db, remote, mirror, cfg, path):
     try:
         remote.fetch(path, local)
         theirs = mirror.pull(path)
+        redo = db.execute("SELECT redo FROM books WHERE path = ?", (path,)).fetchone()[0]
+        if redo:
+            folder = os.path.dirname(local)
+            for name in sidecar_names(path)[1:]:
+                if os.path.exists(os.path.join(folder, name)):
+                    os.remove(os.path.join(folder, name))
+        if redo == 1:
+            r = run_tool([tools.get("build_cbz_summary", "build-cbz-summary"), "-i", local, "--discard-work"], env)
+            if r.returncode:
+                return failure(r)
+            db.execute("UPDATE books SET redo = 2 WHERE path = ?", (path,))
+            db.commit()
         before = comicinfo(local)
         if tools.get("normalize_cbz_tags"):
             report = os.path.join(state, "normalize-report.tmp.jsonl")
@@ -448,22 +480,26 @@ def process(db, remote, mirror, cfg, path):
             # Kept apart from the queue, for review: a book queued again keeps its entry.
             with open(os.path.join(state, "flagged.jsonl"), "a") as f:
                 f.write(json.dumps({"date": now(), "path": path, "reason": why}, ensure_ascii=False) + "\n")
+            db.execute("UPDATE books SET redo = 0 WHERE path = ?", (path,))
+            db.commit()
             return "flagged", why
         if r.returncode:
             return failure(r)
         after = comicinfo(local)
         old, new = fields(before), fields(after)
         changes = {k: [old.get(k, ""), v] for k, v in new.items() if old.get(k, "") != v}
-        sidecars = mirror.push(path, theirs)
         written = False
         if changes and mode == "write":
             if not remote.replace(path, local, *stat):
                 return "error", "changed on the source while being processed"
             written = True
+        sidecars = mirror.push(path, theirs)
         with open(os.path.join(state, "report.jsonl"), "a") as f:
             f.write(json.dumps({"path": path, "time": now(), "mode": mode, "written": written,
                                 "changes": changes, "sidecars": [f"{a} {n}" for a, n, _ in sidecars],
                                 "sidecars_uploaded": mirror.upload}, ensure_ascii=False) + "\n")
+        db.execute("UPDATE books SET redo = 0 WHERE path = ?", (path,))
+        db.commit()
         status = "done" if mode == "write" else "reported"
         return status, f"{len(changes)} fields changed" + (", written back" if written else "")
     finally:
@@ -491,7 +527,8 @@ def show_status(db, state):
 
 def requeue(db, state, paths):
     """Queue books again for the screenplay stage (a flagged or failed one, or a finished one to
-    redo): their mirrored screenplay sidecars and work folders go, so nothing earlier is reused;
+    redo): their mirrored screenplay sidecars go, and the work folder is cleared when processing
+    starts, so nothing earlier is reused;
     a book without its Magiv3 output (a flagged one) goes back to the magiv stage too. The
     library is not touched: the next run's upload replaces the book's sidecars there."""
     for path in paths:
@@ -502,16 +539,12 @@ def requeue(db, state, paths):
     for path in paths:
         status, magiv = db.execute("SELECT status, magiv FROM books WHERE path = ?", (path,)).fetchone()
         folder = os.path.dirname(os.path.join(state, "mirror", path.lstrip("/")))
-        stem = os.path.splitext(os.path.basename(path))[0]
         for name in sidecar_names(path)[1:]:
             if os.path.exists(os.path.join(folder, name)):
                 os.remove(os.path.join(folder, name))
-        for work in glob.glob(os.path.join(state, "cache", "build-cbz-summary", glob.escape(stem) + "-*")):
-            if re.fullmatch(re.escape(stem) + r"-[0-9a-f]{10}", os.path.basename(work)):
-                shutil.rmtree(work)
         has_magiv = os.path.exists(os.path.join(folder, sidecar_names(path)[0]))
         again = magiv if magiv == "done" and has_magiv else "pending"
-        db.execute("UPDATE books SET status = 'pending', attempts = 0, magiv = ?, magiv_attempts = "
+        db.execute("UPDATE books SET status = 'pending', attempts = 0, redo = 1, magiv = ?, magiv_attempts = "
                    "CASE WHEN ? = 'pending' THEN 0 ELSE magiv_attempts END, note = ?, updated = ? WHERE path = ?",
                    (again, again, f"queued again by hand (was {status})", now(), path))
         log(f"queued again (was {status}; magiv stage: {again}): {path}")

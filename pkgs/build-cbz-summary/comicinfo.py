@@ -103,7 +103,26 @@ def note_of(old_xml):
     return ""
 
 
-def updated_xml(old_xml, summary, named, note, tags=None):
+def add_tags(old_xml, values):
+    """Add completion tags without changing any other fields or creating a provenance note."""
+    root = ET.fromstring(old_xml) if old_xml else ET.Element("ComicInfo")
+    el = root.find("Tags")
+    old = (el.text or "") if el is not None else ""
+    existing = [value.strip() for value in old.split(",") if value.strip()]
+    seen = {value.casefold() for value in existing}
+    for value in values:
+        if value.casefold() not in seen:
+            existing.append(value)
+            seen.add(value.casefold())
+    new = ", ".join(existing)
+    if len(existing) == len([value for value in old.split(",") if value.strip()]):
+        return old_xml, {}
+    _child(root, "Tags").text = new
+    ET.indent(root, "  ")
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n", {"Tags": (old, new)}
+
+
+def updated_xml(old_xml, summary, named, note, tags=None, completion_tags=()):
     """(new ComicInfo.xml bytes, {field: (old, new)} for the fields that change).
 
     summary None leaves Summary and the character fields alone (a tags-only update);
@@ -141,10 +160,15 @@ def updated_xml(old_xml, summary, named, note, tags=None):
             put(tag, ", ".join(values))
     kept = [line for line in old_notes.splitlines() if line.strip() and not line.startswith(NOTE_PREFIX)]
     put("Notes", "\n".join(kept + [f"{NOTE_PREFIX} {note}"]))
-    if not changes:
-        return old_xml, {}
-    ET.indent(root, "  ")
-    return ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n", changes
+    if changes:
+        ET.indent(root, "  ")
+        new_xml = ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
+    else:
+        new_xml = old_xml
+    new_xml, added = add_tags(new_xml, completion_tags)
+    if added:
+        changes["Tags"] = (changes.get("Tags", added["Tags"])[0], added["Tags"][1])
+    return new_xml, changes
 
 
 def _pages(zf):
@@ -188,10 +212,10 @@ def replace_xml(cbz, new_xml):
                 os.remove(tmp)
 
 
-def write(cbz, summary, named, note, dry_run=False, tags=None):
+def write(cbz, summary, named, note, dry_run=False, tags=None, completion_tags=()):
     """Update the CBZ's ComicInfo.xml. Returns {field: (old, new)}; writes nothing if empty or dry_run.
     summary None and tags: see updated_xml."""
-    new_xml, changes = updated_xml(read(cbz), summary, named, note, tags=tags)
+    new_xml, changes = updated_xml(read(cbz), summary, named, note, tags=tags, completion_tags=completion_tags)
     if changes and not dry_run:
         replace_xml(cbz, new_xml)
     return changes

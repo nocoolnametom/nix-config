@@ -6,12 +6,13 @@
 #  that holds them (over SSH, as the account cbz-summary-batch-target.nix
 #  makes there). See pkgs/cbz-summary-batch.
 #   - cbz-summary-batch-magiv: Magiv3 only (on `magivDevice`), keeping its
-#     marks for every page beside the book (.magiv/BOOK.json). Fast; it runs
-#     ahead.
+#     marks for every page beside the book (.magiv/BOOK.json), and adds the
+#     Magiv tag in write mode. Fast; it runs ahead.
 #   - cbz-summary-batch: books Magiv3 is done for: normalizes their tags,
 #     summarizes them with build-cbz-summary (the vision model on
 #     `programs.build-cbz-summary.llmHost`), keeps the screenplay beside the
-#     book (.screenplay/BOOK.json and .md), writes ComicInfo.xml and tags, and
+#     book (.screenplay/BOOK.json and .md), writes ComicInfo.xml and tags
+#     (including AI Summary when complete), and
 #     copies each book back only if nobody changed it meanwhile.
 #  Both keep the sidecars in a mirror under `stateDir` too; `sidecars` says
 #  whether they also go up to the library ("dry-run" lists what would, in
@@ -30,7 +31,8 @@
 #  asked of programs.build-cbz-summary.checkModel, a strict model)
 #  flags is set aside instead: nothing about it is written or kept (its
 #  sidecars are deleted, here and in the library), and its path and the
-#  reason are listed by `cbz-summary-batch-status` for review.
+#  reason are listed by `cbz-summary-batch-status` for review. A Magiv tag
+#  written earlier remains as a record that detection ran; its output is gone.
 #
 #  mode "report" (the default) writes no book back: start the stages by hand
 #  (`systemctl start cbz-summary-batch-magiv`, then `cbz-summary-batch`),
@@ -83,9 +85,10 @@ let
     a book queued again keeps its entry. `sudo cbz-summary-batch-status` lists
     the books flagged now.
 
-    A flagged book keeps nothing: its screenplay, summary, Magiv3 output,
-    sidecars and work folder are deleted, its ComicInfo.xml is left as it was,
-    and both stages skip it ("flagged" in state.db).
+    A flagged book keeps no generated output: its screenplay, summary, Magiv3
+    output, sidecars and work folder are deleted. Its earlier Magiv tag remains
+    in ComicInfo.xml even though the Magiv3 output is gone. Both stages skip it
+    ("flagged" in state.db).
 
     To review one: read the reason, then the book itself (`path` is on
     ${cfg.sourceHost}).
@@ -96,8 +99,11 @@ let
       sudo cbz-summary-batch-ctl --requeue 'PATH' ['PATH' ...]
 
     It goes back to the magiv stage (its Magiv3 output was deleted), then the
-    screenplay stage, at the next runs. --requeue also redoes a finished or
-    failed book: its screenplay sidecars and work folder are dropped first.
+    screenplay stage, at the next runs. --requeue also redoes selected finished
+    or failed books, retaining their Magiv output if available. Stop both stages
+    before requeuing; old library sidecars remain until a successful replacement.
+    The work folder is cleared when processing begins. In report mode no book is
+    written back; in write mode the new summary replaces only our generated block.
 
     To redo one by hand, without the content check, on this host:
 
