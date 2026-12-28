@@ -1,0 +1,64 @@
+--- a/src/cpp/include/lemon/backends/gufo/gufo.h
++++ b/src/cpp/include/lemon/backends/gufo/gufo.h
+@@ -48,7 +48,7 @@
+          "Custom arguments to pass to gufo serve llm", "Gufo Options"},
+     },
+     /*support*/ {
+-        {"rocm", BackendTier::Guest, BackendFormat::Container, {"linux"}, {{"amd_gpu", {"gfx1151"}}}, "AMD Strix Halo"},
++        {"rocm", BackendTier::Guest, BackendFormat::Native, {"linux"}, {{"amd_gpu", {"gfx1151"}}}, "AMD Strix Halo"},
+         {"rocm", BackendTier::Guest, BackendFormat::Native, {"windows"}, {{"amd_gpu", {"gfx1151"}}}, "AMD Strix Halo"},
+     },
+     /*about*/ {
+@@ -67,22 +67,14 @@
+     /*self_manages_downloads*/ false,
+     /*takes_args*/      true,
+     /*arg_variants*/    {},
+-    /*bin_variants*/    {},
++    /*bin_variants*/    {"rocm"},
+     /*config_extra*/    nlohmann::json::object(),
+     /*streams_model_from_storage*/ false,
+     // The release that publishes the image also attaches the Windows build, which
+     // runs on the host.
+-    /*containers*/ {
+-#ifndef _WIN32
+-        {"rocm", {
+-            /*image*/   "ghcr.io/gufo-org/toolboxes/gufo-runtime",
+-            /*devices*/ {"/dev/dri", "/dev/kfd"},
+-            /*cap_add*/ {},
+-            /*user*/    lemon::utils::ContainerUser{1000, 1000},
+-            /*former_images*/ {"docker.io/kyuz0/amd-strix-halo-toolboxes"},
+-        }},
+-#endif
+-    },
++    // Nix: gufo runs on the host from gufo.rocm_bin, so gufo_args can name any
++    // file (LoRA adapters); the container only sees the checkpoints.
++    /*containers*/ {},
+ };
+ 
+ }  // namespace gufo
+--- a/src/cpp/resources/defaults.json
++++ b/src/cpp/resources/defaults.json
+@@ -31,7 +31,8 @@
+   },
+   "global_timeout": 600,
+   "gufo": {
+-    "args": ""
++    "args": "",
++    "rocm_bin": "builtin"
+   },
+   "host": "localhost",
+   "hrx": {
+--- a/src/cpp/server/backends/gufo/gufo_server.cpp
++++ b/src/cpp/server/backends/gufo/gufo_server.cpp
+@@ -176,7 +176,10 @@
+     (void)do_not_upgrade;  // install_backend() is a no-op once the pinned image or build is present
+     LOG(INFO, "Gufo") << "Loading model: " << model_name << std::endl;
+ 
+-    backend_manager_->install_backend(gufo::descriptor.recipe, kBackend);
++    // Nothing to install when gufo.rocm_bin names a binary (no Linux release download exists).
++    if (BackendUtils::find_external_backend_binary(gufo::descriptor.recipe, kBackend).empty()) {
++        backend_manager_->install_backend(gufo::descriptor.recipe, kBackend);
++    }
+ 
+     const std::string gguf_path = model_info.resolved_path();
+     if (gguf_path.empty()) {

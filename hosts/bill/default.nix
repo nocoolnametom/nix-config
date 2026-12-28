@@ -68,7 +68,7 @@
     "hosts/common/optional/amdgpu_top.nix"
     "hosts/common/optional/nvtop.nix"
     "hosts/common/optional/llama-cpp.nix" # llama.cpp CLI tools (Vulkan)
-    "hosts/common/optional/gufo.nix" # Gufo inference engine CLI, to compare with llama.cpp
+    "hosts/common/optional/gufo.nix" # Gufo inference engine: the command, and Lemonade's gufo recipe
     "hosts/common/optional/llmfit.nix" # LLM fit estimates, told the real GPU limit
 
     #################### Users to Create ####################

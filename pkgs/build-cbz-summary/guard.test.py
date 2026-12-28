@@ -46,6 +46,15 @@ assert sleeps == [7, 7], sleeps
 assert log == ["waiting: the server has planner, coder loaded and no free slot",
                "resuming: the server has room again"], log
 
+# Lemonade lists a registered model without the "user." its ID has in /models and requests:
+# "user.comic" loaded beside another model is ours, not a reason to wait.
+g, log, sleeps = gate([["planner", "comic"], ["planner", "user.comic"], ["planner", "coder"], []])
+g.model = "user.comic"
+g(), g()
+assert not sleeps and not log, (sleeps, log)
+g()  # two other models: still waits
+assert sleeps == [7], sleeps
+
 # The server can't be asked: go, and let the request itself fail and retry.
 import urllib.error  # noqa: E402
 g, log, sleeps = gate([urllib.error.URLError("down")])

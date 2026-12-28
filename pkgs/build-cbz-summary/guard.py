@@ -63,7 +63,9 @@ class Gate:
             names, limit = loaded_models(self.health())
         except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError):
             return None  # let the request itself fail and be retried
-        if self.model in names or limit is None or len(names) < limit:
+        # /health drops the "user." that a registered model has in /models and in requests.
+        ours = self.model.removeprefix("user.") in {n.removeprefix("user.") for n in names}
+        if ours or limit is None or len(names) < limit:
             return None
         return f"the server has {', '.join(names)} loaded and no free slot"
 
