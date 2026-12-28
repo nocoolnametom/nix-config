@@ -827,6 +827,12 @@ let
           if [ "$round" -gt "$max_rounds" ] || [ ! -d "$repo_path" ]; then
             why="it conflicts with $base_ref again after $max_rounds merge rounds"
             [ -d "$repo_path" ] || why="it conflicts with $base_ref and the card's clone $repo_path is gone"
+            # The base-tip read above took a GitHub request, and the human
+            # can merge in that window: recheck right before the card.
+            if [ "$(pr_state_now "$n")" = closed ]; then
+              echo "$slug#$n: closed before a conflict card could open; skipping it"
+              continue
+            fi
             id=$(card "PR $slug#$n needs Tom: $why" "$profile" "pr-$slug-$n-conflict-stuck-''${tip:0:12}" --initial-status blocked <<EOF
       Pull request $url (branch $branch, from card $origin_card): $why ($base_ref is at ''${tip:0:8}). Not handed to a worker; Tom decides whether to merge $base_ref into it by hand, close it, or start it again from $base_ref.
       EOF
@@ -849,6 +855,13 @@ let
       Add to your result one line per comment, saying fixed (commit) or answered (why).
 
       $listing"
+          fi
+          # The base-tip read and comments_due above each took GitHub
+          # requests, and the human can merge in that window: recheck right
+          # before the card.
+          if [ "$(pr_state_now "$n")" = closed ]; then
+            echo "$slug#$n: closed before a conflict card could open; skipping it"
+            continue
           fi
           id=$(card "$ctitle: $slug#$n (round $round)" "$profile" "pr-$slug-$n-conflict-''${tip:0:12}" --workspace "dir:$repo_path" --priority "$prio" "''${pin[@]}" <<EOF
       Pull request $url ("$title", branch $branch in $repo_path, this card's workspace) no longer merges: commits landed on $base_ref after the branch left it, and they conflict with it. Bring $base_ref in and resolve the conflicts so the pull request still does what it set out to do. Card $origin_card opened it; read that card with kanban_show first, to know what the change is for.
