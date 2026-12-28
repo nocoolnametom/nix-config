@@ -59,6 +59,7 @@
     "hosts/common/optional/gpg-agent.nix"
     "hosts/common/optional/services/comin.nix" # follows this repo's main branch from GitHub and switches to it
     "hosts/common/optional/services/lemonade.nix" # Lemonade wiring: catalog, keys, snapshots
+    "hosts/common/optional/services/lemonade-ram-models.nix" # main model's files in memory, until the drives are replaced
     "hosts/common/optional/services/comfyui-rocm.nix" # ComfyUI render worker for smeagol's video API
     "hosts/common/optional/services/openssh.nix"
     "hosts/common/optional/services/agent-target.nix" # SSH account for the homelab's agents (training jobs)
@@ -221,6 +222,12 @@
   # and jobs that outlive a card (`systemd-run --user`), capped at 64G of
   # system memory so Lemonade keeps room. GPU allocations on this unified-memory
   # APU may not count against that cap: size runs with Lemonade's models in mind.
+
+  # The main model (Gufo) from memory: the two Patriot P400L drives drop to
+  # 13 MB/s after long reads, which stretched a load to most of an hour. Takes
+  # 49 GiB. Remove this and its import once the drives are replaced and tested.
+  services.lemonade-ram-models.models = [ "Qwen4-35B-A3B-dealignai-Q6_K-GGUF" ];
+
   # A second ComfyUI for comfyui-video-api (on smeagol), which sends jobs to
   # whichever of the two is less busy. Slower per clip than smeagol's 3080 but
   # holds whole 14B video models in memory; its files come from my-sd-models'

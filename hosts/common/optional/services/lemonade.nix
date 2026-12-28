@@ -176,7 +176,7 @@ let
       # Downloaded models, from the API rather than `lemonade list`'s table
       # (the table drops the user. prefix and runs long names into the next
       # column). Compare without the user. prefix, which the API also drops.
-      live=$(curl -fsS --max-time 60 -H "Authorization: Bearer ''${LEMONADE_API_KEY:-}" \
+      live=$(curl -fsS --max-time 60 -K <(printf 'header = "Authorization: Bearer %s"\n' "''${LEMONADE_API_KEY:-}") \
         "http://127.0.0.1:${port}/api/v1/models?show_all=true" \
         | jq -r '.data[] | select(.downloaded) | .id | sub("^user\\."; "")' | sort -u)
       want=$(jq -r '.models[] | sub("^user\\."; "")' "$declared" | sort -u)
@@ -263,7 +263,7 @@ let
       declared=(${lib.escapeShellArgs config.hardware.amd-npu.lemonade.models})
 
       downloaded() {
-        curl -fsS --max-time 60 -H "Authorization: Bearer ''${LEMONADE_API_KEY:-}" \
+        curl -fsS --max-time 60 -K <(printf 'header = "Authorization: Bearer %s"\n' "''${LEMONADE_API_KEY:-}") \
           "http://127.0.0.1:${port}/api/v1/models?show_all=true" \
           | jq -r '.data[] | select(.downloaded) | .id | sub("^user\\."; "")'
       }
@@ -566,9 +566,10 @@ in
     };
     script = ''
       api=http://127.0.0.1:${port}/api/v1
-      auth="Authorization: Bearer $LEMONADE_API_KEY"
+      # A file for curl, not an argument: arguments show in the process list.
+      auth() { printf 'header = "Authorization: Bearer %s"\n' "$LEMONADE_API_KEY"; }
       downloaded() {
-        curl -fsS --max-time 60 -H "$auth" "$api/models?show_all=true" |
+        curl -fsS --max-time 60 -K <(auth) "$api/models?show_all=true" |
           jq -e --arg m "''${1#user.}" \
             'any(.data[]; (.id | sub("^user\\."; "")) == $m and .downloaded)' >/dev/null
       }
@@ -582,7 +583,7 @@ in
           status=1
           continue
         fi
-        if curl -fsS --max-time 600 -H "$auth" -H 'Content-Type: application/json' \
+        if curl -fsS --max-time 3600 -K <(auth) -H 'Content-Type: application/json' \
           -d "$(jq -n --arg m "$model" --argjson p "$pin" '{model_name: $m, pinned: $p}')" \
           "$api/load" >/dev/null; then
           echo "$model: loaded (pinned: $pin)"
