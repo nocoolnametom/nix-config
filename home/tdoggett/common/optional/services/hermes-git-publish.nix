@@ -545,7 +545,7 @@ let
         shift
         jq "$@" "$f" >"$f.tmp" && mv "$f.tmp" "$f"
       }
-      wake=false rc=0
+      rc=0
 
       # The listed reviewers' comments on pull request $n not handled yet, once
       # they are due: 10 quiet minutes after the last push and after the newest
@@ -754,7 +754,6 @@ let
 
       Read those cards with kanban_show; they are the whole record (don't search files or git history, and the clone may be gone). If no card is named, there is nothing to review: say so in one line and finish. Otherwise write a short retrospective as your result: what went well, what cost time or review rounds, and at most two concrete improvements (a team skill, a card template, a tool). Apply a small one to the team skill yourself if it is clearly right. If an improvement needs real work, create one card for it, blocked, routed with the model-routing skill, and name it in your result; Tom or the main profile decides whether to run it.
       EOF
-            wake=true
           fi
           mv "$f" "$state/prs/closed/"
           continue
@@ -827,7 +826,6 @@ let
           save "$f" --arg tip "$tip" --arg id "$id" --argjson r "$round" --argjson k "$ckeys" --argjson cr "$crounds" \
             '.conflict_tip = $tip | .followups += [$id] | .conflict_rounds = $r | .handled += $k | .rounds = $cr'
           echo "$slug#$n: conflicts with $base_ref, card $id (round $round)"
-          wake=true
           continue
         fi
 
@@ -889,15 +887,11 @@ let
         ) || { rc=1; continue; }
         save "$f" --argjson k "$keys" --arg fix "$fix" --arg id "$id" --argjson r "$round" '.handled += $k | .followups += [$fix, $id] | .rounds = $r'
         echo "$slug#$n: round $round, cards $fix (fix) then $id (check and publish)"
-        wake=true
       done
 
-      # The board's dispatcher is off: start the new card here when nothing else
-      # is running. Otherwise hermes-board-advance starts it within minutes, up
-      # to its own cap on concurrent cards.
-      if $wake && ! jq -e 'any(.[]; .status == "running")' <<<"$board" >/dev/null; then
-        hermes kanban dispatch --max 1 >/dev/null || rc=1
-      fi
+      # New cards are only created here, never started: hermes-board-advance does
+      # that within minutes, and it is what honours hermes-board-pause (a
+      # dispatch here started a card during a pause, 2026-12-28).
       exit "$rc"
     '';
   };
