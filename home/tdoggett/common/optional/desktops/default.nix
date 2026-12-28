@@ -29,6 +29,9 @@
     # Desktop utilities (clipboard history, trash)
     ./cliphist.nix
     ./trash.nix
+
+    # Theming
+    ./stylix.nix
   ];
 
   # User-level GUI packages to have installed (not modularized yet)
