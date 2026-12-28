@@ -967,9 +967,14 @@ Decisions:
 - **Tests go through comin's `testing-<hostname>` branches, not SSH +
   `nixos-rebuild test`.** comin applies them with `switch-to-configuration
   test` (bootloader untouched, a reboot reverts), so Hermes never holds root
-  on any host. Pushing a host's testing branch is root on that host, so only
-  test hosts accept one: `homelabComin.testingBranch = false` on feanor and
-  estel (done 2026-12-04; bombadil doesn't run comin). A testing branch must
+  on any host. Pushing a host's testing branch is root on that host.
+  feanor and estel had `homelabComin.testingBranch = false` from 2026-12-04
+  until 2026-12-07 (e0fdae3), when they became staging hosts for new services
+  too. Every comin host now accepts a testing branch (bombadil doesn't run
+  comin). What limits Hermes is git_test_deploy's own list,
+  `services.hermes-git-publish.testDeploy.hosts`: durin, estel, feanor and
+  smeagol (not pangolin11 or barliman). It refuses changes to kanidm's
+  provisioning. A testing branch must
   keep main's `flake.lock` (see Phase 5); enforcing that is comin-rollout
   task 4. Consider a ruleset on `testing-*` too, if Hermes should only test on
   some of the remaining hosts.
@@ -1014,7 +1019,9 @@ Order:
       pre-commit ran it first; gone as of 2026-12-05). GitHub enforces the
       main rules now, and an unattended push as me from barliman fails
       (YubiKey), so Hermes doesn't inherit my bypass.
-- [x] comin testing branches only on test hosts (2026-12-04)
+- [x] comin testing branches only on test hosts (2026-12-04; reversed for
+      feanor and estel 2026-12-07 in e0fdae3; git_test_deploy's host list
+      is the limit now)
 - [x] Daily reset of `testing-*` branches to main, unless their newest commit
       is under 12 h old (`.github/workflows/reset-testing-branches.yml`)
 - [ ] Hermes as a system service on barliman, with the repos as Hermes
