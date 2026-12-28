@@ -63,8 +63,10 @@ class Fake(http.server.BaseHTTPRequestHandler):
             text = json.dumps({
                 "present": [{"tag": "Green Tea", "confidence": "certain", "pages": "001", "evidence": "matcha"},
                             {"tag": "Cooking", "confidence": "likely", "pages": "002", "evidence": "a pot"},
-                            {"tag": "Magiv", "confidence": "certain", "pages": "001", "evidence": "guessed"}],
-                "contradicted": [{"tag": "No Cooking", "pages": "002", "evidence": "Ann cooks dinner"}]})
+                            {"tag": "Magiv", "confidence": "certain", "pages": "001", "evidence": "guessed"},
+                            {"tag": "Flagged", "confidence": "certain", "pages": "001", "evidence": "guessed"}],
+                "contradicted": [{"tag": "No Cooking", "pages": "002", "evidence": "Ann cooks dinner"},
+                                 {"tag": "Flagged", "pages": "002", "evidence": "guessed"}]})
         elif "Which of these pairs are the SAME person" in c:
             text = json.dumps({"merges": []})
         elif c.startswith("Screenplay ("):
@@ -237,6 +239,7 @@ def main():
             "Glasses": {"description": "wears glasses", "aliases": ["Spectacles"]},
             "Magiv": {"description": "panel analysis completed", "removable": True},
             "AI Summary": {"description": "summary completed", "removable": True},
+            "Flagged": {"description": "requires content review", "removable": True},
             "Comedy": {"description": "played for laughs", "field": "Genre"}}}, f)
     with open(cfg, "a") as f:
         f.write(f'[tags]\nvocabulary = "{vocab}"\nprompt_rules = ["Count tea only when it is drunk."]\n')
@@ -261,13 +264,14 @@ def main():
     assert "The book already has these tags: Glasses, No Cooking, Comedy" in tag_calls[0]["messages"][-1]["content"]
     assert "\n- Count tea only when it is drunk.\n- \"contradicted\"" in tag_calls[0]["messages"][-1]["content"]
     assert "panel analysis completed" not in tag_calls[0]["messages"][-1]["content"]
+    assert "requires content review" not in tag_calls[0]["messages"][-1]["content"]
     assert open(book, "rb").read() == before and os.path.exists(os.path.join(work, "tags.json"))
     build_cbz_summary.main(["-i", book, "--config", cfg, "--tags-only", "--remove-tags", "--dry-run"])
     assert open(book, "rb").read() == before and len(CALLS) - n == 1  # answer reused
     build_cbz_summary.main(["-i", book, "--config", cfg, "--tags-only", "--remove-tags"])
     ci = info()
     assert "<Tags>Glasses, Mystery, AI Summary, Green Tea, Tea</Tags>" in ci and "<Genre>Comedy</Genre>" in ci, ci
-    assert "Magiv" not in ci, ci
+    assert "Magiv" not in ci and "Flagged" not in ci, ci
     assert "| tags vocab 7: added Green Tea, Tea; removed No Cooking, Misc" in ci, ci
     assert "Ann and Bob share tea." in ci and len(CALLS) - n == 1, ci  # summary untouched, no new call
     after = open(book, "rb").read()
@@ -286,13 +290,13 @@ def main():
     assert open(book, "rb").read() == before and len(CALLS) == n
     with open(cfg, "a") as f:
         f.write('[check]\nprompt = "Check it for one thing only: whether anyone is under 18."\n')
-    # The content check: a flagged book gets nothing written (exit 3); the answer is kept and
-    # reused for the same summary. With --share free-slot every request first asks /health.
+    # Flagged checks change only the review tag when writing is enabled. Dry runs do not
+    # modify the archive, and a cached flagged verdict remains flagged until a clean recheck.
     CHECK.update(minor="unclear", reason="a character's age is not given")
     before, n = open(book, "rb").read(), len(CALLS)
     try:
         build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--content-check",
-                                "--share", "free-slot", "--json", f"{out}/flagged.json"])
+                                "--share", "free-slot", "--dry-run", "--json", f"{out}/flagged.json"])
         raise AssertionError("a flagged book was processed")
     except SystemExit as e:
         assert e.code == 3, e.code
@@ -300,15 +304,41 @@ def main():
     assert len(CALLS) - n == 1 and HEALTH_GETS == ["/v1/health"], (CALLS[n:], HEALTH_GETS)
     check = json.load(open(os.path.join(work, "content-check.json")))
     assert check["flagged"] and check["minor"] == "unclear", check
+    try:
+        build_cbz_summary.main(["-i", book, "--config", cfg, "--tags-only", "--content-check"])
+        raise AssertionError("a flagged book was processed")
+    except SystemExit as e:
+        assert e.code == 3 and open(book, "rb").read() == before
     CHECK.update(minor="no", reason="adults only")
+    original_fields = build_cbz_summary.comicinfo.current(build_cbz_summary.comicinfo.read(book))
     try:
         build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--content-check"])
         raise AssertionError("the cached flag was ignored")
     except SystemExit as e:
         assert e.code == 3 and len(CALLS) - n == 1, e.code
+    flagged_fields = build_cbz_summary.comicinfo.current(build_cbz_summary.comicinfo.read(book))
+    assert flagged_fields["Tags"] == original_fields["Tags"] + ", Flagged"
+    assert {k: v for k, v in flagged_fields.items() if k != "Tags"} == \
+           {k: v for k, v in original_fields.items() if k != "Tags"}
+    # Ordinary tag analysis cannot clear a review flag without a clean content check.
+    build_cbz_summary.main(["-i", book, "--config", cfg, "--tags-only", "--remove-tags", "--retag"])
+    assert "Flagged" in info()
     os.remove(os.path.join(work, "content-check.json"))
+    before = open(book, "rb").read()
+    build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--content-check", "--dry-run"])
+    assert open(book, "rb").read() == before and "Flagged" in info()
+    build_cbz_summary.main(["-i", book, "--config", cfg, "--tags-only", "--content-check"])
+    assert open(book, "rb").read() == before and "Flagged" in info()
     build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--content-check", "--json", f"{out}/ok.json"])
     assert os.path.exists(f"{out}/ok.json") and not json.load(open(os.path.join(work, "content-check.json")))["flagged"]
+    assert "Flagged" not in info()
+    marker_book = os.path.join(tmp, "marker.cbz")
+    shutil.copyfile(book, marker_book)
+    original = open(marker_book, "rb").read()
+    build_cbz_summary.main(["-i", marker_book, "--mark-flagged", "--dry-run"])
+    assert open(marker_book, "rb").read() == original
+    build_cbz_summary.main(["-i", marker_book, "--mark-flagged"])
+    assert "Flagged" in zipfile.ZipFile(marker_book).read("ComicInfo.xml").decode()
     # The check can use its own model; a new model or a new question asks again, else the
     # cached answer stands.
     n = len(CALLS)
@@ -505,6 +535,7 @@ def main():
     except SystemExit as e:
         assert e.code == 3, e.code
     assert not os.path.exists(os.path.join(lib, ".magiv")) and not os.path.exists(os.path.join(lib, ".screenplay"))
+    assert "Flagged" in zipfile.ZipFile(lbook).read("ComicInfo.xml").decode()
     CHECK.update(minor="no", reason="adults only")
     del sys.modules["magi"]
 

@@ -29,10 +29,9 @@ left unsynced; --sync does only that. --no-upload makes one run a dry run for si
 the config says: it uploads nothing, neither what earlier runs left nor its own.
 
 Exit codes of build-cbz-summary (see its guard.py):
-  3   the content check flagged the book: nothing about it is kept (its JSON, work folder, copy and
-      sidecars, here and in the library, are deleted); a Magiv tag already written by the first
-      stage remains, recording that detection ran even though its output was deleted. Its path and
-      the reason are recorded with
+  3   the content check flagged the book: its JSON, work folder, copy and sidecars are deleted.
+      In write mode only the Flagged tag is added to the original archive; earlier metadata,
+      including any Magiv tag, is preserved. Its path and the reason are recorded with
       status "flagged", and the magiv stage skips it. Every flag is also added to
       state_dir/flagged.jsonl (date, path, reason), which keeps it after the book is queued again
   75  low memory, or the model server unreachable through every retry: the book stays queued
@@ -474,8 +473,39 @@ def process(db, remote, mirror, cfg, path):
                 shutil.rmtree(work)
             if os.path.exists(jpath):
                 os.remove(jpath)
+            # Normalization touched the working copy; mark a fresh copy of the original instead.
+            if remote.stat(path) != stat:
+                db.execute("UPDATE books SET redo = 1 WHERE path = ?", (path,))
+                db.commit()
+                return "error", f"{why}; changed on the source while being processed"
+            remote.fetch(path, local)
+            if remote.stat(path) != stat:
+                db.execute("UPDATE books SET redo = 1 WHERE path = ?", (path,))
+                db.commit()
+                return "error", f"{why}; changed on the source while being processed"
+            r = run_tool([tools.get("build_cbz_summary", "build-cbz-summary"), "-i", local, "--mark-flagged"], env)
+            if r.returncode:
+                return failure(r)
+            old, new = fields(before), fields(comicinfo(local))
+            info_changes = {k: [old.get(k, ""), v] for k, v in new.items() if old.get(k, "") != v}
+            written = False
+            if info_changes and mode == "write":
+                if not remote.replace(path, local, *stat):
+                    db.execute("UPDATE books SET redo = 1 WHERE path = ?", (path,))
+                    db.commit()
+                    return "error", f"{why}; changed on the source while being processed"
+                written = True
+            elif remote.stat(path) != stat:
+                db.execute("UPDATE books SET redo = 1 WHERE path = ?", (path,))
+                db.commit()
+                return "error", f"{why}; changed on the source while being processed"
             mirror.forget(path)
-            mirror.push(path, theirs)
+            sidecars = mirror.push(path, theirs)
+            with open(os.path.join(state, "report.jsonl"), "a") as f:
+                f.write(json.dumps({"path": path, "time": now(), "status": "flagged", "mode": mode,
+                                    "written": written, "changes": info_changes,
+                                    "sidecars": [f"{a} {n}" for a, n, _ in sidecars],
+                                    "sidecars_uploaded": mirror.upload}, ensure_ascii=False) + "\n")
             # Kept apart from the queue, for review: a book queued again keeps its entry.
             with open(os.path.join(state, "flagged.jsonl"), "a") as f:
                 f.write(json.dumps({"date": now(), "path": path, "reason": why}, ensure_ascii=False) + "\n")

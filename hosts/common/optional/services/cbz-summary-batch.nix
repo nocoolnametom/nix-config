@@ -29,10 +29,10 @@
 #
 #  Content check: a book the age check (the [check] prompt, from nix-secrets,
 #  asked of programs.build-cbz-summary.checkModel, a strict model)
-#  flags is set aside instead: nothing about it is written or kept (its
-#  sidecars are deleted, here and in the library), and its path and the
-#  reason are listed by `cbz-summary-batch-status` for review. A Magiv tag
-#  written earlier remains as a record that detection ran; its output is gone.
+#  flags is set aside instead: no summary is written, its sidecars are deleted,
+#  and write mode adds Flagged. Its path and reason are listed by
+#  `cbz-summary-batch-status` for review. An earlier Magiv tag remains even
+#  though its output is gone.
 #
 #  mode "report" (the default) writes no book back: start the stages by hand
 #  (`systemctl start cbz-summary-batch-magiv`, then `cbz-summary-batch`),
@@ -86,9 +86,10 @@ let
     the books flagged now.
 
     A flagged run writes no new summary: its Magiv3 output, sidecars and work
-    folder are deleted. Any earlier ComicInfo.xml summary and Magiv tag remain,
-    even though the Magiv3 output is gone. Both stages skip it ("flagged" in
-    state.db).
+    folder are deleted. In write mode it adds the Flagged tag; any earlier
+    ComicInfo.xml summary and Magiv tag remain, even though the Magiv3 output
+    is gone. Both stages skip it ("flagged" in state.db). Earlier flagged books
+    are not tagged automatically; requeue them to run the check again.
 
     To review one: read the reason, then the book itself (`path` is on
     ${cfg.sourceHost}).
@@ -103,7 +104,9 @@ let
     or failed books, retaining their Magiv output if available. Stop both stages
     before requeuing; old library sidecars remain until a successful replacement.
     The work folder is cleared when processing begins. In report mode no book is
-    written back; in write mode the new summary replaces only our generated block.
+    written back; in write mode a clean check removes Flagged and the new summary
+    replaces only our generated block. A manual redo without the content check
+    does not clear Flagged.
 
     To redo one by hand, without the content check, on this host:
 

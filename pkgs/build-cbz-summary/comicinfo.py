@@ -104,7 +104,7 @@ def note_of(old_xml):
 
 
 def add_tags(old_xml, values):
-    """Add completion tags without changing any other fields or creating a provenance note."""
+    """Add tags without changing any other fields or creating a provenance note."""
     root = ET.fromstring(old_xml) if old_xml else ET.Element("ComicInfo")
     el = root.find("Tags")
     old = (el.text or "") if el is not None else ""
@@ -118,6 +118,24 @@ def add_tags(old_xml, values):
     if len(existing) == len([value for value in old.split(",") if value.strip()]):
         return old_xml, {}
     _child(root, "Tags").text = new
+    ET.indent(root, "  ")
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n", {"Tags": (old, new)}
+
+
+def remove_tags(old_xml, values):
+    """Remove tags case-insensitively without changing other fields."""
+    if not old_xml:
+        return old_xml, {}
+    root = ET.fromstring(old_xml)
+    el = root.find("Tags")
+    old = (el.text or "") if el is not None else ""
+    existing = [value.strip() for value in old.split(",") if value.strip()]
+    remove = {value.casefold() for value in values}
+    kept = [value for value in existing if value.casefold() not in remove]
+    if len(kept) == len(existing):
+        return old_xml, {}
+    new = ", ".join(kept)
+    el.text = new
     ET.indent(root, "  ")
     return ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n", {"Tags": (old, new)}
 

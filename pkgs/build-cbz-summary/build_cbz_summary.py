@@ -37,7 +37,10 @@ On shared machines (see guard.py): --share free-slot waits before each request u
 model server has room for this model without evicting another; --min-free-memory GiB stops
 the run (exit 75, resumable) when this machine runs low. --content-check asks the model the
 config's [check] prompt (an age check) about the summary; if it flags the book, or is unsure,
-nothing about the book is written and the run exits with code 3.
+no generated summary is written and the run exits with code 3. With ComicInfo or tag writing
+enabled, the check adds Flagged on a flagged verdict and removes it on a clean verdict.
+Read-only and --dry-run invocations do not change the tag; ordinary tag inference cannot change it.
+--mark-flagged adds the marker for a previously flagged book without rerunning the check.
 
 Work files (Magi's output, pages read so far, the model's answers) go in a work folder
 (default ~/.cache/build-cbz-summary/<book>-<hash of its pages>, so rewriting ComicInfo.xml or
@@ -165,6 +168,8 @@ def parse_args(argv):
     ci.add_argument("--comicinfo-only", action="store_true",
                     help="only write ComicInfo.xml, from the work folder of a finished run (no model)")
     ci.add_argument("--dry-run", action="store_true", help="with the above: show the changes, write nothing")
+    ci.add_argument("--mark-flagged", action="store_true",
+                    help="add Flagged to ComicInfo.xml for a previously flagged book, then exit")
 
     tg = ap.add_argument_group("tags (from a fixed vocabulary)")
     tg.add_argument("--vocabulary", help="the tag vocabulary, JSON (default: [tags] vocabulary in the config)")
@@ -216,7 +221,7 @@ def parse_args(argv):
     sh.add_argument("--min-free-memory", type=float, metavar="GIB",
                     help="stop (exit 75, resumable) when this machine has less memory available")
     sh.add_argument("--content-check", action="store_true",
-                    help="run the [check] prompt's age check: a flagged book gets nothing written, exit 3")
+                    help="run the [check] prompt's age check: flag for review and exit 3 if positive or unsure")
     sh.add_argument("--check-model", help="model for the content check (default: [check] model, else the vision model)")
 
     ap.add_argument("--config", action="append", default=[], help="extra config file (TOML), may repeat")
@@ -383,6 +388,17 @@ def file_sha(*paths):
 CHECK_SYSTEM = """You check machine-made manga summaries for one question and reply with JSON only."""
 
 
+def set_flagged(cbz, flagged, dry_run=False):
+    old = comicinfo.read(cbz)
+    xml, changes = (comicinfo.add_tags if flagged else comicinfo.remove_tags)(old, ["Flagged"])
+    if changes and not dry_run:
+        comicinfo.replace_xml(cbz, xml)
+    action = "add" if flagged else "remove"
+    if changes:
+        print(f"ComicInfo.xml: {'would ' if dry_run else ''}{action} Flagged", file=sys.stderr)
+    return changes
+
+
 def set_gate(a, cfg):
     """The guard for every model request; returns it (or None without a model configured)."""
     llm = cfg["llm"]
@@ -433,10 +449,14 @@ def check_content(a, cfg, work, summary):
             json.dump(result, f, indent=1)
     if result["flagged"]:
         print(f"content check: FLAGGED ({result['minor']}): {result['reason']} pp. {result['pages']}; "
-              "nothing was written about this book", file=sys.stderr)
+              "no generated summary was written", file=sys.stderr)
         if a.sidecars:
             sidecar.remove(a.input)
+        if not a.limit and (a.write_comicinfo or a.comicinfo_only or a.write_tags or a.remove_tags):
+            set_flagged(a.input, True, a.dry_run)
         raise SystemExit(guard.EXIT_FLAGGED)
+    if not a.limit and (a.write_comicinfo or a.comicinfo_only or a.write_tags or a.remove_tags):
+        set_flagged(a.input, False, a.dry_run)
     print("content check: ok", file=sys.stderr)
 
 
@@ -449,8 +469,8 @@ def run_tags(a, cfg, work, summary, named):
         vocab = tags.load_vocab(path)
     except (OSError, tags.VocabularyError) as e:
         raise SystemExit(f"tag vocabulary: {e}")
-    # Completion markers are recorded by the pipeline, not inferred from the story.
-    markers = {name for name in vocab["tags"] if tags.key(name) in {"magiv", "ai summary"}}
+    # Pipeline markers are recorded by their respective steps, not inferred by the tag pass.
+    markers = {name for name in vocab["tags"] if tags.key(name) in {"magiv", "ai summary", "flagged"}}
     for name, spec in vocab["tags"].items():
         if name in markers:
             spec.update(suggest=False, removable=False, add=False)
@@ -626,6 +646,9 @@ def main(argv=None):
     a = parse_args(argv)
     if not os.path.isfile(a.input):
         raise SystemExit(f"not a file: {a.input}")
+    if a.mark_flagged:
+        set_flagged(a.input, True, a.dry_run)
+        return
     work = a.work or default_work(a.input)
     if a.discard_work:
         if os.path.isdir(work):

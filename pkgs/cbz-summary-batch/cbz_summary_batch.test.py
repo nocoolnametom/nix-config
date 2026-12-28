@@ -47,13 +47,8 @@ if "--discard-work" in a:
     if os.path.isdir(work):
         shutil.rmtree(work)
     sys.exit(0)
-os.makedirs(work, exist_ok=True)
-print(f"work folder: {work}", file=sys.stderr)
 with open(os.environ["ARGS_LOG"], "a") as f:
     f.write(json.dumps(a) + "\\n")
-assert "--sidecars" in a, a
-if "lowmem" in name:
-    sys.exit(75)
 def put(path, text):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     open(path, "w").write(text)
@@ -65,6 +60,17 @@ def mark(tag):
             if i.filename == "ComicInfo.xml" and tag.encode() not in data:
                 data = data.replace(b"</Tags>", b", " + tag.encode() + b"</Tags>")
             zo.writestr(i, data)
+if "--mark-flagged" in a:
+    if "flagcopyconflict" in name:
+        with open(os.path.join(os.environ["LIBRARY"], "Manga", name), "ab") as f:
+            f.write(b"edited elsewhere")
+    mark("Flagged")
+    sys.exit(0)
+os.makedirs(work, exist_ok=True)
+print(f"work folder: {work}", file=sys.stderr)
+if "lowmem" in name:
+    sys.exit(75)
+assert "--sidecars" in a, a
 if "--magi-only" in a:
     if "magifail" in name:
         print("detector crashed", file=sys.stderr)
@@ -83,6 +89,9 @@ if not os.path.exists(side["magiv"]):
     print("no .magiv file", file=sys.stderr)
     sys.exit(1)
 if "flag" in name:
+    if "flagconflict" in name:
+        with open(os.path.join(os.environ["LIBRARY"], "Manga", name), "ab") as f:
+            f.write(b"edited elsewhere")
     for p in side.values():
         if os.path.exists(p):
             os.remove(p)
@@ -220,6 +229,8 @@ def main():
     assert ok["written"] is False and ok["changes"]["Tags"] == ["busty", "Busty, AI Summary"], ok
     assert ok["changes"]["Characters"] == ["", "Ann"], ok
     assert ok["sidecars_uploaded"] is False and "put .screenplay/a-ok.json" in ok["sidecars"], ok
+    flagged_report = next(r for r in report if r["path"].endswith("b-flag.cbz") and r.get("status") == "flagged")
+    assert flagged_report["written"] is False and flagged_report["changes"]["Tags"] == ["busty", "busty, Flagged"]
     assert os.path.isfile(mirrored(".screenplay", "a-ok.md"))
     # A flagged book leaves nothing behind: no JSON, no work folder, no sidecars; only its path and the reason.
     jsons = os.listdir(os.path.join(state, "json"))
@@ -228,7 +239,8 @@ def main():
     assert os.path.isdir(os.path.join(state, "cache", "build-cbz-summary", "a-ok-0123456789"))
     assert not os.path.exists(mirrored(".magiv", "b-flag.json"))
     assert os.listdir(os.path.join(state, "books")) == [], os.listdir(os.path.join(state, "books"))
-    assert all("--write-comicinfo" in x and "--content-check" in x and "--magi-only" not in x for x in args_log())
+    assert all(("--write-comicinfo" in x and "--content-check" in x and "--magi-only" not in x)
+               or "--mark-flagged" in x for x in args_log())
 
     out = io.StringIO()
     sys.stdout, saved = out, sys.stdout
@@ -283,6 +295,8 @@ def main():
     os.rename(os.path.join(manga, "z-lowmem.cbz"), os.path.join(manga, "y-later.cbz"))
     make_book(os.path.join(manga, "m-flag.cbz"))
     make_book(os.path.join(manga, "n-magiconflict.cbz"))
+    make_book(os.path.join(manga, "o-flagconflict.cbz"))
+    make_book(os.path.join(manga, "p-flagcopyconflict.cbz"))
     cfg = config("write", sidecars="write")
     assert batch.main(["--config", cfg, "--limit", "1"]) == 0
     assert statuses()["a-ok.cbz"][0] == "done" and statuses()["d-conflict.cbz"][0] == "reported"
@@ -309,7 +323,13 @@ def main():
     assert st["y-later.cbz"][0] == "done" and os.path.isfile(os.path.join(manga, ".screenplay", "y-later.json"))
     # Flagged after its Magiv3 sidecar was uploaded: the library's copy goes too.
     assert st["m-flag.cbz"][0] == "flagged" and not os.path.exists(os.path.join(manga, ".magiv", "m-flag.json"))
-    assert "Magiv" in info(os.path.join(manga, "m-flag.cbz"))
+    assert "<Tags>busty, Magiv, Flagged</Tags>" in info(os.path.join(manga, "m-flag.cbz"))
+    assert st["o-flagconflict.cbz"] == ("failed", 3)
+    assert "Flagged" not in info(os.path.join(manga, "o-flagconflict.cbz"))
+    assert os.path.exists(os.path.join(manga, ".magiv", "o-flagconflict.json"))
+    assert st["p-flagcopyconflict.cbz"] == ("failed", 3)
+    assert "Flagged" not in info(os.path.join(manga, "p-flagcopyconflict.cbz"))
+    assert os.path.exists(os.path.join(manga, ".magiv", "p-flagcopyconflict.json"))
 
     # Queued again by hand: the flagged book goes back to both stages (its Magiv3 output is gone);
     # a finished one loses its screenplay sidecar and work folder but keeps its Magiv3 output.
@@ -340,6 +360,7 @@ def main():
     assert os.path.isdir(other_work)
     st = statuses()
     assert st["m-flag.cbz"][0] == "flagged" and st["y-later.cbz"][0] == "done", st
+    assert info(flag).count("Flagged") == 1
     assert sum("m-flag" in line for line in open(os.path.join(state, "flagged.jsonl"))) == 2
 
     # The library moved: the queue follows.

@@ -99,6 +99,11 @@ assert fields(marked)["Notes"] == "Tagged by update-cbz-tags"
 assert comicinfo.add_tags(marked, ["magiv"])[1] == {}
 marked, _ = comicinfo.add_tags(marked, ["AI Summary"])
 assert fields(marked)["Tags"].endswith("Magiv, AI Summary")
+marked, _ = comicinfo.add_tags(marked, ["Flagged"])
+assert comicinfo.add_tags(marked, ["FLAGGED"])[1] == {}
+cleared, changes = comicinfo.remove_tags(marked, ["flagged"])
+assert fields(cleared)["Tags"].endswith("Magiv, AI Summary") and set(changes) == {"Tags"}
+assert comicinfo.remove_tags(cleared, ["Flagged"])[1] == {}
 
 # ---------- the archive ----------
 tmp = tempfile.mkdtemp(prefix="comicinfo-test-")
