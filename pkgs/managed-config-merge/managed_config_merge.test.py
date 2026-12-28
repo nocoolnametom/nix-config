@@ -172,6 +172,28 @@ with tempfile.TemporaryDirectory() as tmp:
     assert open(settings, "rb").read() == before, "unparseable file must not be touched"
     assert not os.path.exists(state), "no state file on abort"
 
+    # --- 6b. unterminated block comment is rejected -----------------------
+    reset(user)
+    with open(settings, "w") as f:
+        f.write('{"x": 1} /* unfinished')
+    before = open(settings, "rb").read()
+    b = write_baseline(tmp, {"x": 1, "y": 2}, "b7b.json")
+    code, out = merge(user, b)
+    assert code != 0, "unterminated block comment must abort"
+    assert "cannot parse" in out, out
+    assert open(settings, "rb").read() == before, "file with unterminated comment must not be touched"
+    assert not os.path.exists(state), "no state file on abort"
+
+    # --- 6c. block comment preserves token boundaries ---------------------
+    reset(user)
+    # Without whitespace preservation, 1/* note */2 would become 12
+    with open(settings, "w") as f:
+        f.write('{"x": 1/* note */2}')
+    b = write_baseline(tmp, {"x": 12}, "b7c.json")
+    code, out = merge(user, b)
+    assert code != 0, "comment removal must not concatenate adjacent JSON tokens"
+    assert "cannot parse" in out, out
+
     # --- 7. a retired key is removed when unmodified ----------------------
     reset(user)
     b1 = write_baseline(tmp, {"keep": 1, "old": 2}, "b8.json")
