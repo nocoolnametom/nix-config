@@ -5,9 +5,11 @@ Starting cards is hermes-board-advance's job, because it is what honours
 hermes-board-pause. On 2026-12-28 hermes-pr-watch dispatched a merged pull
 request's retro card itself, in the middle of a pause.
 
-It also never opens a round for a pull request that is already merged, and
-retires the round cards a merge orphans: PR #50, #51 and #52 each burned a
-worker run on a round that could not reach main (retro t_10242e53).
+It also never opens a round, or a conflict card, for a pull request that is
+already merged -- the state is re-checked right before every such card, since
+the reads in between can span a merge -- and retires the round cards a merge
+orphans: PR #50, #51 and #52 each burned a worker run on a round that could
+not reach main (retro t_10242e53).
 
 Run, from the repository's root:
   nix eval --raw .#nixosConfigurations.barliman.config.home-manager.users.tdoggett.services.hermes-git-publish.prWatch.package.text > /tmp/pr-watch.sh
@@ -35,7 +37,7 @@ case "$1 $2" in
 "kanban show")
 	runs=$(jq -c --arg id "$3" '.[$id] // 0' "$FIXTURES/runs.json")
 	arr=""
-	for ((i = 1; i <= runs; i++)); do arr="$arr$i "; done
+	for ((i = 1; i <= runs; i++)); do arr="${arr:+$arr,}$i"; done
 	echo "{\"runs\": [$arr]}"
 	;;
 "kanban create")
@@ -54,6 +56,7 @@ case "$url" in
 *"/pulls/"*"/comments"*) cat "$FIXTURES/inline.json" ;;
 *"/issues/"*"/comments"*) cat "$FIXTURES/general.json" ;;
 *"/reviews"*) cat "$FIXTURES/reviews.json" ;;
+*"/git/ref/heads/"*) cat "$FIXTURES/ref.json" ;;
 *"/pulls/"* | *"/issues/"*)
 	n=$(cat "$FIXTURES/prcalls" 2>/dev/null || echo 0)
 	n=$((n + 1))
@@ -64,9 +67,25 @@ case "$url" in
 esac
 """
 
+# The only git the conflict branch reaches before a card opens is branch
+# checkout's `worktree list` (no worktrees: the path it was given is the
+# one to use) and the wait gate's `merge-base --is-ancestor` (the base tip
+# is already in origin/main, so the card may open). Anything else failing
+# loudly keeps a future git call from passing untested.
+FAKE_GIT = r"""#!/usr/bin/env bash
+case "$*" in
+*"worktree list"*) exit 0 ;;
+*"merge-base --is-ancestor"*) exit 0 ;;
+*) exit 1 ;;
+esac
+"""
+
 MERGED = {"state": "closed", "merged": True, "closed_at": "2026-01-01T00:00:00Z"}
 OPEN = {"state": "open", "merged": False, "mergeable_state": "clean",
         "head": {"sha": "abc123"}}
+DIRTY = {"state": "open", "merged": False, "mergeable_state": "dirty",
+         "head": {"sha": "abc123"}, "base": {"ref": "main"}}
+REF = {"object": {"sha": "1234567890abcdef1234567890abcdef12345678"}}
 
 # The reviewers the evaluated script is configured with; the fixtures below
 # comment as one of them so `comments_due` accepts them.
@@ -74,7 +93,7 @@ REVIEWERS = json.loads(re.search(r"^reviewers='(.*)'$", SCRIPT, flags=re.M).grou
 
 
 def run_watch(record=None, board=None, runs=None, pr=None, inline=None,
-              reviews=None, general=None):
+              reviews=None, general=None, ref=None):
     """One pass over one pull request; returns (process, hermes calls, record closed, card bodies).
 
     The defaults reproduce the case the file was written for: a single merged
@@ -87,6 +106,7 @@ def run_watch(record=None, board=None, runs=None, pr=None, inline=None,
         fakes = tmp / "bin"
         fakes.mkdir()
         for name, text in {"hermes": FAKE_HERMES, "curl": FAKE_CURL,
+                           "git": FAKE_GIT,
                            "token": "#!/usr/bin/env bash\necho fake\n"}.items():
             (fakes / name).write_text(text)
             (fakes / name).chmod(0o755)
@@ -106,7 +126,8 @@ def run_watch(record=None, board=None, runs=None, pr=None, inline=None,
         for name, value in {"board": board or [], "runs": runs or {},
                             "pr": [MERGED] if pr is None else pr,
                             "inline": inline or [], "reviews": reviews or [],
-                            "general": general or []}.items():
+                            "general": general or [],
+                            "ref": REF if ref is None else ref}.items():
             (fixtures / f"{name}.json").write_text(json.dumps(value))
         calls = tmp / "calls"
         calls.touch()
@@ -192,6 +213,35 @@ class PrWatch(unittest.TestCase):
         self.assertFalse(closed)
         self.assertEqual([c for c in calls if c.startswith("kanban create")], [], calls)
         self.assertIn("closed before a round could open", run.stdout)
+
+    def test_conflict_card_not_opened_for_pr_merged_mid_run(self):
+        """The conflict branch reads GitHub again after the state check at
+        its top -- the base tip, and the comments when comments_due is
+        consulted -- and the human can merge in that window. The fake serves
+        the pull request endpoint three times: dirty and open, open for the
+        check at the branch's top, closed for the recheck right before the
+        card."""
+        record = {"repo": "owner/repo", "number": 1, "url": "https://example.invalid/1",
+                  "card": "t_old", "pushed": 0, "handled": [], "rounds": 0,
+                  "repo_path": "@REPO@", "branch": "hermes/x"}
+        run, calls, closed, _ = run_watch(record=record, pr=[DIRTY, OPEN, MERGED])
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse(closed)
+        self.assertEqual([c for c in calls if c.startswith("kanban create")], [], calls)
+        self.assertIn("closed before a conflict card could open", run.stdout)
+
+    def test_stuck_conflict_card_not_opened_for_pr_merged_mid_run(self):
+        """The same recheck guards the "needs Tom" conflict card, which opens
+        when the card's clone is gone: the base-tip read before it can span
+        a merge too."""
+        record = {"repo": "owner/repo", "number": 1, "url": "https://example.invalid/1",
+                  "card": "t_old", "pushed": 0, "handled": [], "rounds": 0,
+                  "repo_path": "/nonexistent/clone", "branch": "hermes/x"}
+        run, calls, closed, _ = run_watch(record=record, pr=[DIRTY, OPEN, MERGED])
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse(closed)
+        self.assertEqual([c for c in calls if c.startswith("kanban create")], [], calls)
+        self.assertIn("closed before a conflict card could open", run.stdout)
 
 
 if __name__ == "__main__":
