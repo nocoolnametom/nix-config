@@ -685,7 +685,8 @@ let
         # a minute later, and the retro should get that comment.
         if [ "$(jq -r .state <<<"$pr")" = closed ]; then
           closed_at=$(jq -r '(.closed_at // "1970-01-01T00:00:00Z") | fromdateiso8601' <<<"$pr")
-          merged=[ "$(jq -r .merged <<<"$pr")" = true ]
+          merged=false
+          [ "$(jq -r .merged <<<"$pr")" = true ] && merged=true
           if [ "$merged" = true ]; then
             # Retire this pull request's round cards as soon as the merge is
             # seen, not after the grace window: board-advance dispatches a
