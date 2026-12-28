@@ -29,7 +29,7 @@ import build_cbz_summary  # noqa: E402
 CALLS = []
 HEALTH_GETS = []
 LEAVE_OUT = set()  # page labels the fake model leaves out of its next answer that has them
-CHECK = {"minor": "no", "reason": "adults only"}
+CHECK = {"verdict": "no", "reason": "no match"}
 BAD_CHECKS = [0]  # how many of the next content-check answers are not JSON
 
 
@@ -49,8 +49,8 @@ def page_answer(labels):
 class Fake(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        CALLS.append(body)
         c = body["messages"][-1]["content"]
+        CALLS.append(body)
         if isinstance(c, list):
             labels = re.search(r"labels in order: ([^.]*)\.", c[0]["text"]).group(1).split(", ")
             left_out = LEAVE_OUT & set(labels)
@@ -289,10 +289,10 @@ def main():
         assert "[check] prompt" in str(e.code), e.code
     assert open(book, "rb").read() == before and len(CALLS) == n
     with open(cfg, "a") as f:
-        f.write('[check]\nprompt = "Check it for one thing only: whether anyone is under 18."\n')
+        f.write('[check]\nprompt = "Check it for one thing only: whether it needs review."\n')
     # Flagged checks change only the review tag when writing is enabled. Dry runs do not
     # modify the archive, and a cached flagged verdict remains flagged until a clean recheck.
-    CHECK.update(minor="unclear", reason="a character's age is not given")
+    CHECK.update(verdict="unclear", reason="the evidence is ambiguous")
     before, n = open(book, "rb").read(), len(CALLS)
     try:
         build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--content-check",
@@ -300,16 +300,16 @@ def main():
         raise AssertionError("a flagged book was processed")
     except SystemExit as e:
         assert e.code == 3, e.code
-    assert open(book, "rb").read() == before and not os.path.exists(f"{out}/flagged.json")
+    assert open(book, "rb").read() == before and os.path.exists(f"{out}/flagged.json")
     assert len(CALLS) - n == 1 and HEALTH_GETS == ["/v1/health"], (CALLS[n:], HEALTH_GETS)
     check = json.load(open(os.path.join(work, "content-check.json")))
-    assert check["flagged"] and check["minor"] == "unclear", check
+    assert check["flagged"] and check["verdict"] == "unclear", check
     try:
         build_cbz_summary.main(["-i", book, "--config", cfg, "--tags-only", "--content-check"])
         raise AssertionError("a flagged book was processed")
     except SystemExit as e:
         assert e.code == 3 and open(book, "rb").read() == before
-    CHECK.update(minor="no", reason="adults only")
+    CHECK.update(verdict="no", reason="no match")
     original_fields = build_cbz_summary.comicinfo.current(build_cbz_summary.comicinfo.read(book))
     try:
         build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--content-check"])
@@ -320,7 +320,7 @@ def main():
     assert flagged_fields["Tags"] == original_fields["Tags"] + ", Flagged"
     assert {k: v for k, v in flagged_fields.items() if k != "Tags"} == \
            {k: v for k, v in original_fields.items() if k != "Tags"}
-    # Ordinary tag analysis cannot clear a review flag without a clean content check.
+    # Tag inference cannot clear the flag; a dry or read-only clean check cannot either.
     build_cbz_summary.main(["-i", book, "--config", cfg, "--tags-only", "--remove-tags", "--retag"])
     assert "Flagged" in info()
     os.remove(os.path.join(work, "content-check.json"))
@@ -332,6 +332,16 @@ def main():
     build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--content-check", "--json", f"{out}/ok.json"])
     assert os.path.exists(f"{out}/ok.json") and not json.load(open(os.path.join(work, "content-check.json")))["flagged"]
     assert "Flagged" not in info()
+    # Older cached checks without the generic verdict field are rechecked.
+    check_path = os.path.join(work, "content-check.json")
+    old_check = json.load(open(check_path))
+    del old_check["verdict"]
+    old_check["flagged"] = True
+    with open(check_path, "w") as f:
+        json.dump(old_check, f)
+    n = len(CALLS)
+    build_cbz_summary.main(["-i", book, "--config", cfg, "--comicinfo-only", "--content-check"])
+    assert len(CALLS) == n + 1 and not json.load(open(check_path))["flagged"]
     marker_book = os.path.join(tmp, "marker.cbz")
     shutil.copyfile(book, marker_book)
     original = open(marker_book, "rb").read()
@@ -357,11 +367,11 @@ def main():
     assert len(CALLS) - n == 1
     stricter = os.path.join(tmp, "stricter.toml")
     with open(stricter, "w") as f:
-        f.write('[check]\nprompt = "Check it for one thing only: whether anyone is under 18 or of unstated age."\n'
+        f.write('[check]\nprompt = "Check it for one thing only: whether it needs a stricter review."\n'
                 'model = "checker"\n')
     build_cbz_summary.main(["-i", book, "--config", cfg, "--config", stricter, "--comicinfo-only", "--content-check"])
     assert [c["model"] for c in CALLS[n:]] == ["checker", "checker"], CALLS[n:]
-    assert "unstated age" in json.dumps(CALLS[-1]), CALLS[-1]
+    assert "stricter review" in json.dumps(CALLS[-1]), CALLS[-1]
 
     # Without a vocabulary it says what to set.
     try:
@@ -507,7 +517,9 @@ def main():
     obook = os.path.join(other_lib, "Tea Time 01.cbz")
     with zipfile.ZipFile(obook, "w") as z:
         for k in (1, 2, 3):
-            z.writestr(f"pages/{k:03d}.png", b"other pages")
+            buf = io.BytesIO()
+            Image.new("RGB", (200, 300), (k, 0, 0)).save(buf, "PNG")
+            z.writestr(f"pages/{k:03d}.png", buf.getvalue())
     shutil.copy(side["magiv"], sidecar.paths(obook)["magiv"])
     build_cbz_summary.main(["-i", obook, "--config", config("rev2"), "--sidecars", "--magi-only", "--work", w[5]])
     assert runs == ["rev1", "rev2", "rev2"], runs
@@ -526,17 +538,23 @@ def main():
     texts = [c["messages"][-1]["content"][0]["text"] for c in CALLS[n:] if isinstance(c["messages"][-1]["content"], list)]
     assert texts and all("red" in t for t in texts), texts[:1]
 
-    # A flagged book keeps nothing: its sidecar files and folders go.
-    CHECK.update(minor="yes", reason="a schoolgirl")
+    # A positive verdict writes the new summary and retains sidecars for review.
+    previous_xml = zipfile.ZipFile(lbook).read("ComicInfo.xml").decode().replace("Ann and Bob share tea.", "Earlier summary")
+    assert "Ann and Bob share tea." not in previous_xml
+    rezip(lbook, lbook + ".new", previous_xml)
+    os.replace(lbook + ".new", lbook)
+    CHECK.update(verdict="yes", reason="review requested")
     try:
         build_cbz_summary.main(["-i", lbook, "--config", config("rev2"), "--sidecars", "--work", w[3],
                                 "--comicinfo-only", "--content-check"])
         raise AssertionError("a flagged book was processed")
     except SystemExit as e:
         assert e.code == 3, e.code
-    assert not os.path.exists(os.path.join(lib, ".magiv")) and not os.path.exists(os.path.join(lib, ".screenplay"))
-    assert "Flagged" in zipfile.ZipFile(lbook).read("ComicInfo.xml").decode()
-    CHECK.update(minor="no", reason="adults only")
+    xml = zipfile.ZipFile(lbook).read("ComicInfo.xml").decode()
+    assert "Flagged" in xml and "Ann and Bob share tea." in xml
+    assert os.path.exists(side["magiv"]) and os.path.exists(side["screenplay"]) and os.path.exists(side["markdown"])
+    assert "Ann and Bob share tea." in open(side["markdown"]).read()
+    CHECK.update(verdict="no", reason="no match")
     del sys.modules["magi"]
 
     # Partial and no-summary runs must not claim a finished AI summary.

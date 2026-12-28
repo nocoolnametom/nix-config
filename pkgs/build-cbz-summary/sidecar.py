@@ -67,15 +67,3 @@ def write(path, text):
         f.write(text)
     os.chmod(tmp, (0o666 & ~umask) | 0o060)
     os.replace(tmp, path)
-
-
-def remove(cbz):
-    """Delete the book's sidecar files (a flagged book keeps nothing); empty folders go too."""
-    for p in paths(cbz).values():
-        if os.path.exists(p):
-            os.remove(p)
-    for d in (MAGIV_DIR, SCREENPLAY_DIR):
-        try:
-            os.rmdir(os.path.join(os.path.dirname(os.path.abspath(cbz)), d))
-        except OSError:
-            pass

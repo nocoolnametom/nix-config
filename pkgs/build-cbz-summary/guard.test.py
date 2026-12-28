@@ -81,7 +81,7 @@ g()
 os.remove(f.name)
 
 # The content check: anything but a plain "no" flags the book.
-summary = {"index": {"synopsis": "Two adults share tea.", "scenes": [{"pages": "1-3", "summary": "Tea."}]}}
+summary = {"index": {"synopsis": "Two friends share tea.", "scenes": [{"pages": "1-3", "summary": "Tea."}]}}
 seen = []
 
 
@@ -92,17 +92,17 @@ def answer(reply):
     return call
 
 
-ok = guard.content_check(summary, "ANN (host)", answer({"minor": "no", "reason": "adults"}), "Check one thing: whether anyone is under 18.")
-assert ok == {"minor": "no", "reason": "adults", "pages": "", "flagged": False}, ok
-assert "Synopsis: Two adults share tea." in seen[0] and "[pages 1-3] Tea." in seen[0] and "ANN (host)" in seen[0]
-for reply in ({"minor": "yes", "reason": "x", "pages": "4"}, {"minor": "Unclear"}, {"minor": "maybe"}, {}):
-    r = guard.content_check(summary, "", answer(reply), "Check one thing: whether anyone is under 18.")
-    assert r["flagged"] and r["minor"] in ("yes", "unclear"), (reply, r)
-assert "Check one thing: whether anyone is under 18." in seen[0]
+ok = guard.content_check(summary, "ANN (host)", answer({"verdict": "no", "reason": "no match"}), "Check whether review is needed.")
+assert ok == {"verdict": "no", "reason": "no match", "pages": "", "flagged": False}, ok
+assert "Synopsis: Two friends share tea." in seen[0] and "[pages 1-3] Tea." in seen[0] and "ANN (host)" in seen[0]
+for reply in ({"verdict": "yes", "reason": "x", "pages": "4"}, {"verdict": "Unclear"}, {"verdict": "maybe"}, {}):
+    r = guard.content_check(summary, "", answer(reply), "Check whether review is needed.")
+    assert r["flagged"] and r["verdict"] in ("yes", "unclear"), (reply, r)
+assert "Check whether review is needed." in seen[0]
 # Without its question (the config's [check] prompt) the check refuses to run, never passes.
 for q in ("", "  ", None):
     try:
-        guard.content_check(summary, "", answer({"minor": "no"}), q)
+        guard.content_check(summary, "", answer({"verdict": "no"}), q)
         raise AssertionError("content check ran without a question")
     except ValueError:
         pass

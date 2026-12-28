@@ -14,7 +14,7 @@
 #     book (.screenplay/BOOK.json and .md), writes ComicInfo.xml and tags
 #     (including AI Summary when complete), and
 #     copies each book back only if nobody changed it meanwhile.
-#  Both keep the sidecars in a mirror under `stateDir` too; `sidecars` says
+#  They keep the sidecars in a mirror under `stateDir` too; `sidecars` says
 #  whether they also go up to the library ("dry-run" lists what would, in
 #  stateDir/sidecars-dry-run.jsonl).
 #
@@ -27,12 +27,9 @@
 #     has its model loaded or a free slot, so it never makes it evict another
 #     model (build-cbz-summary --share free-slot).
 #
-#  Content check: a book the age check (the [check] prompt, from nix-secrets,
-#  asked of programs.build-cbz-summary.checkModel, a strict model)
-#  flags is set aside instead: no summary is written, its sidecars are deleted,
-#  and write mode adds Flagged. Its path and reason are listed by
-#  `cbz-summary-batch-status` for review. An earlier Magiv tag remains even
-#  though its output is gone.
+#  Flagged books: the configured check judges the finished summary. A positive
+#  or uncertain result adds Flagged in write mode and retains the summary and
+#  sidecars for review. `cbz-summary-batch-status` lists them (see flagged.README).
 #
 #  mode "report" (the default) writes no book back: start the stages by hand
 #  (`systemctl start cbz-summary-batch-magiv`, then `cbz-summary-batch`),
@@ -64,7 +61,7 @@ let
   keySecret = "homelab/cbz-summary-batch/ssh-key";
   apiKeySecret = "cbz-summary-batch/lemonade-api-key";
   rules = "${inputs.nix-secrets}/assets/manga-tag-rules.json";
-  # Both stages: build-cbz-summary sets up its model connection even with
+  # Every stage: build-cbz-summary sets up its model connection even with
   # --magi-only, and the config's default key is the main user's.
   magiArgs = [
     "--key-file"
@@ -77,53 +74,24 @@ let
 
   source = "${user}@${configVars.networking.subnets.${cfg.sourceHost}.ip}";
 
-  # Beside stateDir/flagged.jsonl (JSON Lines, so no comments in it): how to
-  # review a flagged book and redo it by hand.
+  # Beside stateDir/flagged.jsonl (JSON Lines, so no comments in it).
   flaggedReadme = pkgs.writeText "cbz-summary-batch-flagged.README" ''
-    flagged.jsonl: every book the content check has flagged, one JSON object a
-    line ({"date", "path", "reason"}), oldest first. Lines are only added:
-    a book queued again keeps its entry. `sudo cbz-summary-batch-status` lists
-    the books flagged now.
+    flagged.jsonl: every book the content check has flagged,
+    one JSON object a line ({"date", "path", "reason"}), oldest first. Lines are
+    only added. `sudo cbz-summary-batch-status` lists the books flagged now.
 
-    A flagged run writes no new summary: its Magiv3 output, sidecars and work
-    folder are deleted. In write mode it adds the Flagged tag; any earlier
-    ComicInfo.xml summary and Magiv tag remain, even though the Magiv3 output
-    is gone. Both stages skip it ("flagged" in state.db). Earlier flagged books
-    are not tagged automatically; requeue them to run the check again.
+    In write mode a flagged book keeps its generated summary and gets Flagged.
+    Its sidecars are retained in the mirror and, when sidecars = "write", in
+    the library. In report mode the book itself is not written back.
 
-    To review one: read the reason, then the book itself (`path` is on
-    ${cfg.sourceHost}).
-
-    To have the batch try one again, with the content check (after a change
-    to the check's prompt or model, say):
+    Review the summary in ComicInfo.xml or .screenplay/BOOK.md, alongside the
+    reason in flagged.jsonl. Existing flagged books may lack a summary or tag;
+    requeue them to generate those with the current code:
 
       sudo cbz-summary-batch-ctl --requeue 'PATH' ['PATH' ...]
 
-    It goes back to the magiv stage (its Magiv3 output was deleted), then the
-    screenplay stage, at the next runs. --requeue also redoes selected finished
-    or failed books, retaining their Magiv output if available. Stop both stages
-    before requeuing; old library sidecars remain until a successful replacement.
-    The work folder is cleared when processing begins. In report mode no book is
-    written back; in write mode a clean check removes Flagged and the new summary
-    replaces only our generated block. A manual redo without the content check
-    does not clear Flagged.
-
-    To redo one by hand, without the content check, on this host:
-
-      mkdir -p /var/tmp/flag-review && cd /var/tmp/flag-review
-      sudo scp -i ${config.sops.secrets.${keySecret}.path} '${source}:PATH' .
-      sudo chown "$USER" BOOK.cbz
-      build-cbz-summary -i BOOK.cbz --sidecars --suggest-tags --device ${cfg.magivDevice}
-
-    (PATH as flagged.jsonl gives it; BOOK the file's name.) That writes
-    .magiv/BOOK.json and .screenplay/BOOK.json + .md beside the copy, and
-    lists the tags it would add; nothing in the library changes. Read
-    .screenplay/BOOK.md. To keep the result, copy both folders' files beside
-    the book on ${cfg.sourceHost}, owned as its other files are. The batch
-    leaves the book alone while it is "flagged" in state.db.
-
-    Delete the copy and its sidecars here afterwards:
-      rm -r /var/tmp/flag-review
+    Stop both stages before requeuing. A clean recheck removes Flagged in write
+    mode; a later flagged result keeps it. The batch never deletes books.
   '';
 
   configFile = (pkgs.formats.toml { }).generate "cbz-summary-batch.toml" {
@@ -231,7 +199,7 @@ in
       default = "dry-run";
       description = ''
         "write": upload each book's .magiv and .screenplay files to the
-        library, beside the book (and delete a flagged book's). "dry-run":
+        library, beside the book. "dry-run":
         keep them in stateDir/mirror only and list what would be uploaded in
         stateDir/sidecars-dry-run.jsonl; switching to "write" uploads those
         on the next run (or `cbz-summary-batch --config ... --sync`).
@@ -344,7 +312,7 @@ in
       owner = user;
     };
 
-    # `sudo cbz-summary-batch-status`: both stages' queues by status, and every
+    # `sudo cbz-summary-batch-status`: each stage's queue by status, and every
     # flagged or failed book with the reason. `sudo cbz-summary-batch-ctl ARGS`
     # runs the batch as its user with this config (--sync, --move-root, ...).
     environment.systemPackages = [
@@ -352,7 +320,7 @@ in
         name = "cbz-summary-batch-status";
         text = ''
           ${lib.getExe pkgs.cbz-summary-batch} --config ${configFile} --status
-          echo "how to review a flagged book or redo it by hand: ${cfg.stateDir}/flagged.README"
+          echo "how to review a flagged book or requeue it: ${cfg.stateDir}/flagged.README"
         '';
       })
       (pkgs.writeShellApplication {

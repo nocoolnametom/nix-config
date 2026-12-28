@@ -60,12 +60,6 @@ def mark(tag):
             if i.filename == "ComicInfo.xml" and tag.encode() not in data:
                 data = data.replace(b"</Tags>", b", " + tag.encode() + b"</Tags>")
             zo.writestr(i, data)
-if "--mark-flagged" in a:
-    if "flagcopyconflict" in name:
-        with open(os.path.join(os.environ["LIBRARY"], "Manga", name), "ab") as f:
-            f.write(b"edited elsewhere")
-    mark("Flagged")
-    sys.exit(0)
 os.makedirs(work, exist_ok=True)
 print(f"work folder: {work}", file=sys.stderr)
 if "lowmem" in name:
@@ -88,14 +82,8 @@ with open(os.environ["REUSE_LOG"], "a") as f:
 if not os.path.exists(side["magiv"]):
     print("no .magiv file", file=sys.stderr)
     sys.exit(1)
-if "flag" in name:
-    if "flagconflict" in name:
-        with open(os.path.join(os.environ["LIBRARY"], "Manga", name), "ab") as f:
-            f.write(b"edited elsewhere")
-    for p in side.values():
-        if os.path.exists(p):
-            os.remove(p)
-    print("content check: FLAGGED (unclear): an age is not given pp. 3", file=sys.stderr)
+if "noreview" in name:
+    print("content check: FLAGGED (unclear): evidence is ambiguous pp. 3", file=sys.stderr)
     sys.exit(3)
 if "broken" in name:
     print("    ^^^^^^^^", file=sys.stderr)
@@ -109,14 +97,21 @@ with zipfile.ZipFile(book) as zi:
 with zipfile.ZipFile(book, "w") as zo:
     for i, data in items:
         if i.filename == "ComicInfo.xml":
-            data = data.replace(b"</ComicInfo>", b"<Characters>Ann</Characters></ComicInfo>")
+            data = data.replace(b"</ComicInfo>", b"<Summary>Review summary</Summary><Characters>Ann</Characters></ComicInfo>")
+            if os.path.exists(os.path.join(os.environ["LIBRARY"], "clean-recheck")):
+                data = data.replace(b", Flagged", b"")
         zo.writestr(i, data)
 put(side["json"], json.dumps({"source": name}))
 put(side["md"], "# " + name)
 if "--write-comicinfo" in a:
     mark("AI Summary")
+    if "flag" in name and not os.path.exists(os.path.join(os.environ["LIBRARY"], "clean-recheck")):
+        mark("Flagged")
 js = a[a.index("--json") + 1]
 json.dump({"source": name}, open(js, "w"))
+if "flag" in name and not os.path.exists(os.path.join(os.environ["LIBRARY"], "clean-recheck")):
+    print("content check: FLAGGED (unclear): evidence is ambiguous pp. 3", file=sys.stderr)
+    sys.exit(3)
 """
 
 FAKE_NORMALIZE = """#!PYTHON
@@ -217,7 +212,7 @@ def main():
     assert st["b-flag.cbz"] == ("flagged", 0) and st["c-broken.cbz"] == ("failed", 3), st
     assert st["d-conflict.cbz"] == ("reported", 0), st  # nothing to copy back in report mode
     assert st["e-magifail.cbz"] == ("pending", 0) and st["z-lowmem.cbz"] == ("pending", 0), st
-    assert statuses("magiv")["b-flag.cbz"][0] == "skipped"
+    assert statuses("magiv")["b-flag.cbz"][0] == "done"
     note = batch.open_db(state).execute("SELECT note FROM books WHERE path LIKE '%c-broken.cbz'").fetchone()[0]
     assert note.startswith("build-cbz-summary exit 1: model unreachable\n"), note
     for n in names:
@@ -230,17 +225,18 @@ def main():
     assert ok["changes"]["Characters"] == ["", "Ann"], ok
     assert ok["sidecars_uploaded"] is False and "put .screenplay/a-ok.json" in ok["sidecars"], ok
     flagged_report = next(r for r in report if r["path"].endswith("b-flag.cbz") and r.get("status") == "flagged")
-    assert flagged_report["written"] is False and flagged_report["changes"]["Tags"] == ["busty", "busty, Flagged"]
+    assert flagged_report["written"] is False and flagged_report["changes"]["Tags"] == ["busty", "Busty, AI Summary, Flagged"]
+    assert flagged_report["changes"]["Summary"] == ["", "Review summary"]
     assert os.path.isfile(mirrored(".screenplay", "a-ok.md"))
-    # A flagged book leaves nothing behind: no JSON, no work folder, no sidecars; only its path and the reason.
+    # A flagged book retains its review summary and sidecars in report mode.
     jsons = os.listdir(os.path.join(state, "json"))
-    assert not any("flag" in j for j in jsons) and any("a-ok" in j for j in jsons), jsons
-    assert not os.path.exists(os.path.join(state, "cache", "build-cbz-summary", "b-flag-0123456789"))
+    assert any("flag" in j for j in jsons) and any("a-ok" in j for j in jsons), jsons
+    assert os.path.isdir(os.path.join(state, "cache", "build-cbz-summary", "b-flag-0123456789"))
     assert os.path.isdir(os.path.join(state, "cache", "build-cbz-summary", "a-ok-0123456789"))
-    assert not os.path.exists(mirrored(".magiv", "b-flag.json"))
+    assert os.path.exists(mirrored(".magiv", "b-flag.json"))
+    assert os.path.exists(mirrored(".screenplay", "b-flag.md"))
     assert os.listdir(os.path.join(state, "books")) == [], os.listdir(os.path.join(state, "books"))
-    assert all(("--write-comicinfo" in x and "--content-check" in x and "--magi-only" not in x)
-               or "--mark-flagged" in x for x in args_log())
+    assert all("--write-comicinfo" in x and "--content-check" in x and "--magi-only" not in x for x in args_log())
 
     out = io.StringIO()
     sys.stdout, saved = out, sys.stdout
@@ -284,7 +280,7 @@ def main():
     assert stat.S_IMODE(os.stat(os.path.join(manga, ".magiv")).st_mode) == 0o770
     assert stat.S_IMODE(os.stat(os.path.join(manga, ".magiv", "a-ok.json")).st_mode) == 0o640
     assert open(os.path.join(manga, ".screenplay", "a-ok.md")).read() == "# a-ok.cbz"
-    assert sorted(os.listdir(os.path.join(manga, ".magiv"))) == ["a-ok.json", "c-broken.json", "d-conflict.json"]
+    assert sorted(os.listdir(os.path.join(manga, ".magiv"))) == ["a-ok.json", "b-flag.json", "c-broken.json", "d-conflict.json"]
     assert not [f for _, _, fs in os.walk(lib) for f in fs if f.endswith(".cbz-summary-batch")]
     assert batch.open_db(state).execute("SELECT count(*) FROM books WHERE unsynced = 1").fetchone()[0] == 0
 
@@ -297,6 +293,7 @@ def main():
     make_book(os.path.join(manga, "n-magiconflict.cbz"))
     make_book(os.path.join(manga, "o-flagconflict.cbz"))
     make_book(os.path.join(manga, "p-flagcopyconflict.cbz"))
+    make_book(os.path.join(manga, "q-noreview.cbz"))
     cfg = config("write", sidecars="write")
     assert batch.main(["--config", cfg, "--limit", "1"]) == 0
     assert statuses()["a-ok.cbz"][0] == "done" and statuses()["d-conflict.cbz"][0] == "reported"
@@ -321,18 +318,21 @@ def main():
     assert conflicted.endswith(b"edited elsewhere") and b"Ann" not in conflicted
     assert st["k ok's (1).cbz"][0] == "done" and "Ann" in info(os.path.join(manga, "sub", "k ok's (1).cbz"))
     assert st["y-later.cbz"][0] == "done" and os.path.isfile(os.path.join(manga, ".screenplay", "y-later.json"))
-    # Flagged after its Magiv3 sidecar was uploaded: the library's copy goes too.
-    assert st["m-flag.cbz"][0] == "flagged" and not os.path.exists(os.path.join(manga, ".magiv", "m-flag.json"))
-    assert "<Tags>busty, Magiv, Flagged</Tags>" in info(os.path.join(manga, "m-flag.cbz"))
+    # The flagged book retains its original, review summary, tag and sidecars.
+    assert st["m-flag.cbz"][0] == "flagged" and os.path.exists(os.path.join(manga, ".magiv", "m-flag.json"))
+    assert "<Tags>Busty, Magiv, AI Summary, Flagged</Tags>" in info(os.path.join(manga, "m-flag.cbz"))
+    assert "<Summary>Review summary</Summary>" in info(os.path.join(manga, "m-flag.cbz"))
+    assert os.path.exists(os.path.join(manga, ".screenplay", "m-flag.md"))
     assert st["o-flagconflict.cbz"] == ("failed", 3)
     assert "Flagged" not in info(os.path.join(manga, "o-flagconflict.cbz"))
     assert os.path.exists(os.path.join(manga, ".magiv", "o-flagconflict.json"))
     assert st["p-flagcopyconflict.cbz"] == ("failed", 3)
     assert "Flagged" not in info(os.path.join(manga, "p-flagcopyconflict.cbz"))
     assert os.path.exists(os.path.join(manga, ".magiv", "p-flagcopyconflict.json"))
+    assert st["q-noreview.cbz"] == ("failed", 3)
+    assert "Flagged" not in info(os.path.join(manga, "q-noreview.cbz"))
 
-    # Queued again by hand: the flagged book goes back to both stages (its Magiv3 output is gone);
-    # a finished one loses its screenplay sidecar and work folder but keeps its Magiv3 output.
+    # Flagged and finished books can be requeued without deleting library sidecars.
     flag, later = os.path.join(manga, "m-flag.cbz"), os.path.join(manga, "y-later.cbz")
     mirror_later = os.path.join(state, "mirror", manga.lstrip("/"))
     assert os.path.isfile(os.path.join(mirror_later, ".screenplay", "y-later.json"))
@@ -346,7 +346,7 @@ def main():
     assert batch.main(["--config", cfg, "--requeue", flag, later]) == 0
     db = batch.open_db(state)
     row = lambda p: db.execute("SELECT status, attempts, magiv, note FROM books WHERE path = ?", (p,)).fetchone()
-    assert row(flag)[:3] == ("pending", 0, "pending") and "was flagged" in row(flag)[3], row(flag)
+    assert row(flag)[:3] == ("pending", 0, "done"), row(flag)
     assert row(later)[:3] == ("pending", 0, "done"), row(later)
     assert not os.path.exists(os.path.join(mirror_later, ".screenplay", "y-later.json"))
     assert os.path.isfile(os.path.join(mirror_later, ".magiv", "y-later.json"))
@@ -362,6 +362,21 @@ def main():
     assert st["m-flag.cbz"][0] == "flagged" and st["y-later.cbz"][0] == "done", st
     assert info(flag).count("Flagged") == 1
     assert sum("m-flag" in line for line in open(os.path.join(state, "flagged.jsonl"))) == 2
+    open(os.path.join(lib, "clean-recheck"), "w").close()
+    assert batch.main(["--config", cfg, "--requeue", flag]) == 0
+    assert batch.main(["--config", cfg]) == 0
+    assert statuses()["m-flag.cbz"][0] == "done" and "Flagged" not in info(flag)
+    assert "<Summary>Review summary</Summary>" in info(flag)
+    os.remove(os.path.join(lib, "clean-recheck"))
+    report_conflict = os.path.join(manga, "s-flagconflict.cbz")
+    make_book(report_conflict)
+    report_cfg = config("report")
+    assert batch.main(["--config", report_cfg, "--discover"]) == 0
+    assert batch.main(["--config", report_cfg, "--stage", "magiv"]) == 0
+    assert batch.main(["--config", report_cfg]) == 0
+    assert statuses()["s-flagconflict.cbz"] == ("failed", 3)
+    assert "Flagged" not in info(report_conflict)
+    assert batch.open_db(state).execute("SELECT redo FROM books WHERE path = ?", (report_conflict,)).fetchone()[0] == 1
 
     # The library moved: the queue follows.
     total = batch.open_db(state).execute("SELECT count(*) FROM books").fetchone()[0]

@@ -14,7 +14,7 @@
 # With --write-comicinfo it also fills the book's ComicInfo.xml (comicinfo.py), and
 # with --write-tags it sets Tags and Genre from a tag vocabulary (tags.py).
 # On shared machines it can wait for room on the model server and stop on low memory,
-# and it can flag books for review before writing a summary (guard.py). With --sidecars it
+# (guard.py). With --sidecars it
 # keeps its output beside the book in .magiv/ and .screenplay/ (sidecar.py).
 # Tests: screenplay, comicinfo, tags, guard and build_cbz_summary (*.test.py)
 # (offline; see their tops), also run at build time.
@@ -80,7 +80,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "build-cbz-summary";
-  version = "0.6.8";
+  version = "0.7.0";
 
   src = lib.fileset.toSource {
     root = ./.;

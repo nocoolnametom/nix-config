@@ -121,7 +121,6 @@ def add_tags(old_xml, values):
     ET.indent(root, "  ")
     return ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n", {"Tags": (old, new)}
 
-
 def remove_tags(old_xml, values):
     """Remove tags case-insensitively without changing other fields."""
     if not old_xml:

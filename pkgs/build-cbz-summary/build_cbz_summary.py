@@ -35,10 +35,11 @@ vocabulary and summary are unchanged (--retag asks again).
 
 On shared machines (see guard.py): --share free-slot waits before each request until the
 model server has room for this model without evicting another; --min-free-memory GiB stops
-the run (exit 75, resumable) when this machine runs low. --content-check asks the model the
-config's [check] prompt (an age check) about the summary; if it flags the book, or is unsure,
-no generated summary is written and the run exits with code 3. With ComicInfo or tag writing
-enabled, the check adds Flagged on a flagged verdict and removes it on a clean verdict.
+the run (exit 75, resumable) when this machine runs low.
+
+--content-check asks the config's [check] prompt about the finished summary. A positive or
+uncertain answer flags the book for review, retains the summary and exits with code 3.
+With ComicInfo or tag writing enabled it adds Flagged, or removes it after a clean recheck.
 Read-only and --dry-run invocations do not change the tag; ordinary tag inference cannot change it.
 --mark-flagged adds the marker for a previously flagged book without rerunning the check.
 
@@ -102,7 +103,7 @@ import screenplay  # noqa: E402
 import sidecar  # noqa: E402
 import tags  # noqa: E402
 
-VERSION = "0.6.7"
+VERSION = "0.7.0"
 
 # Overridable so tests never read the host's config.
 SYSTEM_CONFIG = os.environ.get("BUILD_CBZ_SUMMARY_SYSTEM_CONFIG", "/etc/build-cbz-summary/config.toml")
@@ -221,7 +222,7 @@ def parse_args(argv):
     sh.add_argument("--min-free-memory", type=float, metavar="GIB",
                     help="stop (exit 75, resumable) when this machine has less memory available")
     sh.add_argument("--content-check", action="store_true",
-                    help="run the [check] prompt's age check: flag for review and exit 3 if positive or unsure")
+                    help="check the finished summary using [check] prompt; flag for review and exit 3 if positive or unsure")
     sh.add_argument("--check-model", help="model for the content check (default: [check] model, else the vision model)")
 
     ap.add_argument("--config", action="append", default=[], help="extra config file (TOML), may repeat")
@@ -348,7 +349,7 @@ def llm_args(a, cfg):
     llm = cfg["llm"]
     url, model = a.url or llm.get("url"), a.model or llm.get("model")
     if not (url and model):
-        raise SystemExit("no model configured: set [llm] url and model, or pass --url and --model")
+        raise SystemExit("no vision model configured: set [llm] url and model, or pass --url and --model")
     key_file = a.key_file or llm.get("api_key_file")
     key = os.environ.get("LEMONADE_API_KEY") or (open(key_file).read().strip() if key_file else "")
     return argparse.Namespace(url=url, model=model, key=key, temperature=0.2, json_mode=False,
@@ -393,10 +394,13 @@ def set_flagged(cbz, flagged, dry_run=False):
     xml, changes = (comicinfo.add_tags if flagged else comicinfo.remove_tags)(old, ["Flagged"])
     if changes and not dry_run:
         comicinfo.replace_xml(cbz, xml)
-    action = "add" if flagged else "remove"
     if changes:
-        print(f"ComicInfo.xml: {'would ' if dry_run else ''}{action} Flagged", file=sys.stderr)
+        print(f"ComicInfo.xml: {'would ' if dry_run else ''}{'add' if flagged else 'remove'} Flagged", file=sys.stderr)
     return changes
+
+
+def writes_info(a):
+    return not a.limit and (a.write_comicinfo or a.comicinfo_only or a.write_tags or a.remove_tags)
 
 
 def set_gate(a, cfg):
@@ -414,7 +418,7 @@ def set_gate(a, cfg):
 
 
 def check_content(a, cfg, work, summary):
-    """Run the content check (cached in WORK/content-check.json); exit 3 if the book is flagged."""
+    """Run the content check (cached in WORK/content-check.json)."""
     sha = file_sha(os.path.join(work, "summary.json"))
     path = os.path.join(work, "content-check.json")
     result = None
@@ -431,7 +435,7 @@ def check_content(a, cfg, work, summary):
     # The same summary gets the same verdict: no sampling (it passed a book twice, then flagged it).
     args.temperature = 0
     question_sha = hashlib.sha1(question.strip().encode()).hexdigest()[:10]
-    if not result or (result.get("summary_sha"), result.get("model"), result.get("question_sha")) != (
+    if not result or "verdict" not in result or (result.get("summary_sha"), result.get("model"), result.get("question_sha")) != (
             sha, args.model, question_sha):
         gate, model = screenplay.BEFORE_REQUEST, None
         if gate is not None:
@@ -448,16 +452,11 @@ def check_content(a, cfg, work, summary):
         with open(path, "w") as f:
             json.dump(result, f, indent=1)
     if result["flagged"]:
-        print(f"content check: FLAGGED ({result['minor']}): {result['reason']} pp. {result['pages']}; "
-              "no generated summary was written", file=sys.stderr)
-        if a.sidecars:
-            sidecar.remove(a.input)
-        if not a.limit and (a.write_comicinfo or a.comicinfo_only or a.write_tags or a.remove_tags):
-            set_flagged(a.input, True, a.dry_run)
-        raise SystemExit(guard.EXIT_FLAGGED)
-    if not a.limit and (a.write_comicinfo or a.comicinfo_only or a.write_tags or a.remove_tags):
-        set_flagged(a.input, False, a.dry_run)
-    print("content check: ok", file=sys.stderr)
+        print(f"content check: FLAGGED ({result['verdict']}): {result['reason']} pp. {result['pages']}",
+              file=sys.stderr)
+    else:
+        print("content check: ok", file=sys.stderr)
+    return result
 
 
 def run_tags(a, cfg, work, summary, named):
@@ -656,6 +655,7 @@ def main(argv=None):
         print(f"discarded work folder: {work}", file=sys.stderr)
         return
     cfg = load_config(a.config)
+    gate = set_gate(a, cfg)
     if a.fresh and os.path.isdir(work):
         shutil.rmtree(work)
     os.makedirs(work, exist_ok=True)
@@ -667,7 +667,6 @@ def main(argv=None):
     for flag in ("summary_only", "comicinfo_only", "tags_only"):
         if getattr(a, flag) and not os.path.exists(os.path.join(work, "summary.json")):
             raise SystemExit(f"--{flag.replace('_', '-')} needs a finished run in {work}")
-    gate = set_gate(a, cfg)
     if a.magi_only:
         if gate:
             gate.check_memory()
@@ -700,10 +699,11 @@ def main(argv=None):
         summary = json.load(f)
     with open(os.path.join(work, "pages.jsonl")) as f:
         named = [json.loads(line) for line in f]
+    check = None
     if a.content_check or cfg["check"].get("content"):
         if not (summary.get("index") or {}).get("synopsis"):
             raise SystemExit("the content check needs the story summary: run with --summary-only first")
-        check_content(a, cfg, work, summary)
+        check = check_content(a, cfg, work, summary)
     if a.output or not reuse:
         with open(os.path.join(work, "screenplay.md")) as f:
             write(a.output or os.path.splitext(a.input)[0] + ".md", f.read())
@@ -729,6 +729,8 @@ def main(argv=None):
         print("ComicInfo.xml: tags already up to date", file=sys.stderr)
     elif write_info or a.write_tags:
         update_comicinfo(a, cfg, summary if write_info else None, named, change if a.write_tags else None)
+    if check and writes_info(a):
+        set_flagged(a.input, check["flagged"], a.dry_run)
     if a.sidecars and not a.limit and not summary.get("index_error"):
         save_screenplay(a, cfg, work, summary, named, read_pages, change)
     if summary.get("index_error"):
@@ -736,6 +738,8 @@ def main(argv=None):
               "rerun with --summary-only to retry it", file=sys.stderr)
     elif a.clean:
         shutil.rmtree(work, ignore_errors=True)
+    if check and check["flagged"]:
+        raise SystemExit(guard.EXIT_FLAGGED)
 
 
 if __name__ == "__main__":

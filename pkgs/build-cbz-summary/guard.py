@@ -8,9 +8,8 @@ Gate: called before every request to the model (screenplay.BEFORE_REQUEST).
     "always": don't check.
 
 Content check: after the story summary, the model is asked the config's [check] prompt
-about it (an age check on the book's content). "yes" or "unclear" flags the book: the CLI
-then writes nothing about it (no ComicInfo, tags, Markdown or JSON) and exits with code 3,
-for a person to review. Without a prompt the check refuses to run rather than pass.
+about it. "yes" or "unclear" flags the book for review. Without a prompt the check refuses
+to run rather than pass.
 """
 import json
 import sys
@@ -104,11 +103,11 @@ Scenes:
 {scenes}
 
 Reply with this JSON only:
-{{"minor": "no" or "yes" or "unclear", "reason": "<one sentence; for yes or unclear, what in the summary suggests it>", "pages": "<pages concerned, or empty>"}}"""
+{{"verdict": "no" or "yes" or "unclear", "reason": "<one sentence; for yes or unclear, what in the summary suggests it>", "pages": "<pages concerned, or empty>"}}"""
 
 
 def content_check(summary, cast_line, call, question):
-    """{"minor": "no"|"yes"|"unclear", "reason", "pages", "flagged": bool}.
+    """{"verdict": "no"|"yes"|"unclear", "reason", "pages", "flagged": bool}.
     question: the check's instructions (the config's [check] prompt); required."""
     if not (question or "").strip():
         raise ValueError("the content check has no question: set [check] prompt in the config")
@@ -116,8 +115,8 @@ def content_check(summary, cast_line, call, question):
     scenes = "\n".join(f"[pages {s.get('pages')}] {s.get('summary', '')}" for s in index.get("scenes") or [])
     answer = call(CHECK_PROMPT.format(question=question.strip(), synopsis=index.get("synopsis") or "(none)",
                                       cast=cast_line or "unknown", scenes=scenes or "(none)"), "content check")
-    minor = str(answer.get("minor") or "unclear").strip().lower()
-    if minor not in ("no", "yes", "unclear"):
-        minor = "unclear"
-    return {"minor": minor, "reason": str(answer.get("reason") or ""), "pages": str(answer.get("pages") or ""),
-            "flagged": minor != "no"}
+    verdict = str(answer.get("verdict") or "unclear").strip().lower()
+    if verdict not in ("no", "yes", "unclear"):
+        verdict = "unclear"
+    return {"verdict": verdict, "reason": str(answer.get("reason") or ""), "pages": str(answer.get("pages") or ""),
+            "flagged": verdict != "no"}
