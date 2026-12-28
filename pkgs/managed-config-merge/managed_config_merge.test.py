@@ -191,7 +191,7 @@ with tempfile.TemporaryDirectory() as tmp:
         f.write('{"x": 1/* note */2}')
     b = write_baseline(tmp, {"x": 12}, "b7c.json")
     code, out = merge(user, b)
-    assert code != 0, "12 is not valid JSON (token boundary lost)"
+    assert code != 0, "comment removal must not concatenate adjacent JSON tokens"
     assert "cannot parse" in out, out
 
     # --- 7. a retired key is removed when unmodified ----------------------
