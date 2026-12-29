@@ -69,13 +69,26 @@ let
   rules = "${inputs.nix-secrets}/assets/manga-tag-rules.json";
   # Every stage: build-cbz-summary sets up its model connection even with
   # --magi-only, and the config's default key is the main user's.
-  magiArgs = [
+  keyArgs = [
     "--key-file"
     config.sops.secrets.${apiKeySecret}.path
+  ];
+  magiArgs = keyArgs ++ [
     "--device"
     cfg.magivDevice
     "--threads"
     (toString cfg.magiThreads)
+  ];
+  # How a model request shares the server and this host's memory.
+  shareArgs = [
+    "--share"
+    "free-slot"
+    "--min-free-memory"
+    (toString cfg.minFreeMemoryGiB)
+  ]
+  ++ lib.optionals (cfg.waitForRendersAt != null) [
+    "--wait-for-renders"
+    cfg.waitForRendersAt
   ];
 
   source = "${user}@${configVars.networking.subnets.${cfg.sourceHost}.ip}";
@@ -115,6 +128,9 @@ let
     };
     tools = {
       build_cbz_summary = lib.getExe pkgs.build-cbz-summary;
+      series_cast = cfg.seriesCast;
+      second_pass = cfg.seriesCast && cfg.seriesCastSecondPass;
+      second_pass_args = keyArgs ++ shareArgs;
       normalize_cbz_tags = lib.getExe pkgs.normalize-cbz-tags;
       vocabulary = bcs.tagVocabulary;
       inherit rules;
@@ -125,18 +141,11 @@ let
         "--write-comicinfo"
         "--write-tags"
         "--content-check"
-        "--share"
-        "free-slot"
-        "--min-free-memory"
-        (toString cfg.minFreeMemoryGiB)
         "--tags-min-confidence"
         cfg.tagsMinConfidence
       ]
+      ++ shareArgs
       ++ magiArgs
-      ++ lib.optionals (cfg.waitForRendersAt != null) [
-        "--wait-for-renders"
-        cfg.waitForRendersAt
-      ]
       ++ lib.optional cfg.removeTags "--remove-tags";
     };
   };
@@ -257,6 +266,27 @@ in
       type = lib.types.bool;
       default = true;
       description = "Also remove tags the pages contradict (only the vocabulary's `removable` ones).";
+    };
+    seriesCast = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Link characters between the chapters in one directory. The shared cast
+        list is kept beside the books in .series-cast. Chapters read before this
+        was on are linked too, without reading their pages again, once they have
+        passed the current content check.
+      '';
+    };
+    seriesCastSecondPass = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        With seriesCast: when a directory's last queued book is read, ask the
+        text model what each person is called (names, nicknames, pet names,
+        titles) and by whom, and look again for the people still without a
+        name, now that the whole cast is known. A name needs a line of its own
+        chapter that uses it; pet names and titles never link anyone.
+      '';
     };
     magivDevice = lib.mkOption {
       type = lib.types.str;

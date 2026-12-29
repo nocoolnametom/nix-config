@@ -60,6 +60,9 @@ Config (TOML):
   build_cbz_summary = "build-cbz-summary"
   build_args = ["--write-comicinfo", ...] # screenplay stage
   series_cast = false                     # true: pass --series-cast
+  second_pass = false                     # true, with series_cast: when a folder's last book is read, record
+                                          # what each person is called and look again for the
+                                          # people still without a name
   magiv_args = ["--device", "gpu"]        # magiv stage
   normalize_cbz_tags = "normalize-cbz-tags"   # "" to skip
   vocabulary = "..."
@@ -138,32 +141,6 @@ def chapter_sort_key(path):
     where the path puts it (not after every later sibling in the parent)."""
     parts = re.split(r"(\d+)", path.casefold())
     return [(int(p) if p.isdigit() else p) for p in parts]
-
-
-def _share_series_cast(state, folder, direction):
-    """Copy series-cast JSON between the batch cache and the book folder.
-
-    Chapters of one author that live in different folders (a sequel volume, or one
-    folder per chapter) otherwise never see each other's registry. The tool still
-    opens only the key for this book's author or series; extra files are ignored.
-    """
-    cache = os.path.join(state, "series-cast")
-    local = os.path.join(folder, ".series-cast")
-    if direction == "in":
-        src, dst = cache, local
-        if not os.path.isdir(src):
-            return
-        os.makedirs(dst, exist_ok=True)
-        for name in os.listdir(src):
-            if name.endswith(".json") and not os.path.exists(os.path.join(dst, name)):
-                shutil.copy(os.path.join(src, name), os.path.join(dst, name))
-    else:
-        if not os.path.isdir(local):
-            return
-        os.makedirs(cache, exist_ok=True)
-        for name in os.listdir(local):
-            if name.endswith(".json"):
-                shutil.copy(os.path.join(local, name), os.path.join(cache, name))
 
 
 def next_book(rows):
@@ -269,6 +246,22 @@ class Remote:
             return {}
         with tarfile.open(fileobj=io.BytesIO(out)) as tf:
             return {m.name: tf.extractfile(m).read() for m in tf.getmembers() if m.isfile()}
+
+    def sibling_screenplays(self, path, have):
+        """{name: bytes} of the .screenplay files of every chapter in the book's folder, except
+        the names in have."""
+        folder = shlex.quote(os.path.dirname(path))
+        out = self.run(f"cd {folder} || exit 0; [ -d .screenplay ] || exit 0; "
+                       "find .screenplay -maxdepth 1 -type f ! -name '.*' "
+                       "\\( -name '*.json' -o -name '*.md' \\) -print0").stdout.decode()
+        names = [n for n in out.split("\0") if n and n not in have]
+        found = {}
+        for i in range(0, len(names), 50):
+            files = " ".join(shlex.quote(n) for n in names[i:i + 50])
+            data = self.run(f"cd {folder} && exec tar -cf - -- {files}").stdout
+            with tarfile.open(fileobj=io.BytesIO(data)) as tf:
+                found.update({m.name: tf.extractfile(m).read() for m in tf.getmembers() if m.isfile()})
+        return found
 
     def put(self, path, name, data):
         """Write data to the book's sidecar file name (a temporary file, then a rename). A new
@@ -434,6 +427,18 @@ class Mirror:
         self._pull_series_cast(path, theirs)
         return theirs
 
+    def pull_siblings(self, path):
+        """Bring here the finished screenplays of the book's folder that this mirror lacks, so
+        --series-cast can link chapters read earlier (or on another machine)."""
+        folder = os.path.dirname(self.book(path))
+        sp = os.path.join(folder, ".screenplay")
+        have = {f".screenplay/{n}" for n in os.listdir(sp)} if os.path.isdir(sp) else set()
+        have |= set(sidecar_names(path))
+        for name, data in self.remote.sibling_screenplays(path, have).items():
+            os.makedirs(sp, exist_ok=True)
+            with open(os.path.join(folder, name), "wb") as f:
+                f.write(data)
+
     def _local_series_cast(self, path):
         """{.series-cast relative path: bytes} already in the mirror for this book's folder."""
         folder = os.path.dirname(self.book(path))
@@ -443,7 +448,7 @@ class Mirror:
             return out
         for dirpath, _, files in os.walk(root):
             for name in files:
-                if name.endswith(".tmp") or name.startswith("."):
+                if name.endswith(".tmp") or name.startswith(".") or name == "pending-uploads.txt":
                     continue
                 full = os.path.join(dirpath, name)
                 with open(full, "rb") as f:
@@ -502,6 +507,9 @@ class Mirror:
             gone = [n for a, n, _ in changes if a == "delete"]
             if gone:
                 self.remote.delete(path, gone)
+            note = os.path.join(os.path.dirname(self.book(path)), ".series-cast", "pending-uploads.txt")
+            if os.path.isfile(note):
+                os.remove(note)  # everything it listed is uploaded now
         elif changes:
             with open(os.path.join(self.state, "sidecars-dry-run.jsonl"), "a") as f:
                 for action, name, size in changes:
@@ -621,15 +629,13 @@ def process(db, remote, mirror, cfg, path):
                                capture_output=True, text=True, env=env)
             if r.returncode:
                 return "error", f"normalize-cbz-tags: {r.stderr.strip()[-500:]}"
-        _share_series_cast(state, os.path.dirname(local), "in")
         cmd = [tools.get("build_cbz_summary", "build-cbz-summary"), "-i", local, "--sidecars",
                "-o", os.path.join(books, "screenplay.md"), "--json", jpath]
         cmd += list(tools.get("build_args") or [])
         if tools.get("series_cast", False) and "--series-cast" not in cmd:
             cmd.append("--series-cast")
+            mirror.pull_siblings(path)
         r = run_tool(cmd, env)
-        if not r.returncode or r.returncode == EXIT_FLAGGED:
-            _share_series_cast(state, os.path.dirname(local), "out")
         flagged = r.returncode == EXIT_FLAGGED
         if r.returncode and not flagged:
             return failure(r)
@@ -664,12 +670,58 @@ def process(db, remote, mirror, cfg, path):
         db.commit()
         if flagged:
             return "flagged", why
+        if tools.get("series_cast", False) and tools.get("second_pass", False):
+            db.execute("INSERT OR REPLACE INTO meta VALUES (?, '0')", ("second_pass:" + os.path.dirname(path),))
+            db.commit()
         status = "done" if mode == "write" else "reported"
         return status, f"{len(changes)} fields changed" + (", written back" if written else "")
     finally:
         for p in (local, os.path.join(books, "screenplay.md")):
             if os.path.exists(p):
                 os.remove(p)
+
+
+def second_pass_due(db, todo):
+    """A finished book of a folder that waits for its second pass and has nothing left to read,
+    or None. A book whose Magiv3 stage failed or that is missing is not waited for."""
+    for (key,) in db.execute("SELECT key FROM meta WHERE key LIKE 'second_pass:%' ORDER BY key").fetchall():
+        folder = key.split(":", 1)[1]
+        rows = [r for r in db.execute("SELECT path, status, magiv FROM books WHERE substr(path, 1, ?) = ?",
+                                      (len(folder) + 1, folder + "/")) if os.path.dirname(r[0]) == folder]
+        if any(status in todo and magiv in ("pending", "done") for _, status, magiv in rows):
+            continue
+        done = sorted((p for p, status, _ in rows if status in ("done", "reported")), key=chapter_sort_key)
+        if done:
+            return done[-1]
+        db.execute("DELETE FROM meta WHERE key = ?", (key,))
+        db.commit()
+    return None
+
+
+def second_pass(db, mirror, cfg, path):
+    """Run it for path's folder in the mirror and upload what it changed. A failure is tried
+    again, three times in all; the books stay finished either way."""
+    key = "second_pass:" + os.path.dirname(path)
+    tools, state = cfg["tools"], cfg["batch"]["state_dir"]
+    log(f"== [second pass] {os.path.dirname(path)}")
+    cmd = [tools.get("build_cbz_summary", "build-cbz-summary"), "--series-cast-second-pass",
+           os.path.dirname(mirror.book(path)), *(tools.get("second_pass_args") or [])]
+    try:
+        r = run_tool(cmd, dict(os.environ, XDG_CACHE_HOME=os.path.join(state, "cache")))
+        ok = r.returncode == 0
+        if ok:
+            mirror.push(path)
+    except (OSError, RuntimeError, subprocess.SubprocessError, tarfile.TarError) as e:
+        log(f"   {type(e).__name__}: {e}")
+        ok = False
+    tries = int(db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()[0]) + 1
+    if ok or tries >= MAX_ATTEMPTS:
+        db.execute("DELETE FROM meta WHERE key = ?", (key,))
+    else:
+        db.execute("UPDATE meta SET value = ? WHERE key = ?", (str(tries), key))
+    db.commit()
+    log("   done" if ok else f"   failed (try {tries})")
+    return ok
 
 
 def show_status(db, state):
@@ -720,6 +772,10 @@ def move_root(db, old, new):
     old, new = old.rstrip("/"), new.rstrip("/")
     cur = db.execute("UPDATE books SET path = ? || substr(path, ?) WHERE substr(path, 1, ?) = ?",
                      (new, len(old) + 1, len(old) + 1, old + "/"))
+    for (key,) in db.execute("SELECT key FROM meta WHERE key LIKE 'second_pass:%'").fetchall():
+        folder = key.split(":", 1)[1]
+        if folder == old or folder.startswith(old + "/"):
+            db.execute("UPDATE OR REPLACE meta SET key = ? WHERE key = ?", ("second_pass:" + new + folder[len(old):], key))
     db.commit()
     log(f"moved {cur.rowcount} books from {old} to {new}")
 
@@ -784,7 +840,19 @@ def main(argv=None):
     min_free = float(batch.get("min_free_memory_gib") or 0)
     min_gpu = float(batch.get("min_free_gpu_gib") or 0) if a.stage == "magiv" else 0
     count = 0
+    again = a.stage == "screenplay" and cfg["tools"].get("series_cast") and cfg["tools"].get("second_pass")
     while not limit or count < limit:
+        due = second_pass_due(db, todo) if again else None
+        if due:
+            try:
+                second_pass(db, mirror, cfg, due)
+            except SystemExit as e:
+                if e.code == EXIT_LOW_MEMORY:
+                    log("stopping: low on memory, or the model server or the library host is unreachable; "
+                        "the second pass stays queued")
+                    return EXIT_LOW_MEMORY
+                raise
+            continue
         rows = db.execute(f"SELECT path, {attempts_col} FROM books WHERE {col} IN ({','.join('?' * len(todo))})"
                           f"{extra}", todo).fetchall()
         row = next_book(rows)

@@ -502,6 +502,118 @@ def test_nested_series_cast_upload():
         shutil.rmtree(tmp)
 
 
+def test_linking_files_travel():
+    """The folder's finished screenplays come from the library once; the ones linking rewrote
+    go back with the next book, and the list of them does not."""
+    tmp = tempfile.mkdtemp(prefix="cbz-summary-batch-link-")
+    try:
+        lib = os.path.join(tmp, "lib", "Tea's Vol 1")
+        os.makedirs(os.path.join(lib, ".screenplay"))
+        for n in ("Tea 01.json", "Tea 01.md", "Tea 02.json", ".hidden.json"):
+            open(os.path.join(lib, ".screenplay", n), "w").write("old")
+        book = os.path.join(lib, "Tea 02.cbz")
+        open(book, "w").write("book")
+        db = batch.open_db(tmp)
+        remote = batch.Remote({"ssh": "batch@library"}, tmp)
+        remote.run = lambda script, input=None, check=False, **k: __import__("subprocess").run(
+            ["bash", "-c", script], input=input, capture_output=True)
+        mirror = batch.Mirror(db, remote, {"batch": {"state_dir": tmp, "sidecars": "write"}})
+        mirror.pull_siblings(book)
+        folder = os.path.dirname(mirror.book(book))
+        assert sorted(os.listdir(os.path.join(folder, ".screenplay"))) == ["Tea 01.json", "Tea 01.md"]
+        assert remote.sibling_screenplays(book, {".screenplay/" + n for n in os.listdir(
+            os.path.join(folder, ".screenplay"))} | set(batch.sidecar_names(book))) == {}
+        open(os.path.join(folder, ".screenplay", "Tea 01.json"), "w").write("linked")
+        os.makedirs(os.path.join(folder, ".series-cast"))
+        open(os.path.join(folder, ".series-cast", "Tea.json"), "w").write("{}")
+        note = os.path.join(folder, ".series-cast", "pending-uploads.txt")
+        open(note, "w").write(".screenplay/Tea 01.json\n")
+        mirror.push(book)
+        assert open(os.path.join(lib, ".screenplay", "Tea 01.json")).read() == "linked"
+        assert os.listdir(os.path.join(lib, ".series-cast")) == ["Tea.json"] and not os.path.exists(note)
+    finally:
+        shutil.rmtree(tmp)
+
+
+def test_second_pass_when_folder_is_read():
+    """It waits for the folder's last book, runs once, uploads what it rewrote, and gives up after
+    three failures. A book that cannot be read does not hold it back."""
+    tmp = tempfile.mkdtemp(prefix="cbz-summary-batch-pass-")
+    try:
+        lib = os.path.join(tmp, "lib", "Tea_Shop")
+        os.makedirs(os.path.join(lib, ".screenplay"))
+        open(os.path.join(lib, "c01.cbz"), "w").close()
+        db = batch.open_db(tmp)
+        key = "second_pass:" + lib
+        for n, status, magiv in ((1, "done", "done"), (2, "pending", "pending"), (3, "pending", "failed")):
+            db.execute("INSERT INTO books (path, status, magiv) VALUES (?, ?, ?)", (f"{lib}/c0{n}.cbz", status, magiv))
+        # Another folder's queue, below this one, does not count.
+        db.execute("INSERT INTO books (path) VALUES (?)", (f"{lib}/sub/c01.cbz",))
+        db.execute("INSERT INTO meta VALUES (?, '0')", (key,))
+        assert batch.second_pass_due(db, ("pending",)) is None
+        db.execute("UPDATE books SET status = 'flagged' WHERE path = ?", (f"{lib}/c02.cbz",))
+        due = batch.second_pass_due(db, ("pending",))
+        assert due == f"{lib}/c01.cbz", due
+        remote = batch.Remote({"ssh": "batch@library"}, tmp)
+        remote.run = lambda script, input=None, check=False, **k: __import__("subprocess").run(
+            ["bash", "-c", script], input=input, capture_output=True)
+        mirror = batch.Mirror(db, remote, {"batch": {"state_dir": tmp, "sidecars": "write"}})
+        tool = os.path.join(tmp, "tool")
+        with open(tool, "w") as f:
+            f.write(f"#!{shutil.which('bash')}\n" + '[ "$1" = --series-cast-second-pass ] && [ "$3" = --share ] || exit 9\n'
+                    'cd "$2" || exit 8\n[ ! -e fail ] || exit 1\n[ ! -e low ] || exit 75\n'
+                    'mkdir -p .screenplay .series-cast\necho named > .screenplay/c02.json\n'
+                    'echo .screenplay/c02.json > .series-cast/pending-uploads.txt\n')
+        os.chmod(tool, 0o755)
+        cfg = {"batch": {"state_dir": tmp}, "tools": {"build_cbz_summary": tool, "second_pass_args": ["--share"]}}
+        folder = os.path.dirname(mirror.book(due))
+        os.makedirs(folder)
+        open(os.path.join(folder, "low"), "w").close()
+        try:
+            batch.second_pass(db, mirror, cfg, due)
+            raise AssertionError("low memory did not stop it")
+        except SystemExit as e:
+            assert e.code == 75 and batch.second_pass_due(db, ("pending",)) == due
+        os.remove(os.path.join(folder, "low"))
+        assert batch.second_pass(db, mirror, cfg, due)
+        assert open(os.path.join(lib, ".screenplay", "c02.json")).read() == "named\n"
+        assert batch.second_pass_due(db, ("pending",)) is None
+        db.execute("INSERT INTO meta VALUES (?, '0')", (key,))
+        batch.move_root(db, os.path.join(tmp, "lib"), os.path.join(tmp, "new"))
+        assert batch.second_pass_due(db, ("pending",)) == due.replace("/lib/", "/new/")
+        batch.move_root(db, os.path.join(tmp, "new"), os.path.join(tmp, "lib"))
+        open(os.path.join(folder, "fail"), "w").close()
+        assert [batch.second_pass_due(db, ("pending",)) == due and batch.second_pass(db, mirror, cfg, due)
+                for _ in range(3)] == [False] * 3
+        assert batch.second_pass_due(db, ("pending",)) is None
+        assert db.execute("SELECT status FROM books WHERE path = ?", (due,)).fetchone()[0] == "done"
+        # The queue loop runs it after the folder's last book, and only with both settings on.
+        for on, want in (("true", ["c01.cbz", "c02.cbz", "pass"]), ("false", ["c01.cbz", "c02.cbz"])):
+            state = os.path.join(tmp, "loop-" + on)
+            os.makedirs(state)
+            loop = batch.open_db(state)
+            for n in (1, 2):
+                loop.execute("INSERT INTO books (path, magiv) VALUES (?, 'done')", (f"{lib}/c0{n}.cbz",))
+            loop.execute("INSERT INTO meta VALUES ('discovered', ?)", (str(__import__("time").time()),))
+            loop.execute("INSERT INTO meta VALUES (?, '0')", (key,))
+            loop.commit()
+            conf = os.path.join(state, "c.toml")
+            with open(conf, "w") as f:
+                f.write(f'[source]\nssh = "batch@library"\nroots = []\n[batch]\nstate_dir = "{state}"\n'
+                        f'mode = "write"\n[tools]\nseries_cast = true\nsecond_pass = {on}\n')
+            ran, real = [], (batch.process, batch.run_tool)
+            batch.process = lambda db, remote, mirror, cfg, path: (ran.append(os.path.basename(path)), ("done", ""))[1]
+            batch.run_tool = lambda cmd, env: (ran.append("pass"), __import__("subprocess").CompletedProcess(cmd, 0, "", ""))[1]
+            push, batch.Mirror.push = batch.Mirror.push, lambda self, path, theirs=None: []
+            try:
+                assert batch.main(["--config", conf]) == 0 and ran == want, (on, ran)
+            finally:
+                batch.process, batch.run_tool = real
+                batch.Mirror.push = push
+    finally:
+        shutil.rmtree(tmp)
+
+
 def test_chapter_order():
     """c02 is read before c10, and a series stays in one folder before another."""
     rows = [("/lib/B/c01.cbz", 0), ("/lib/A/c10.cbz", 0), ("/lib/A/c02.cbz", 0)]
@@ -511,6 +623,8 @@ def test_chapter_order():
 
 test_nested_series_cast_upload()
 test_chapter_order()
+test_linking_files_travel()
+test_second_pass_when_folder_is_read()
 test_library_host_unreachable()
 test_json_path()
 test_old_queue_upgrades()

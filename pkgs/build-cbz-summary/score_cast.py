@@ -152,6 +152,8 @@ def score(folder, expected_path):
             kind = "correct"
         elif len(present) >= 2 and len(set(present)) == 1:
             kind = "partial"
+        elif any(present.count(sid) >= 2 for sid in present):
+            kind = "partial"  # some chapters share an ID, others have their own
         else:
             kind = "missed"
         link_rows.append((person, members, kind))

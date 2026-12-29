@@ -114,11 +114,103 @@ def rezip(src, dst, comicinfo):
         zo.writestr("ComicInfo.xml", comicinfo)
 
 
+def check_series_cast(tmp, cfg, book, magi):
+    """--series-cast through the whole tool: a new directory, one partly read before linking was
+    on, a chapter that did not pass the check, and the same author's other directory."""
+    question = "Check it for one thing only."
+    conf = os.path.join(tmp, "series.toml")
+    with open(cfg) as f, open(conf, "w") as g:
+        g.write(f.read() + f'[check]\nprompt = "{question}"\n')
+    info = "<ComicInfo><Series>{}</Series><Writer>Example Author</Writer><Manga>Yes</Manga></ComicInfo>"
+
+    def read(folder, n, *extra, series="Varies"):
+        cbz = os.path.join(tmp, folder, f"Tea {n:02d}.cbz")
+        os.makedirs(os.path.dirname(cbz), exist_ok=True)
+        if not os.path.exists(cbz):
+            rezip(book, cbz, info.format(series + str(n)))
+        try:
+            build_cbz_summary.main(["-i", cbz, "--config", conf, "--magi", magi, "--sidecars", "--content-check",
+                                    "-o", os.path.join(tmp, "series.md"), *extra])
+        except SystemExit as e:
+            assert e.code == 3, e.code
+        return cbz
+
+    def doc(folder, n):
+        with open(os.path.join(tmp, folder, ".screenplay", f"Tea {n:02d}.json")) as f:
+            return json.load(f)
+
+    def ids(folder, n):
+        return {p["name"]: p.get("series_id") for p in doc(folder, n)["cast"].values()}
+
+    def registry(folder):
+        with open(os.path.join(tmp, folder, ".series-cast", folder.replace(" ", "_") + ".json")) as f:
+            return json.load(f)
+
+    # A new directory. The Series field differs between its chapters.
+    read("Tea Vol 1", 1, "--series-cast")
+    before = len(CALLS)
+    read("Tea Vol 1", 2, "--series-cast")
+    # The model reads each chapter without being shown the earlier cast.
+    asked = " ".join(part.get("text", "") for c in CALLS[before:] if isinstance(c["messages"][-1]["content"], list)
+                     for part in c["messages"][-1]["content"])
+    assert "transcribe" in asked.lower() and "=SERIES" not in asked and "REFERENCE" not in asked and "S1" not in asked
+    first = ids("Tea Vol 1", 1)
+    assert set(first) == {"Ann", "Bob"} and all(first.values()) and ids("Tea Vol 1", 2) == first, first
+    assert doc("Tea Vol 1", 1)["author"] == "author_example"
+
+    # The second pass asks about each chapter's text twice, once; everyone here is named and linked.
+    before, reg = len(CALLS), registry("Tea Vol 1")
+    for _ in range(2):
+        build_cbz_summary.main(["--series-cast-second-pass", os.path.join(tmp, "Tea Vol 1"), "--config", conf])
+    asked = [c["messages"][-1]["content"] for c in CALLS[before:]]
+    assert len(asked) == 4 and all(isinstance(text, str) and "- C1: Ann" in text for text in asked), asked
+    assert [b["linked"] for b in registry("Tea Vol 1")["books"]] == [
+        b["linked"] for b in reg["books"]]
+
+    # Read before linking was on: chapters 1 and 2, and 3, which is flagged. The CBZ of 1 is no
+    # longer here (the batch deletes its copy). No page of theirs is read again.
+    old = read("Tea Vol 2", 1)
+    read("Tea Vol 2", 2)
+    CHECK["verdict"] = "yes"
+    read("Tea Vol 2", 3)
+    CHECK["verdict"] = "no"
+    os.remove(old)
+    before = len(CALLS)
+    read("Tea Vol 2", 4, "--series-cast")
+    pages = [c for c in CALLS[before:] if isinstance(c["messages"][-1]["content"], list)]
+    labels = [re.search(r"labels in order: ([^.]*)", c["messages"][-1]["content"][0]["text"])[1] for c in pages]
+    assert sorted(", ".join(labels).split(", ")) == ["001", "002", "003"], labels
+    reg = registry("Tea Vol 2")
+    assert [b["source"] for b in reg["books"]] == ["Tea 01.cbz", "Tea 02.cbz", "Tea 04.cbz"], reg["books"]
+    assert ids("Tea Vol 2", 1) == ids("Tea Vol 2", 2) == ids("Tea Vol 2", 4), ids("Tea Vol 2", 4)
+    assert not any(ids("Tea Vol 2", 3).values())
+
+    # A finished chapter run again with linking on is matched, not given new people.
+    shutil.rmtree(os.path.join(tmp, "Tea Vol 2", ".series-cast"))
+    read("Tea Vol 2", 2, "--series-cast")
+    assert len(registry("Tea Vol 2")["characters"]) == 2, registry("Tea Vol 2")["characters"]
+
+    # The directories stay separate, though the author is the same.
+    assert [b["source"] for b in registry("Tea Vol 1")["books"]] == ["Tea 01.cbz", "Tea 02.cbz"]
+
+    # A chapter checked with an older question waits until it passes the current one.
+    shutil.rmtree(os.path.join(tmp, "Tea Vol 2", ".series-cast"))
+    path = os.path.join(tmp, "Tea Vol 2", ".screenplay", "Tea 01.json")
+    stale = doc("Tea Vol 2", 1)
+    stale["content_check"]["question_sha"] = "older"
+    with open(path, "w") as f:
+        json.dump(stale, f)
+    read("Tea Vol 2", 4, "--series-cast")
+    assert "Tea 01.cbz" not in [b["source"] for b in registry("Tea Vol 2")["books"]]
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="build-cbz-summary-test-")
     os.environ.update({"XDG_CONFIG_HOME": os.path.join(tmp, "config"), "XDG_CACHE_HOME": os.path.join(tmp, "cache"),
-                       "BUILD_CBZ_SUMMARY_SYSTEM_CONFIG": os.path.join(tmp, "none.toml"),
                        "LEMONADE_API_KEY": "test-key"})
+    # Never this machine's installed config: its content check question and models are private
+    # and change. The path is read when the module loads, so an environment variable is too late.
+    build_cbz_summary.SYSTEM_CONFIG = os.path.join(tmp, "none.toml")
     srv = http.server.HTTPServer(("127.0.0.1", 0), Fake)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     cfg = os.path.join(tmp, "test.toml")
@@ -135,6 +227,9 @@ def main():
     magi = os.path.join(tmp, "magi.json")
     with open(magi, "w") as f:
         json.dump([magi_record(f"{k:03d}") for k in (1, 2, 3)], f)
+
+    check_series_cast(tmp, cfg, book, magi)
+    CALLS.clear()
 
     out = os.path.join(tmp, "out")
     build_cbz_summary.main(["-i", book, "--config", cfg, "--magi", magi, "--cast", f"{out}/cast.md",

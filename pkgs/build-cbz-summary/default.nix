@@ -14,9 +14,10 @@
 # With --write-comicinfo it also fills the book's ComicInfo.xml (comicinfo.py), and
 # with --write-tags it sets Tags and Genre from a tag vocabulary (tags.py).
 # On shared machines it can wait for room on the model server and stop on low memory,
-# (guard.py). With --sidecars it
+# (guard.py). --series-cast links people between a directory's chapters (series_cast.py,
+# and cast_links.py once they are all read). With --sidecars it
 # keeps its output beside the book in .magiv/ and .screenplay/ (sidecar.py).
-# Tests: screenplay, comicinfo, tags, guard and build_cbz_summary (*.test.py)
+# Tests: every *.test.py here
 # (offline; see their tops), also run at build time.
 #
 # torch is whatever the package set builds: with nixpkgs' rocmSupport (or cudaSupport)
@@ -80,7 +81,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "build-cbz-summary";
-  version = "0.8.0";
+  version = "0.9.0";
 
   src = lib.fileset.toSource {
     root = ./.;
@@ -93,7 +94,7 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     mkdir -p $out/${share} $out/bin
-    cp screenplay.py magi.py comicinfo.py tags.py guard.py sidecar.py series_cast.py score_cast.py build_cbz_summary.py $out/${share}/
+    cp screenplay.py magi.py comicinfo.py tags.py guard.py sidecar.py series_cast.py cast_links.py score_cast.py build_cbz_summary.py $out/${share}/
     makeWrapper ${python}/bin/python3 $out/bin/build-cbz-summary \
       --add-flags "-I $out/${share}/build_cbz_summary.py"
     runHook postInstall
@@ -102,12 +103,13 @@ stdenvNoCC.mkDerivation {
   doInstallCheck = true;
   installCheckPhase = ''
     runHook preInstallCheck
-    cp screenplay.test.py comicinfo.test.py tags.test.py guard.test.py series_cast.test.py score_cast.test.py build_cbz_summary.test.py $out/${share}/
+    cp screenplay.test.py comicinfo.test.py tags.test.py guard.test.py series_cast.test.py cast_links.test.py score_cast.test.py build_cbz_summary.test.py $out/${share}/
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/screenplay.test.py
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/comicinfo.test.py
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/tags.test.py
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/guard.test.py
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/series_cast.test.py
+    HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/cast_links.test.py
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/score_cast.test.py
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/build_cbz_summary.test.py
     rm $out/${share}/*.test.py

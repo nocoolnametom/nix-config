@@ -61,10 +61,9 @@ summary, tag answers and content check; it restores a missing work folder, so --
 with --sidecars, a first pass over a library can do Magiv3 on a GPU and a second the model.
 A book the content check flags loses its sidecar files. manga-photo reads them too.
 --series-cast keeps a shared cast and plot-thread registry in .series-cast/ beside the
-folder (see series_cast.py). Later chapters are shown reference crops of people already
-seen, so someone who is not named on these pages can still be recognized, and each finished
-chapter merges back onto stable series IDs. Run chapters of one series in order. Magiv3
-boxes are required for the crop match; without them only printed names carry across.
+folder (see series_cast.py). After a chapter is read, its people are matched by name to the
+earlier chapters in the same directory and get stable series IDs; doubtful matches are
+listed there as conflicts. The model is not shown the earlier cast. Run the chapters in order.
 
 Settings come from /etc/build-cbz-summary/config.toml, then
 ~/.config/build-cbz-summary/config.toml, then each --config FILE, then the flags:
@@ -106,11 +105,12 @@ sys.path.insert(0, HERE)
 import comicinfo  # noqa: E402
 import guard  # noqa: E402
 import screenplay  # noqa: E402
+import cast_links  # noqa: E402
 import series_cast  # noqa: E402
 import sidecar  # noqa: E402
 import tags  # noqa: E402
 
-VERSION = "0.8.0"
+VERSION = "0.9.0"
 
 # Overridable so tests never read the host's config.
 SYSTEM_CONFIG = os.environ.get("BUILD_CBZ_SUMMARY_SYSTEM_CONFIG", "/etc/build-cbz-summary/config.toml")
@@ -164,10 +164,14 @@ def parse_args(argv):
     io_.add_argument("--no-sidecar-markdown", action="store_true",
                      help="with --sidecars, skip the readable .screenplay/BOOK.md")
     io_.add_argument("--series-cast", action="store_true",
-                     help="seed the vision pass from .series-cast/ (earlier chapters) and merge this "
-                          "book's cast/plot back into that registry after a finished run")
+                     help="link this book's cast by name to the earlier chapters in its directory "
+                          "(.series-cast/), and add the finished chapter there")
     io_.add_argument("--series-cast-rebuild", metavar="FOLDER",
                      help="build .series-cast/ from FOLDER's existing .screenplay files and exit")
+    io_.add_argument("--series-cast-second-pass", metavar="FOLDER",
+                     help="with FOLDER's chapters read, record what each person is called and by whom, "
+                          "look again for the people still without a name (text only, see "
+                          "cast_links.py) and exit")
     io_.add_argument("--series-cast-repair", metavar="FOLDER",
                      help="print name changes for FOLDER's .screenplay files and exit (writes nothing)")
     io_.add_argument("--series-cast-repair-write", action="store_true",
@@ -334,14 +338,58 @@ def screenplay_argv(a, cfg, work, magi_path):
 
 
 def series_registry(a):
-    """(json path, key, display name) for this book's series, from ComicInfo or its folder."""
+    """(json path, key, display name) of the registry this book shares with its directory."""
     cached = getattr(a, "_series_registry", None)
     if cached:
         return cached
-    fields = comicinfo.current(comicinfo.read(a.input))
-    key, display = series_cast.series_key_from_fields(fields, a.input)
+    key, display = series_cast.folder_key(a.input)
     a._series_registry = (series_cast.paths(a.input, key), key, display)
     return a._series_registry
+
+
+def check_sha(question):
+    return hashlib.sha1((question or "").strip().encode()).hexdigest()[:10]
+
+
+def absorb_series_cast(a, cfg):
+    """Bring this directory's finished chapters that the registry lacks into it, before this
+    one is read: they may have been read before --series-cast was on. A flagged chapter stays
+    out, and with the content check on so does one that has not passed the current check."""
+    path, key, display = series_registry(a)
+    checking = a.content_check or cfg["check"].get("content")
+    want = check_sha(cfg["check"].get("prompt"))
+
+    def accept(summary):
+        found = summary.get("content_check") or {}
+        return not found.get("flagged") and (not checking or found.get("question_sha") == want)
+
+    folder = os.path.dirname(os.path.abspath(a.input))
+    crop_dir = os.path.dirname(path)
+    doc, added = series_cast.absorb_saved(
+        series_cast.load(path) or series_cast.empty(display, key), folder, display,
+        tool=f"build-cbz-summary {VERSION}", crop_dir=crop_dir, write_back=True,
+        skip={os.path.basename(a.input)}, accept=accept)
+    shutil.rmtree(os.path.join(crop_dir, ".rebuild-tmp"), ignore_errors=True)
+    if added:
+        series_cast.save(path, doc)
+        print(f"series cast: added {added} chapter(s) read earlier", file=sys.stderr)
+
+
+def second_pass(a, cfg):
+    """--series-cast-second-pass: look again for the people a finished directory left unnamed."""
+    folder = os.path.abspath(a.series_cast_second_pass)
+    path = series_cast.paths(os.path.join(folder, "x.cbz"), series_cast.folder_key(os.path.join(folder, "x.cbz"))[0])
+    doc = series_cast.load(path)
+    if not doc:
+        raise SystemExit(f"no {path}: read the chapters with --series-cast first")
+    set_gate(a, cfg)
+    args = llm_args(a, cfg)
+    args.temperature = 0
+    found, joined, changed, failed = cast_links.second_pass(folder, doc, json_caller(args, cast_links.SYSTEM))
+    series_cast.save(path, doc)
+    print(f"second pass: {found} recovered name(s), {len(joined)} joined, {changed} screenplay(s) changed"
+          + (f", {failed} chapter(s) not asked" if failed else ""),
+          file=sys.stderr)
 
 
 def commit_series_cast(a, work, summary, named):
@@ -387,15 +435,29 @@ def commit_series_cast(a, work, summary, named):
         for cid, person in chapter_cast.items():
             if person.get("series_id") and cid not in links_in:
                 links_in[cid] = person["series_id"]
+        known = {p["id"] for p in doc.get("characters") or []}
+        links_in = {cid: sid for cid, sid in links_in.items() if sid in known}
+        if not links_in:
+            # Read before the registry existed: match it now, as absorb_saved would.
+            matched, _, links_in, _, _, conflicts = series_cast.match_saved(
+                doc, os.path.dirname(os.path.abspath(a.input)), dict(summary, pages=named), source, display,
+                series_cast.author_key(fields))
+            for cid, person in matched.items():
+                if cid in chapter_cast and not person.get("name"):
+                    chapter_cast[cid]["name"] = None
+            blob["conflicts"] = conflicts
+    doc["conflicts"] = ([c for c in doc.get("conflicts") or [] if c.get("source") != source]
+                        + [dict(c, source=source) for c in blob.get("conflicts") or []])
     crop_files = {cid: [os.path.join(work, rel) for rel in rels]
                   for cid, rels in (blob.get("crops") or {}).items()}
     doc, links = series_cast.update(
         doc, chapter_cast, lines=lines, source=source,
         links=links_in, plot=synopsis, crop_sigs=blob.get("sigs"),
         crop_files=crop_files, crop_dir=os.path.dirname(path), tool=f"build-cbz-summary {VERSION}",
-        evidence=blob.get("evidence"), series_name=display, carry_plot=series_cast.is_manga(fields))
+        evidence=blob.get("evidence"), series_name=display, carry_plot=series_cast.is_manga(fields),
+        author=series_cast.author_key(fields))
     series_cast.save(path, doc)
-    filled = series_cast.backfill_saved(os.path.dirname(os.path.abspath(a.input)), doc, key=key)
+    filled = series_cast.backfill_saved(os.path.dirname(os.path.abspath(a.input)), doc)
     if filled:
         print(f"series cast: named that person in {filled} earlier screenplay(s)", file=sys.stderr)
     named = series_cast.stamp_pages(named, links)
@@ -552,7 +614,7 @@ def check_content(a, cfg, work, summary):
     args.model = a.check_model or cfg["check"].get("model") or args.model
     # The same summary gets the same verdict: no sampling (it passed a book twice, then flagged it).
     args.temperature = 0
-    question_sha = hashlib.sha1(question.strip().encode()).hexdigest()[:10]
+    question_sha = check_sha(question)
     if not result or "verdict" not in result or (result.get("summary_sha"), result.get("model"), result.get("question_sha")) != (
             sha, args.model, question_sha):
         gate, model = screenplay.BEFORE_REQUEST, None
@@ -748,7 +810,8 @@ def save_screenplay(a, cfg, work, summary, named, read_pages, change=None):
         old = sidecar.load(p["screenplay"], sidecar.SCREENPLAY_FORMAT, a.book_key)
         magiv = old.get("magiv") if old else None
     doc = dict(summary, cast=screenplay.named_cast(summary.get("cast") or {}), pages=named)
-    doc.update(format=sidecar.SCREENPLAY_FORMAT, book_key=a.book_key, tool=f"build-cbz-summary {VERSION}",
+    doc.update(author=series_cast.author_key(comicinfo.current(comicinfo.read(a.input))),
+               format=sidecar.SCREENPLAY_FORMAT, book_key=a.book_key, tool=f"build-cbz-summary {VERSION}",
                date=datetime.date.today().isoformat(), magiv=magiv,
                raw_cast=summary.get("raw_cast") or summary.get("cast") or {},
                content_check=_cached(work, "content-check.json"), tag_answers=_cached(work, "tags.json"))
@@ -780,10 +843,14 @@ def main(argv=None):
         series_cast.print_comparisons(a.series_cast_compare, url=a.url, model=a.model, key_file=a.key_file)
         return
     if a.series_cast_rebuild:
-        doc = series_cast.rebuild_from_screenplays(a.series_cast_rebuild, tool=f"build-cbz-summary {VERSION}")
+        doc = series_cast.rebuild_from_screenplays(
+            a.series_cast_rebuild, tool=f"build-cbz-summary {VERSION}", accept=series_cast.not_flagged)
         path = series_cast.paths(os.path.join(a.series_cast_rebuild, "x.cbz"), doc["key"])
         series_cast.save(path, doc)
         print(f"series cast: {path} ({len(doc.get('characters') or [])} people)", file=sys.stderr)
+        return
+    if a.series_cast_second_pass:
+        second_pass(a, load_config(a.config))
         return
     if not a.input:
         raise SystemExit(f"not a file: {a.input}")
@@ -829,6 +896,8 @@ def main(argv=None):
     reuse = a.comicinfo_only or a.tags_only
     # A restored screenplay is finished: only --summary-only redoes part of it.
     read_pages = not reuse and not a.summary_only and not restored
+    if a.series_cast and not reuse and not a.limit:
+        absorb_series_cast(a, cfg)
     if not reuse and not (restored and not a.summary_only):
         if gate:
             gate.check_memory()

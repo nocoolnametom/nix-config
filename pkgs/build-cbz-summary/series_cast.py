@@ -3,10 +3,9 @@
 Each CBZ is still read on its own (appearance IDs C1, C2... restart per book).
 This module keeps a registry beside a series so later chapters can:
 
-  * seed the vision pass with reference crops and names from earlier chapters
-    (a person who is not named on these pages can still be recognized by face and hair)
-  * match this chapter's cast onto stable series IDs (S1, S2...) by name, then by
-    those crops — not by overlapping words in a look string
+  * match a chapter's people by name to those of earlier chapters, once it has been read
+    (doubtful matches are listed as conflicts, not linked)
+  * give this chapter's cast stable series IDs (S1, S2...)
   * keep plot threads (who, which chapters, the latest synopsis), not one chopped blob
 
 File format (JSON), kept next to the library like the other sidecars:
@@ -240,6 +239,16 @@ def series_key_from_fields(fields, path=""):
     return sanitize_key(stem), stem
 
 
+def folder_key(cbz):
+    """(key, display name) of the registry for this book: its directory.
+
+    One directory is one volume or series, so its chapters share a cast. ComicInfo's Series
+    is not used: it can be missing or differ between chapters of one directory. The same
+    author's other directories keep their own registry."""
+    folder = os.path.basename(os.path.dirname(os.path.abspath(cbz))) or "unknown"
+    return sanitize_key(folder), folder
+
+
 def paths(cbz, key):
     """Path of the series-cast file for this book and key (beside the book's folder)."""
     folder = os.path.dirname(os.path.abspath(cbz))
@@ -324,6 +333,25 @@ def looks_conflict(a, b):
     return False
 
 
+_FEMALE = {"woman", "female", "girl", "lady", "breasts", "bust", "busty"}
+_MALE = {"man", "male", "boy", "guy", "beard"}
+
+
+def _gender(look):
+    """"f" or "m" when the look states only one of them, else None."""
+    words = set(re.findall(r"[a-z]+", (look or "").casefold()))
+    f, m = bool(words & _FEMALE), bool(words & _MALE)
+    return None if f == m else ("f" if f else "m")
+
+
+def clear_conflict(a, b):
+    """True when two looks cannot be one person even after a new hairstyle: a man and a
+    woman, or two different hair colors."""
+    ga, gb = _gender(a), _gender(b)
+    ca, cb = _traits(a)[0], _traits(b)[0]
+    return bool((ga and gb and ga != gb) or (ca and cb and not (ca & cb)))
+
+
 _MARKS = {"glasses", "bob", "ponytail", "braid", "braids", "bun", "fangs", "beard", "scar", "mole", "freckles"}
 
 
@@ -361,19 +389,16 @@ def _identity_fragment(a, b):
     return any(word not in short and word not in screenplay._JOB_WORDS for word in long_)
 
 
-def names_confirmed(chapter_name, series_name, title="", hinted=False, same_series=False):
+def names_confirmed(chapter_name, series_name, title="", same_series=False):
     """A name link needs more than a shared token.
 
     A full name of two or more words can link on its own. A single name (Yuki) or a
     fragment (Mori against Mori Emi) does not: an anthology in one folder would merge
-    strangers. A chapter title that contains the missing words, or the vision model's
-    own series hint, is the second signal.
+    strangers. A chapter title that contains the missing words is the second signal.
     """
     a, b = screenplay.name_key(chapter_name), screenplay.name_key(series_name)
     if not a or not b or not _names_compatible(a, b):
         return False
-    if hinted:
-        return True
     # An exact name links. A one-word exact name only links inside the same series:
     # two stories by one author can each have a Yuki.
     if a == b and (len(a.split()) >= 2 or same_series):
@@ -394,20 +419,37 @@ def names_confirmed(chapter_name, series_name, title="", hinted=False, same_seri
 
 
 def match_chapter(doc, chapter_cast, lines=None, crop_sigs=None, min_crop=MIN_CROP, conflicts=None,
-                  hints=None, title="", series_name=""):
+                  hints=None, title="", series_name="", author=""):
     """Map this chapter's appearance IDs to series IDs.
 
     Returns {chapter_id: series_id}. Name matches need names_confirmed(). A stated
     hair-color or hairstyle clash blocks the link even then. hints are the vision
-    model's =SERIES lines ({chapter_id: series_id}); they are a second signal, and a
-    hint that names a different person is a conflict, not a link. Crop scores are not
+    model's =SERIES lines ({chapter_id: series_id}); they are recorded for review and
+    never link anyone. Crop scores are not
     used: on real black-and-white pages they do not separate people.
+
+    author is this chapter's author_key. An anthology directory holds unrelated stories, so
+    a one-word name does not reach a person known only from another author's
+    chapters; that is recorded for review. A full name can.
     """
     lines = lines or {}
     people = list(doc.get("characters") or [])
+    wrote = {}
+    for book in doc.get("books") or []:
+        for linked_id in (book.get("linked") or {}).values():
+            wrote.setdefault(linked_id, set()).add(book.get("author") or "")
+
+    def same_author(sid):
+        return sid not in wrote or author in wrote[sid]
+
+    def reachable(nk, sid):
+        return len(nk.split()) >= 2 or same_author(sid)
+
     by_name = {}
     for p in people:
         for nk in _name_forms(p):
+            if not reachable(nk, p["id"]):
+                continue
             # Ambiguous shared tokens (a surname used by two people) map to None.
             # A word of a longer name is not indexed: "Nao" must not be captured by "Emi Nao".
             by_name[nk] = None if nk in by_name and by_name[nk] != p["id"] else p["id"]
@@ -419,7 +461,7 @@ def match_chapter(doc, chapter_cast, lines=None, crop_sigs=None, min_crop=MIN_CR
             continue
         for chapter_id, linked_id in (book.get("linked") or {}).items():
             nk = screenplay.name_key(((book.get("people") or {}).get(chapter_id) or {}).get("name"))
-            if nk:
+            if nk and reachable(nk, linked_id):
                 by_name[nk] = None if nk in by_name and by_name[nk] != linked_id else linked_id
 
     # Cluster chapter names the same way resolve_names does, so "EMI" matches "MORI EMI".
@@ -472,6 +514,12 @@ def match_chapter(doc, chapter_cast, lines=None, crop_sigs=None, min_crop=MIN_CR
                     if screenplay.name_key(((book.get("people") or {}).get(chapter_id) or {}).get("name")) == nk:
                         exact_ids.append(linked_id)
             exact_ids = list(dict.fromkeys(exact_ids))
+            strangers = [sid for sid in exact_ids if not reachable(nk, sid)]
+            exact_ids = [sid for sid in exact_ids if sid not in strangers and sid not in used]
+            if strangers and not exact_ids and conflicts is not None:
+                conflicts.append({"chapter_id": cid, "series_id": strangers[0],
+                                  "name": (chapter_cast.get(cid) or {}).get("name"),
+                                  "reason": "same name in another author's story"})
             if len(exact_ids) == 1:
                 candidates = exact_ids
         if len(candidates) == 1:
@@ -511,7 +559,11 @@ def match_chapter(doc, chapter_cast, lines=None, crop_sigs=None, min_crop=MIN_CR
             marks = look_marks(chapter_look)
             reason = None
             style = marks & {"ponytail", "bob", "braid", "braids", "bun", "twintails"}
-            if looks_conflict(chapter_look, stored_look) or (style and not (style & look_marks(stored_look))):
+            if clear_conflict(chapter_look, stored_look):
+                reason = "look"
+            elif exact and same_series:
+                pass  # a new hairstyle does not make an exact name in one directory someone else
+            elif looks_conflict(chapter_look, stored_look) or (style and not (style & look_marks(stored_look))):
                 reason = "look"
             elif partial and not looks_agree(chapter_look, stored_look):
                 # "Hanako" plus a title that contains "Yamada" is not enough when the
@@ -526,28 +578,13 @@ def match_chapter(doc, chapter_cast, lines=None, crop_sigs=None, min_crop=MIN_CR
             linked[cid] = sid
             used.add(sid)
 
-    # 2) The vision model's own match, after it was shown the reference crop. A hint is
-    # rejected when the names cannot be the same person or the stated looks clash.
+    # 2) The vision model's own match is only a suggestion. In a test it linked two strangers
+    # with the same kind of hair and glasses, so a link needs a name.
     for cid, sid in (hints or {}).items():
-        if cid in linked or sid in used or not any(p["id"] == sid for p in people):
-            continue
-        person = next(p for p in people if p["id"] == sid)
-        chapter_name = (chapter_cast.get(cid) or {}).get("name")
-        if chapter_name and person.get("name") and not _names_compatible(chapter_name, person.get("name")):
-            if conflicts is not None:
-                conflicts.append({"chapter_id": cid, "series_id": sid, "name": chapter_name,
-                                  "reason": "hint disagrees with both names"})
-            continue
-        chapter_look = (chapter_cast.get(cid) or {}).get("look") or ""
-        stored_look = person.get("look") or ""
-        marks = look_marks(chapter_look)
-        if looks_conflict(chapter_look, stored_look) or (marks and not (marks & look_marks(stored_look))):
-            if conflicts is not None:
-                conflicts.append({"chapter_id": cid, "series_id": sid, "name": chapter_name,
-                                  "reason": "hint disagrees with looks"})
-            continue
-        linked[cid] = sid
-        used.add(sid)
+        if cid not in linked and sid not in used and any(p["id"] == sid for p in people) and conflicts is not None:
+            conflicts.append({"chapter_id": cid, "series_id": sid,
+                              "name": (chapter_cast.get(cid) or {}).get("name"),
+                              "reason": "suggested by the model, without a name"})
     return linked
 
 
@@ -729,6 +766,12 @@ def _recompute_people(doc):
             person["name"] = screenplay.display_name(max(names, key=len)) or max(names, key=len)
         else:
             person["name"] = None
+        # "Hana" in a chapter with better evidence does not shorten "Yamada Hana".
+        # Every name these chapters use must be part of the longest one.
+        words = {n: set(stored_key(screenplay.display_name(n) or n).split()) for n in names}
+        full = max(words, key=lambda n: len(words[n]), default=None)
+        if full and len(words[full]) >= 2 and all(w <= words[full] for w in words.values()):
+            person["name"] = screenplay.display_name(full) or full
         if best and best.get("look"):
             person["look"] = best["look"]
         elif looks and not person.get("look"):
@@ -760,7 +803,7 @@ def drop_book(path, source):
 
 def update(doc, chapter_cast, lines=None, source="", links=None, plot="", tool="",
            crop_sigs=None, crop_files=None, crop_dir="", evidence=None,
-           series_name="", carry_plot=True):
+           series_name="", carry_plot=True, author=""):
     """Merge one chapter's cast into the registry. Returns (doc, links_used).
 
     links may be passed in (from match_chapter); missing chapter IDs become new S-IDs.
@@ -856,6 +899,7 @@ def update(doc, chapter_cast, lines=None, source="", links=None, plot="", tool="
             "source": source,
             "date": datetime.date.today().isoformat(),
             "series": series_name,
+            "author": author,
             "linked": links,
             "line_counts": {cid: int(lines.get(cid, 0)) for cid in links},
             "people": chapter_people,
@@ -1053,8 +1097,9 @@ def reference_images(doc, root, limit=6, edge=160):
     return out
 
 
-def apply_series_names(chapter_cast, doc, links):
-    """Overlay series canonical names onto linked chapter cast entries (copy)."""
+def apply_series_names(chapter_cast, doc, links, fill=False):
+    """Overlay series canonical names onto linked chapter cast entries (copy). With fill, a
+    name the chapter already has is kept."""
     chapter_cast = json.loads(json.dumps(chapter_cast or {}))
     by_id = {p["id"]: p for p in doc.get("characters") or []}
     for cid, sid in (links or {}).items():
@@ -1062,7 +1107,7 @@ def apply_series_names(chapter_cast, doc, links):
             continue
         person = by_id[sid]
         chapter_cast[cid]["series_id"] = sid
-        if person.get("name"):
+        if person.get("name") and not (fill and chapter_cast[cid].get("name")):
             chapter_cast[cid]["name"] = person["name"]
         if person.get("role") and not chapter_cast[cid].get("role"):
             chapter_cast[cid]["role"] = person["role"]
@@ -1205,61 +1250,119 @@ def apply_review(pages, cast, links, conflicts):
     return safe, links
 
 
-def rebuild_from_screenplays(folder, key=None, series_name="", tool="", crop_dir=None, write_back=False):
-    """Build a series-cast registry from .screenplay/*.json under folder (chapter order).
+def _saved_author(folder, summary, source):
+    """author_key of a saved chapter: recorded in it, or read from its CBZ if that is here."""
+    if summary.get("author") is not None:
+        return summary["author"]
+    cbz = os.path.join(folder, os.path.basename(source))
+    if not os.path.isfile(cbz):
+        return ""
+    import comicinfo
+    return author_key(comicinfo.current(comicinfo.read(cbz)))
 
-    Useful after a library already has per-chapter screenplays and you want cross-chapter
-    IDs without rerunning the vision model. When the CBZ and its .magiv file are in folder,
-    unnamed people are matched by head crop, not by look text. Returns the new document
-    (not written). With write_back, each screenplay JSON gets series_id and any name the
-    registry already had for that person.
-    """
+
+def match_saved(doc, folder, summary, source, display, author, crop_dir=None):
+    """Link one finished chapter that was read without this registry. Returns
+    (cast, lines, links, sigs, crop_files, conflicts) for update()."""
+    # Prefer raw_cast (IDs + looks + full names); fall back to cast.
+    cast = summary.get("raw_cast") or summary.get("cast") or {}
+    # A name the second pass recovered (cast_links.py) is not evidence for a link.
+    cast = {cid: dict(c, name=None) if isinstance(c, dict) and c.get("name_from") else c for cid, c in cast.items()}
+    pages = summary.get("pages") or []
+    lines = screenplay.line_counts(pages) if pages else {cid: 0 for cid in cast}
+    crops, sigs = _crops_for_saved_chapter(folder, source, pages)
+    conflicts = []
+    links = match_chapter(doc, cast, lines, crop_sigs=sigs, series_name=display, conflicts=conflicts,
+                          author=author)
+    cast, links = apply_review(pages, cast, links, conflicts)
+    files = {}
+    if crop_dir and crops:
+        tmp = os.path.join(crop_dir, ".rebuild-tmp")
+        record = write_chapter_record(tmp, crops, links, sigs)
+        files = {cid: [os.path.join(tmp, rel) for rel in rels] for cid, rels in record["crops"].items()}
+    return cast, lines, links, sigs, files, conflicts
+
+
+def absorb_saved(doc, folder, display, tool="", crop_dir=None, write_back=False, skip=(), accept=None):
+    """Add each finished chapter in folder/.screenplay that doc lacks, in chapter order.
+
+    Returns (doc, number added). accept(summary) False leaves a chapter out (flagged, for
+    example). With write_back, each added chapter gets its series IDs and the names it was
+    missing; a name it already has is kept."""
     sp = os.path.join(folder, sidecar.SCREENPLAY_DIR)
     if not os.path.isdir(sp):
-        return empty(series_name, key or sanitize_key(series_name or os.path.basename(folder)))
-    files = sorted(
-        (f for f in os.listdir(sp) if f.endswith(".json") and not f.startswith(".")),
-        key=_natural_name,
-    )
-    display = series_name or os.path.basename(os.path.abspath(folder))
-    doc = empty(display, key or sanitize_key(display))
-    if tool:
-        doc["tool"] = tool
-    for name in files:
+        return doc, 0
+    added = 0
+    for name in sorted((f for f in os.listdir(sp) if f.endswith(".json") and not f.startswith(".")),
+                       key=_natural_name):
         path = os.path.join(sp, name)
         try:
             with open(path) as f:
                 summary = json.load(f)
         except (OSError, ValueError):
             continue
-        if not isinstance(summary, dict):
+        if not isinstance(summary, dict) or (accept and not accept(summary)):
             continue
-        # Prefer raw_cast (IDs + looks + names); fall back to cast.
-        cast = summary.get("raw_cast") or summary.get("cast") or {}
-        pages = summary.get("pages") or []
-        lines = screenplay.line_counts(pages) if pages else {cid: 0 for cid in cast}
-        plot = ((summary.get("index") or {}).get("synopsis") or "").strip()
         source = summary.get("source") or (os.path.splitext(name)[0] + ".cbz")
-        crops, sigs = _crops_for_saved_chapter(folder, source, pages)
-        conflicts = []
-        links = match_chapter(doc, cast, lines, crop_sigs=sigs, series_name=display, conflicts=conflicts)
-        cast, links = apply_review(pages, cast, links, conflicts)
-        doc.setdefault("conflicts", []).extend(conflicts)
-        files_for = {}
-        if crop_dir and crops:
-            tmp = os.path.join(crop_dir, ".rebuild-tmp")
-            record = write_chapter_record(tmp, crops, links, sigs)
-            files_for = {cid: [os.path.join(tmp, rel) for rel in rels] for cid, rels in record["crops"].items()}
+        if source in skip or any(b.get("source") == source for b in doc.get("books") or []):
+            continue
+        author = _saved_author(folder, summary, source)
+        cast, lines, links, sigs, files, conflicts = match_saved(
+            doc, folder, summary, source, display, author, crop_dir)
+        doc.setdefault("conflicts", []).extend(dict(c, source=source) for c in conflicts)
+        plot = ((summary.get("index") or {}).get("synopsis") or "").strip()
         doc, links = update(doc, cast, lines=lines, source=source, links=links, plot=plot, tool=tool,
-                            crop_sigs=sigs, crop_files=files_for, crop_dir=crop_dir or "",
-                            series_name=display)
+                            crop_sigs=sigs, crop_files=files, crop_dir=crop_dir or "",
+                            series_name=display, author=author)
+        added += 1
         if write_back:
-            summary["pages"] = stamp_pages(pages, links)
-            summary["cast"] = apply_series_names(summary.get("cast") or cast, doc, links)
-            if summary.get("raw_cast"):
-                summary["raw_cast"] = apply_series_names(summary["raw_cast"], doc, links)
-            sidecar.write(path, json.dumps(summary, indent=1, ensure_ascii=False))
-    return doc
+            summary["pages"] = stamp_pages(summary.get("pages") or [], links)
+            for key in ("cast", "raw_cast"):
+                if summary.get(key):
+                    summary[key] = apply_series_names(summary[key], doc, links, fill=True)
+            _write_saved(folder, path, summary)
+    return doc, added
+
+
+def not_flagged(summary):
+    return not (summary.get("content_check") or {}).get("flagged")
+
+
+def rebuild_from_screenplays(folder, key=None, series_name="", tool="", crop_dir=None, write_back=False,
+                             accept=None):
+    """Build a series-cast registry from .screenplay/*.json under folder (chapter order).
+
+    Useful after a library already has per-chapter screenplays and you want cross-chapter
+    IDs without rerunning the vision model. Returns the new document (not written). See
+    absorb_saved for write_back and accept.
+    """
+    display = series_name or os.path.basename(os.path.abspath(folder))
+    doc = empty(display, key or sanitize_key(display))
+    if tool:
+        doc["tool"] = tool
+    return absorb_saved(doc, folder, display, tool=tool, crop_dir=crop_dir, write_back=write_back,
+                        accept=accept)[0]
+
+
+def _write_saved(folder, path, summary):
+    """Rewrite one earlier chapter's screenplay (and its Markdown), and note both files so
+    the batch uploads them with the next book."""
+    sidecar.write(path, json.dumps(summary, indent=1, ensure_ascii=False))
+    md = os.path.splitext(path)[0] + ".md"
+    rels = [os.path.relpath(path, folder)]
+    if os.path.isfile(md):
+        with open(md) as f:
+            old = f.read()
+        body = screenplay.markdown(summary.get("pages") or [], summary)
+        marker = "\n## Tags found only likely"
+        sidecar.write(md, body + (old[old.index(marker):] if marker in old else ""))
+        rels.append(os.path.relpath(md, folder))
+    note = os.path.join(folder, SERIES_DIR, "pending-uploads.txt")
+    prev = []
+    if os.path.isfile(note):
+        with open(note) as f:
+            prev = f.read().splitlines()
+    sidecar.write(note, "\n".join(dict.fromkeys(prev + rels)) + "\n")
 
 
 def _unnamed_label(text, cid):
@@ -1267,7 +1370,52 @@ def _unnamed_label(text, cid):
     return bool(cid) and (s == cid or s.startswith(cid + " ") or s.startswith(cid + "(") or s.startswith(cid + "?"))
 
 
-def backfill_saved(folder, doc, key=None):
+def _name_labels(summary, id_name):
+    """Put a person's name on the panels and lines that only have their chapter ID."""
+    changed = False
+    for page in summary.get("pages") or []:
+        for pan in page.get("panels") or []:
+            relabeled = []
+            for raw in pan.get("characters") or []:
+                cid = screenplay.base_id(raw)
+                if cid in id_name and _unnamed_label(raw, cid):
+                    relabeled.append(id_name[cid])
+                    changed = True
+                else:
+                    relabeled.append(raw)
+            pan["characters"] = relabeled
+            for line in pan.get("dialogue") or []:
+                cid = screenplay.base_id(line.get("speaker_id") or "")
+                if cid in id_name and _unnamed_label(line.get("speaker"), cid):
+                    line["speaker"] = id_name[cid]
+                    changed = True
+    return changed
+
+
+def relink_saved(folder, book, names):
+    """Write a chapter's series IDs again after the second pass changed them, and the names it
+    recovered ({chapter ID: name}), which stay marked as recovered."""
+    sp = os.path.join(folder, sidecar.SCREENPLAY_DIR)
+    path = os.path.join(sp, os.path.splitext(os.path.basename(book["source"]))[0] + ".json")
+    with open(path) as f:
+        summary = json.load(f)
+    for page in summary.get("pages") or []:
+        for pan in page.get("panels") or []:
+            pan.pop("series_ids", None)
+    summary["pages"] = stamp_pages(summary.get("pages") or [], book["linked"])
+    for key in ("cast", "raw_cast"):
+        for cid, person in (summary.get(key) or {}).items():
+            if book["linked"].get(cid):
+                person["series_id"] = book["linked"][cid]
+            if cid in names and not person.get("name"):
+                person.update(name=names[cid], name_from="second pass")
+            person["called"] = [{k: r[k] for k in ("name", "kind", "by", "quote")}
+                                for r in book.get("called") or [] if r["who"] == cid]
+    _name_labels(summary, names)
+    _write_saved(folder, path, summary)
+
+
+def backfill_saved(folder, doc):
     """Write a newly learned name onto earlier screenplays that already linked that series ID.
 
     The chapter being read is stamped by the caller. This only fills a name that was missing,
@@ -1291,15 +1439,6 @@ def backfill_saved(folder, doc, key=None):
             continue
         if not isinstance(summary, dict):
             continue
-        if key:
-            source = summary.get("source") or (os.path.splitext(filename)[0] + ".cbz")
-            cbz = os.path.join(folder, os.path.basename(source))
-            if not os.path.isfile(cbz):
-                continue
-            import comicinfo
-            other, _ = series_key_from_fields(comicinfo.current(comicinfo.read(cbz)), cbz)
-            if other != key:
-                continue
         changed = False
         id_name = {}
         for cast_key in ("cast", "raw_cast"):
@@ -1312,36 +1451,10 @@ def backfill_saved(folder, doc, key=None):
                     changed = True
                 if person.get("series_id") and person.get("name"):
                     id_name[cid] = person["name"]
-        for page in summary.get("pages") or []:
-            for pan in page.get("panels") or []:
-                relabeled = []
-                for raw in pan.get("characters") or []:
-                    cid = screenplay.base_id(raw)
-                    if cid in id_name and _unnamed_label(raw, cid):
-                        relabeled.append(id_name[cid])
-                        changed = True
-                    else:
-                        relabeled.append(raw)
-                pan["characters"] = relabeled
-                for line in pan.get("dialogue") or []:
-                    cid = screenplay.base_id(line.get("speaker_id") or "")
-                    if cid in id_name and _unnamed_label(line.get("speaker"), cid):
-                        line["speaker"] = id_name[cid]
-                        changed = True
+        changed = _name_labels(summary, id_name) or changed
         if not changed:
             continue
-        sidecar.write(path, json.dumps(summary, indent=1, ensure_ascii=False))
-        md = os.path.splitext(path)[0] + ".md"
-        if os.path.isfile(md):
-            old = open(md).read()
-            body = screenplay.markdown(summary.get("pages") or [], summary)
-            marker = "\n## Tags found only likely"
-            extra = old[old.index(marker):] if marker in old else ""
-            sidecar.write(md, body + extra)
-        note = os.path.join(folder, SERIES_DIR, "pending-uploads.txt")
-        rels = [os.path.relpath(path, folder), os.path.relpath(md, folder)]
-        prev = open(note).read().splitlines() if os.path.isfile(note) else []
-        sidecar.write(note, "\n".join(dict.fromkeys(prev + rels)) + "\n")
+        _write_saved(folder, path, summary)
         changed_n += 1
     return changed_n
 

@@ -232,4 +232,12 @@ try:
         assert all(p.get("error") for p in raw_pages(out)), raw_pages(out)
 finally:
     time.sleep = real_sleep
+
+# A connection that waits for an answer is probed, so a dead one is noticed.
+listener = socket.create_server(("127.0.0.1", 0))
+conn = screenplay._KeepAliveConnection("127.0.0.1", listener.getsockname()[1])
+conn.connect()
+assert conn.sock.getsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE) and "_KeepAliveHandler" in screenplay.chat.__code__.co_names
+conn.close()
+listener.close()
 print("ok")

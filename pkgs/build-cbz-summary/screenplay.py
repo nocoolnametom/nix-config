@@ -29,7 +29,7 @@ Normally run through build-cbz-summary, which also runs the Magiv3 detector
   python3 -I screenplay.py BOOK.cbz --out DIR --url URL --model MODEL [--magi MAGI.json]
   API key: env LEMONADE_API_KEY, or --key-file PATH.
 """
-import argparse, base64, io, json, os, re, sys, time, urllib.error, urllib.request, zipfile
+import argparse, base64, http.client, io, json, os, re, socket, sys, time, urllib.error, urllib.request, zipfile
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
 
@@ -506,6 +506,23 @@ def _is_gray(im):
 BEFORE_REQUEST = None
 
 
+class _KeepAliveConnection(http.client.HTTPConnection):
+    """A connection the system probes while it waits for a long answer. Without this, a
+    request whose connection died with the network waits out the whole --timeout."""
+
+    def connect(self):
+        super().connect()
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+        for name, value in (("TCP_KEEPIDLE", 60), ("TCP_KEEPINTVL", 15), ("TCP_KEEPCNT", 4)):
+            if hasattr(socket, name):
+                self.sock.setsockopt(socket.IPPROTO_TCP, getattr(socket, name), value)
+
+
+class _KeepAliveHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_KeepAliveConnection, req)
+
+
 def chat(args, messages, max_tokens):
     if BEFORE_REQUEST:
         BEFORE_REQUEST()
@@ -530,7 +547,7 @@ def chat(args, messages, max_tokens):
         headers={"Content-Type": "application/json", "Authorization": f"Bearer {args.key}"},
     )
     t0 = time.time()
-    with urllib.request.urlopen(req, timeout=args.timeout) as r:
+    with urllib.request.build_opener(_KeepAliveHandler).open(req, timeout=args.timeout) as r:
         resp = json.load(r)
     dt = time.time() - t0
     choice = resp["choices"][0]
@@ -635,7 +652,9 @@ def name_key(n):
     n = re.sub(r"([A-Z])\1{2,}", r"\1\1", n)
     # Possessives and a space left after a broken hyphen (HANAKO- NEE'S).
     n = re.sub(r"-\s+", "-", re.sub(r"'S$", "", n))
-    n = re.sub(HONORIFICS, "", n, flags=re.I).strip(" -")
+    # An honorific is marked off by a hyphen or a space. A bare "Kichi" is a whole name, but
+    # an honorific on its own ("Sensei") names nobody.
+    n = "" if re.fullmatch(HONORIFICS[len(r"[-\s]?"):-1], n, re.I) else _DISPLAY_HONORIFIC.sub("", n).strip(" -")
     # Lettering breaks long words across lines: AL-PHONSE, COR-NELLO.
     # "Ms Mori" and "Captain Mori" are not one name. A job word with a name after it
     # is not part of the matching name, nor is the employer printed in front of it.
@@ -951,6 +970,11 @@ def _close_spelling(a, b):
     """One letter off, including a doubled letter (MILLI/MILLY). Not a nickname."""
     if not a or not b or a == b:
         return a == b and bool(a)
+    if re.sub(r"(.)\1", r"\1", a) == re.sub(r"(.)\1", r"\1", b):
+        return True
+    # Short names one letter apart are different names: Mio and Rio.
+    if min(len(a), len(b)) < 5:
+        return False
     if abs(len(a) - len(b)) > 1:
         return False
     if len(a) == len(b):
@@ -1020,7 +1044,8 @@ def review_ids(pages, assigned):
         if other_n >= 2 and other_n * 2 >= max(own_n, positive.get(cid, 0), 1):
             blocked[cid] = "addressed by two names, more than once each"
     for speaker, count in third.items():
-        if count >= 2 and count * 2 >= max(positive.get(speaker, 0), 1):
+        # A misread speaker looks the same, so this must outweigh the lines that do name them.
+        if count >= 2 and count > positive.get(speaker, 0):
             blocked[speaker] = "refers to their own name in the third person, more than once"
     return blocked
 
@@ -1386,6 +1411,19 @@ def line_counts(named):
     return n
 
 
+def called_line(person, cast):
+    """The other names a chapter uses for this person (cast_links.py), and who uses them."""
+    have, out = set(name_key(person.get("name")).split()), []
+    for row in person.get("called") or []:
+        if set(row["name"].split()) <= have:
+            continue
+        by = [display_name((cast.get(cid) or {}).get("name")) or cid for cid in row.get("by") or []]
+        kind = {"pet": "pet name", "family": "family name", "given": "given name", "full": "full name"}
+        out.append(f"{reader_name(row['name'])} ({kind.get(row['kind'], row['kind'])}"
+                   + (f", by {' and '.join(by)}" if by else "") + ")")
+    return "; ".join(out)
+
+
 def render_summary(index, cast_named, lines=None):
     lines = lines or {}
     out = ["\n---\n", "## Story summary\n"]
@@ -1402,6 +1440,9 @@ def render_summary(index, cast_named, lines=None):
             if c.get("series_id"):
                 label += f" [{c['series_id']}]"
             out.append(f"- **{label}**" + (f" — {bits}" if bits else ""))
+            other = called_line(c, cast_named)
+            if other:
+                out.append(f"  - also called: {other}")
         rest = len(cast_named) - len(keep)
         if rest:
             out.append(f"- _and {rest} minor or unnamed characters with fewer than {MIN_CAST_LINES} lines_")
@@ -1478,6 +1519,8 @@ def main(argv=None):
     ap.add_argument("--thinking", choices=["low", "high", "xhigh"], help="turn on Qwen4 thinking at this effort")
     ap.add_argument("--thinking-budget", type=int, default=16000, help="extra max_tokens allowed for thinking")
     ap.add_argument("--prior-cast", help="series-cast JSON (series_cast.py): known people/plot from earlier chapters")
+    ap.add_argument("--show-prior-cast", action="store_true",
+                    help="also show the model those people while it reads (experimental: it copies them onto strangers)")
     args = ap.parse_args(argv)
     args.key = (open(args.key_file).read().strip() if args.key_file
                 else os.environ.get("LEMONADE_API_KEY", ""))
@@ -1485,20 +1528,25 @@ def main(argv=None):
         return summary_only(args)
     os.makedirs(args.out, exist_ok=True)
 
-    prior_block, prior_doc, prior_images, series_name = "", None, [], ""
+    prior_block, prior_doc, prior_images, series_name, author = "", None, [], "", ""
+    # The earlier cast is matched after the read and never shown to the model: when it was, the
+    # model gave new people an earlier person's looks, and strangers were linked.
     if args.prior_cast:
         import series_cast
         prior_doc = series_cast.load(args.prior_cast)
         if not prior_doc:
             raise SystemExit(f"prior cast not readable or wrong format: {args.prior_cast}")
         prior_doc = series_cast.without_source(prior_doc, os.path.basename(args.cbz))
-        prior_images = series_cast.reference_images(prior_doc, os.path.dirname(args.prior_cast))
+        if args.show_prior_cast:
+            prior_images = series_cast.reference_images(prior_doc, os.path.dirname(args.prior_cast))
         import comicinfo
         fields = comicinfo.current(comicinfo.read(args.cbz))
         carry_plot = series_cast.is_manga(fields)
-        series_name = (fields.get("Series") or "").strip()
-        prior_block = series_cast.prior_prompt_block(
-            prior_doc, with_images=bool(prior_images), series_name=series_name, carry_plot=carry_plot)
+        _, series_name = series_cast.folder_key(args.cbz)
+        author = series_cast.author_key(fields)
+        if args.show_prior_cast:
+            prior_block = series_cast.prior_prompt_block(
+                prior_doc, with_images=bool(prior_images), series_name=series_name, carry_plot=carry_plot)
         print(f"prior cast: {len(prior_doc.get('characters') or [])} people, "
               f"{len(prior_images)} reference crops from {args.prior_cast}", file=sys.stderr)
 
@@ -1653,11 +1701,11 @@ def main(argv=None):
     # on real pages it accepts different people, so it cannot decide an ID by itself.
     links = (series_cast.match_chapter(prior_doc, chapter_cast, raw_lines, crop_sigs=sigs,
                                        conflicts=conflicts, hints=series_hints, title=chapter_title,
-                                       series_name=series_name)
+                                       series_name=series_name, author=author)
              if prior_doc else {})
     _safe, links = series_cast.apply_review(pages, chapter_cast, links, conflicts)
     if conflicts:
-        print(f"series cast: {len(conflicts)} name link(s) blocked by a different face", file=sys.stderr)
+        print(f"series cast: {len(conflicts)} link(s) left for review", file=sys.stderr)
     if links:
         filled = series_cast.apply_series_names(chapter_cast, prior_doc, links)
         for cid, person in filled.items():

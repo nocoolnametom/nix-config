@@ -71,10 +71,11 @@ def test_name_links_need_a_second_signal():
         doc, {"C4": {"name": "Hanako", "look": "black bob, round glasses"}},
         title="New Editor Yamada-san (First Day)", conflicts=conflicts)
     assert links == {} and conflicts, (links, conflicts)
-    # The model may say an unnamed person is a known one, after seeing the reference crop.
-    hinted = series_cast.match_chapter(doc, {"C5": {"name": None, "look": "black bob, round glasses"}},
-                                       hints={"C5": "S1"})
-    assert hinted == {"C5": "S1"}, hinted
+    # The model saying that an unnamed person is a known one is only a suggestion.
+    conflicts = []
+    assert series_cast.match_chapter(doc, {"C5": {"name": None, "look": "black bob, round glasses"}},
+                                     hints={"C5": "S1"}, conflicts=conflicts) == {}
+    assert conflicts[0]["series_id"] == "S1" and "suggested" in conflicts[0]["reason"], conflicts
     # A swapped earlier chapter stored the editor's name on the artist. A later, correct
     # Yamada must not inherit that ID when the looks clash, and a hint must not force it.
     swapped = series_cast.empty("Sample", "Sample")
@@ -202,7 +203,7 @@ def test_reader_name_is_what_gets_written(tmp):
     folder = os.path.join(tmp, "book")
     os.makedirs(folder)
     cbz = os.path.join(folder, "paper.cbz")
-    open(cbz, "wb").close()
+    __import__("zipfile").ZipFile(cbz, "w").close()
     work = os.path.join(tmp, "work")
     os.makedirs(work)
 
@@ -355,6 +356,86 @@ def test_offscreen_mention_is_not_assigned():
         {}) == {}
 
 
+def saved(folder, n, name, look, author="", flagged=False, cid="C1"):
+    side = os.path.join(folder, ".screenplay")
+    os.makedirs(side, exist_ok=True)
+    person = {"name": name, "look": look}
+    doc = {"source": f"c{n:02d}.cbz", "author": author, "cast": {cid: person}, "raw_cast": {cid: dict(person)},
+           "content_check": {"flagged": flagged},
+           "pages": [{"page": "1", "panels": [{"characters": [name or cid], "dialogue": [
+               {"speaker_id": cid, "speaker": name or cid, "text": "Tea?"}]}]}]}
+    with open(os.path.join(side, f"c{n:02d}.json"), "w") as f:
+        json.dump(doc, f)
+
+
+def linked(doc):
+    """{source: {chapter ID: series ID}}"""
+    return {b["source"]: b["linked"] for b in doc["books"]}
+
+
+def test_one_directory_links():
+    import screenplay
+    tmp = tempfile.mkdtemp()
+    look = "short dark hair"
+    # Full name, then the short name twice: the full one is left for review, the others link.
+    d = os.path.join(tmp, "Tea Shop")
+    for n, name in ((1, "Yamada Hana"), (2, "Hana"), (10, "Hana")):
+        saved(d, n, name, look)
+    got = linked(series_cast.rebuild_from_screenplays(d))
+    assert list(got) == ["c01.cbz", "c02.cbz", "c10.cbz"], got
+    assert got["c02.cbz"]["C1"] == got["c10.cbz"]["C1"] != got["c01.cbz"]["C1"], got
+    # An anthology: another author's Hana is someone else, and that is recorded. The first
+    # author's next story still finds the right one. A full name may cross authors.
+    d = os.path.join(tmp, "Anthology")
+    for n, name, author in ((1, "Hana", "a"), (2, "Hana", "b"), (3, "Hana", "a"), (4, "Mori Emi", "a"),
+                            (5, "Mori Emi", "b")):
+        saved(d, n, name, look, author=author)
+    doc = series_cast.rebuild_from_screenplays(d)
+    got = {k: v["C1"] for k, v in linked(doc).items()}
+    assert got["c01.cbz"] == got["c03.cbz"] != got["c02.cbz"], got
+    assert got["c04.cbz"] == got["c05.cbz"], got
+    assert [c["source"] for c in doc["conflicts"] if "another author" in c["reason"]] == ["c02.cbz"], doc["conflicts"]
+    # A new hairstyle is the same person; a man and a woman, or other hair colors, are not.
+    for a, b, same in (("long dark hair, side ponytail", "long dark hair in a bun", True),
+                       ("tall man, short dark hair", "woman, short dark hair", False),
+                       ("short black hair", "long blonde hair", False)):
+        d = tempfile.mkdtemp(dir=tmp)
+        saved(d, 1, "Yuki", a)
+        saved(d, 2, "Yuki", b)
+        doc = series_cast.rebuild_from_screenplays(d)
+        got = linked(doc)
+        assert (got["c01.cbz"]["C1"] == got["c02.cbz"]["C1"]) is same, (a, b, got)
+        assert same or doc["conflicts"], (a, b)
+    # A flagged chapter stays out.
+    d = tempfile.mkdtemp(dir=tmp)
+    saved(d, 1, "Yuki", look, flagged=True)
+    saved(d, 2, "Yuki", look)
+    assert list(linked(series_cast.rebuild_from_screenplays(d, accept=series_cast.not_flagged))) == ["c02.cbz"]
+    # Absorbing twice adds nothing, and a name a chapter already has is kept.
+    d = os.path.join(tmp, "Twice")
+    saved(d, 1, "Chief Editor Nao", look)
+    saved(d, 2, "Nao", look)
+    doc, n = series_cast.absorb_saved(series_cast.empty("Twice", "Twice"), d, "Twice", write_back=True)
+    assert n == 2 and series_cast.absorb_saved(doc, d, "Twice")[1] == 0
+    with open(os.path.join(d, ".screenplay", "c01.json")) as f:
+        first = json.load(f)
+    assert first["raw_cast"]["C1"]["name"] == "Chief Editor Nao" and first["raw_cast"]["C1"]["series_id"] == "S1"
+    with open(os.path.join(d, ".series-cast", "pending-uploads.txt")) as f:
+        assert f.read().split() == [".screenplay/c01.json", ".screenplay/c02.json"]
+    # Names: only a marked-off honorific comes off, and an honorific alone names nobody.
+    for raw, key in (("Kichi", "KICHI"), ("Kichi-san", "KICHI"), ("HANAKO- NEE'S", "HANAKO"), ("Sensei", ""),
+                     ("HANA-CHAN", "HANA"), ("Hana san", "HANA")):
+        assert screenplay.name_key(raw) == key, (raw, screenplay.name_key(raw))
+    assert not screenplay._close_spelling("MIO", "RIO") and screenplay._close_spelling("AYAHIKO", "AYAIKO")
+    # Two misread lines do not outweigh two that name the person; more of them do.
+    def row(kind, who, speaker):
+        return {"kind": kind, "name": "Hana", "who": who, "speaker": speaker, "quote": "Hana..."}
+    for third, blocked in ((2, False), (3, True)):
+        rows = [row("addressed", "C1", "C2")] * 2 + [row("mentioned", None, "C1")] * third
+        assert ("C1" in screenplay.review_ids([{"name_evidence": rows}], {"C1": "HANA"})) is blocked, third
+    __import__("shutil").rmtree(tmp)
+
+
 def test_synopsis_name_is_case_sensitive():
     import screenplay
     assert screenplay.align_synopsis({}, {"C1": {"role": "idol"}}, "The idol who has a manager.")[0] == {}
@@ -504,10 +585,11 @@ def test_registry_path_from_comicinfo(tmp):
 
     a = A()
     path, key, display = build_cbz_summary.series_registry(a)
-    assert key == "Example_Series" and display == "Example Series", (key, display)
+    # The registry belongs to the directory, whatever ComicInfo says.
+    assert (key, display) == series_cast.folder_key(cbz) and display == os.path.basename(os.path.dirname(cbz))
     assert series_cast.author_key({"Writer": "Author, Example"}) == series_cast.author_key({"Writer": "Example Author"})
     assert series_cast.author_key({"Writer": "A B & C D"}) == series_cast.author_key({"Writer": "C D and A B"})
-    assert path.endswith(".series-cast/Example_Series.json")
+    assert path.endswith(f".series-cast/{key}.json")
     argv = build_cbz_summary.screenplay_argv(a, {"llm": {"url": "http://x", "model": "m"}}, tmp, None)
     assert "--prior-cast" not in argv
     series_cast.save(path, series_cast.empty(display, key))
@@ -520,6 +602,7 @@ def main():
     test_name_links_need_a_second_signal()
     test_title_prefix_name_tag_and_exact_series_name()
     test_offscreen_mention_is_not_assigned()
+    test_one_directory_links()
     test_synopsis_name_is_case_sensitive()
     test_series_line_only_with_references()
     test_card_lock_synopsis_plot_and_crop()
