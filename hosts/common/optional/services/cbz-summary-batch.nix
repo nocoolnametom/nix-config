@@ -25,7 +25,8 @@
 #     also when the GPU has less than `minFreeGpuGiB` free;
 #   - on the model host: before every request it waits until the model server
 #     has its model loaded or a free slot, so it never makes it evict another
-#     model (build-cbz-summary --share free-slot).
+#     model (build-cbz-summary --share free-slot), and while the ComfyUI at
+#     `waitForRendersAt` renders.
 #
 #  Flagged books: the configured check judges the finished summary. A positive
 #  or uncertain result adds Flagged in write mode and retains the summary and
@@ -132,6 +133,10 @@ let
         cfg.tagsMinConfidence
       ]
       ++ magiArgs
+      ++ lib.optionals (cfg.waitForRendersAt != null) [
+        "--wait-for-renders"
+        cfg.waitForRendersAt
+      ]
       ++ lib.optional cfg.removeTags "--remove-tags";
     };
   };
@@ -260,6 +265,15 @@ in
       description = ''
         Where Magiv3 runs: "cpu", or "gpu" for the machine's GPU (AMD under
         ROCm or NVIDIA; needs a GPU build of torch in this host's package set).
+      '';
+    };
+    waitForRendersAt = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "http://<model host>:8188";
+      description = ''
+        A ComfyUI on the model host's GPU: the screenplay stage sends the model
+        nothing while it renders. One that can't be reached isn't waited for.
       '';
     };
     magiThreads = lib.mkOption {

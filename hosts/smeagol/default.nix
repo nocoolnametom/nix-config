@@ -415,10 +415,12 @@ in
   services.comfyui-video-api = {
     enable = true;
     # This host's ComfyUI renders the videos. Bill's (services.comfyui-rocm)
-    # is slower and its memory belongs to Lemonade, so it only takes work that
-    # has waited half an hour (overflowAfterMinutes) and unloads when done.
+    # takes twice as long a clip and slows Lemonade there to a third while it
+    # renders (2026-12-28), so it only takes work that has waited two hours,
+    # and unloads when done.
     comfyuiUrls = [ "http://127.0.0.1:${toString config.services.comfyui.docker.port}" ];
     overflowUrls = [ "http://bill.${configVars.homeLanDomain}:8188" ];
+    overflowAfterMinutes = 120;
     # Open WebUI asks for its default model (the 5B); image-to-video goes to
     # the 14B below instead, text-only requests stay on the 5B.
     models."wan2.2-ti2v-5b".imageModel = "wan2.2-i2v-a14b-fast-move";

@@ -103,6 +103,9 @@ in
     sidecars = "write";
     mode = "write";
     limit = 0;
+    # Bill's LLM ran at a third of its speed beside a video render (2026-12-28),
+    # so the comics leave it to chat and Hermes meanwhile.
+    waitForRendersAt = "http://${configVars.networking.subnets.bill.ip}:${toString configVars.networking.ports.tcp.comfyui}";
   };
 
   # Native OIDC login through Kanidm (Authentik retires with cirdan).

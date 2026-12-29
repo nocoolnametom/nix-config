@@ -34,7 +34,8 @@ contradicted tags. The model's answer is kept in WORK/tags.json and reused while
 vocabulary and summary are unchanged (--retag asks again).
 
 On shared machines (see guard.py): --share free-slot waits before each request until the
-model server has room for this model without evicting another; --min-free-memory GiB stops
+model server has room for this model without evicting another; --wait-for-renders URL waits
+while a ComfyUI on the model server's GPU renders; --min-free-memory GiB stops
 the run (exit 75, resumable) when this machine runs low.
 
 --content-check asks the config's [check] prompt about the finished summary. A positive or
@@ -221,6 +222,8 @@ def parse_args(argv):
                          "without evicting another (default from [llm] share, else always)")
     sh.add_argument("--min-free-memory", type=float, metavar="GIB",
                     help="stop (exit 75, resumable) when this machine has less memory available")
+    sh.add_argument("--wait-for-renders", metavar="URL",
+                    help="before each request, wait while the ComfyUI at URL renders (one sharing the model server's GPU)")
     sh.add_argument("--content-check", action="store_true",
                     help="check the finished summary using [check] prompt; flag for review and exit 3 if positive or unsure")
     sh.add_argument("--check-model", help="model for the content check (default: [check] model, else the vision model)")
@@ -412,7 +415,8 @@ def set_gate(a, cfg):
     screenplay.BEFORE_REQUEST = None
     if not (url and model):
         return None
-    gate = guard.Gate(url, model, llm_args(a, cfg).key, share=share, min_free_gib=min_free)
+    gate = guard.Gate(url, model, llm_args(a, cfg).key, share=share, min_free_gib=min_free,
+                      renders=a.wait_for_renders)
     screenplay.BEFORE_REQUEST = gate
     return gate
 

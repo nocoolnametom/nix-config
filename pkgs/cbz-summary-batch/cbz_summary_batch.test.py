@@ -305,6 +305,17 @@ def main():
     assert batch.main(["--config", cfg, "--stage", "magiv"]) == 0
     mg = statuses("magiv")
     assert mg["z-lowmem.cbz"] == ("missing", 0) and statuses()["z-lowmem.cbz"][0] == "missing", mg
+    # Still gone: a scan leaves it missing. Back in the library: the next scan queues it for both
+    # stages, and touches no other book.
+    assert batch.main(["--config", cfg, "--discover"]) == 0
+    assert statuses()["z-lowmem.cbz"][0] == "missing"
+    others = {k: v for k, v in statuses().items() if k != "z-lowmem.cbz"}
+    make_book(os.path.join(manga, "z-lowmem.cbz"))
+    assert batch.main(["--config", cfg, "--discover"]) == 0
+    assert statuses()["z-lowmem.cbz"] == ("pending", 0) and statuses("magiv")["z-lowmem.cbz"] == ("pending", 0)
+    assert {k: v for k, v in statuses().items() if k != "z-lowmem.cbz"} == others
+    os.remove(os.path.join(manga, "z-lowmem.cbz"))
+    assert batch.main(["--config", cfg, "--stage", "magiv"]) == 0
     assert mg["m-flag.cbz"] == ("done", 0) and mg["y-later.cbz"] == ("done", 0), mg
     assert mg["n-magiconflict.cbz"] == ("failed", 3)
     assert "Magiv" not in info(os.path.join(manga, "n-magiconflict.cbz"))

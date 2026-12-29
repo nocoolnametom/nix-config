@@ -65,6 +65,45 @@ g, log, sleeps = gate([])
 g.share = "always"
 g()
 
+# A ComfyUI on the model server's GPU: wait while it renders (whatever share says), then go.
+for share in ("always", "free-slot"):
+    g, log, sleeps = gate([[]], renders="http://comfy/")
+    g.share = share
+    busy = iter([True, True, False])
+    g.rendering = lambda: next(busy)
+    g()
+    assert sleeps == [7, 7], (share, sleeps)
+    assert log == ["waiting: http://comfy is rendering", "resuming: the server has room again"], log
+
+# What its /queue answers mean; one that can't be asked isn't waited for.
+import http.server  # noqa: E402
+import json  # noqa: E402
+import threading  # noqa: E402
+
+
+class Queue(http.server.BaseHTTPRequestHandler):
+    body = b""
+
+    def do_GET(self):
+        self.send_response(200 if self.path == "/queue" else 404)
+        self.end_headers()
+        self.wfile.write(self.body)
+
+    def log_message(self, *args):
+        pass
+
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Queue)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+g, log, sleeps = gate([], renders=f"http://127.0.0.1:{server.server_port}/")
+for body, busy in ((json.dumps({"queue_running": [[1, "id", {}]], "queue_pending": []}), True),
+                   (json.dumps({"queue_running": [], "queue_pending": []}), False), ("not json", False), ("[]", False)):
+    Queue.body = body.encode()
+    assert g.rendering() is busy, body
+server.shutdown()
+server.server_close()
+assert g.rendering() is False
+
 # Low memory stops the run with exit code 75 before any request.
 with tempfile.NamedTemporaryFile("w", delete=False) as f:
     f.write("MemTotal:       65000000 kB\nMemAvailable:    3145728 kB\n")

@@ -241,15 +241,21 @@ def open_db(state_dir):
 
 
 def discover(db, remote, roots):
+    """Queue the library's new books, and again those marked missing that are there after all
+    (the library can be away for a while: 11,566 books were marked within an hour on 2026-12-22)."""
     found = remote.find(roots)
-    new = 0
+    new = back = 0
     for path, size, mtime in found:
         cur = db.execute("INSERT OR IGNORE INTO books (path, size, mtime, updated) VALUES (?, ?, ?, ?)",
                          (path, size, mtime, now()))
         new += cur.rowcount
+        if not cur.rowcount:
+            back += db.execute("UPDATE books SET status = 'pending', attempts = 0, note = NULL, magiv = 'pending', "
+                               "magiv_attempts = 0, magiv_note = NULL, updated = ? WHERE path = ? AND status = 'missing'",
+                               (now(), path)).rowcount
     db.execute("INSERT OR REPLACE INTO meta VALUES ('discovered', ?)", (str(time.time()),))
     db.commit()
-    log(f"discover: {len(found)} books under {', '.join(roots)}, {new} new")
+    log(f"discover: {len(found)} books under {', '.join(roots)}, {new} new, {back} back from missing")
 
 
 def comicinfo(path):

@@ -6,6 +6,8 @@ Gate: called before every request to the model (screenplay.BEFORE_REQUEST).
   * share "free-slot": wait until the server (Lemonade's /health) has this model loaded or a
     free slot for one more chat model, so the run never makes it evict another model.
     "always": don't check.
+  * renders: a ComfyUI server's URL, for one that shares the model server's GPU: wait while
+    it renders, since both slow to a crawl together. One that doesn't answer isn't waited for.
 
 Content check: after the story summary, the model is asked the config's [check] prompt
 about it. "yes" or "unclear" flags the book for review. Without a prompt the check refuses
@@ -45,11 +47,20 @@ def loaded_models(health):
 
 class Gate:
     def __init__(self, url, model, key="", share="always", min_free_gib=0.0, poll=60,
-                 meminfo="/proc/meminfo", sleep=time.sleep, log=None):
+                 meminfo="/proc/meminfo", sleep=time.sleep, log=None, renders=None):
         self.url, self.model, self.key, self.share = url.rstrip("/"), model, key, share
         self.min_free_gib, self.poll, self.meminfo, self.sleep = min_free_gib, poll, meminfo, sleep
         self.log = log or (lambda msg: print(msg, file=sys.stderr, flush=True))
+        self.renders = renders.rstrip("/") if renders else None
         self.waiting = None
+
+    def rendering(self):
+        """Whether the ComfyUI at self.renders is rendering now."""
+        try:
+            with urllib.request.urlopen(self.renders + "/queue", timeout=30) as r:
+                return bool(json.load(r).get("queue_running"))
+        except (OSError, ValueError, AttributeError):
+            return False
 
     def health(self):
         req = urllib.request.Request(self.url + "/health", headers={"Authorization": f"Bearer {self.key}"})
@@ -58,6 +69,10 @@ class Gate:
 
     def blocked(self):
         """Why not to send a request now, or None."""
+        if self.renders and self.rendering():
+            return f"{self.renders} is rendering"
+        if self.share != "free-slot":
+            return None
         try:
             names, limit = loaded_models(self.health())
         except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError):
@@ -79,7 +94,7 @@ class Gate:
     def __call__(self):
         while True:
             self.check_memory()
-            reason = self.blocked() if self.share == "free-slot" else None
+            reason = self.blocked()
             if not reason:
                 if self.waiting:
                     self.log("resuming: the server has room again")
