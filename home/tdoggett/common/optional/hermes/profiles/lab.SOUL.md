@@ -34,7 +34,9 @@ account with internet access (pip, Hugging Face downloads):
   and GPU. Big models and long contexts, slower per step. It also
   serves the models Hermes runs on: a large job slows the whole team,
   so size runs with that in mind. Work directory /persist/agent-jobs
-  (the account's home is wiped at boot).
+  (the account's home is wiped at boot). Finished work for Tom to open
+  goes in /persist/agent-outbox/<job>/, never in /tmp, unless it is
+  limited-access: that stays in the job directory.
 - smeagol: NVIDIA RTX 3080, 10 GB VRAM shared with image services and
   the desktop: check `nvidia-smi` for free memory first. Fast for small
   models and quick experiments. Work directory /mnt/e/agent-jobs.

@@ -128,6 +128,24 @@ in
       '';
     };
 
+    outbox = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/srv/agent-outbox";
+      description = ''
+        Directory for finished work the agent hands to a person: owned and
+        written by the account, readable by `outboxGroup` (setgid, so new
+        files get that group). Unlike /tmp it can be on storage that survives
+        a reboot. Created like `writablePaths`.
+      '';
+    };
+
+    outboxGroup = lib.mkOption {
+      type = lib.types.str;
+      default = "users";
+      description = "Group that may read `outbox`.";
+    };
+
     allowLimitedAccess = lib.mkOption {
       type = lib.types.bool;
       default = false;
@@ -165,6 +183,19 @@ in
         generate with the homelab's models rather than load their own. The
         regular key also allows pulling, deleting, loading and unloading
         models; the agents' instructions say not to.
+      '';
+    };
+
+    lemonadeEnv = lib.mkOption {
+      type = lib.types.attrsOf lib.types.str;
+      default = { };
+      example = {
+        WRITER_MODEL = "Some-Model-GGUF";
+      };
+      description = ''
+        More variables for that env file, such as the models a job should ask
+        for, so a job doesn't name a model this configuration has since
+        dropped. Not for secrets. Needs `lemonadeHost`.
       '';
     };
 
@@ -206,6 +237,10 @@ in
       {
         assertion = cfg.jobMemoryMax == null || cfg.uid != null;
         message = "services.agent-target.jobMemoryMax needs services.agent-target.uid (the cap applies to user-<uid>.slice).";
+      }
+      {
+        assertion = cfg.lemonadeEnv == { } || cfg.lemonadeHost != null;
+        message = "services.agent-target.lemonadeEnv needs services.agent-target.lemonadeHost.";
       }
       {
         assertion = config.services.openssh.enable;
@@ -251,6 +286,7 @@ in
           configVars.networking.subnets.${cfg.lemonadeHost}.ip
         }:${toString configVars.networking.ports.tcp.lemonade}/api/v1
         LEMONADE_API_KEY=${config.sops.placeholder."homelab/lemonade/api-key"}
+        ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: value: "${name}=${value}") cfg.lemonadeEnv)}
       '';
     };
 
@@ -264,20 +300,33 @@ in
     # A service per path rather than tmpfiles: RequiresMountsFor waits for the
     # disk the path is on, so a path on a `nofail` disk that isn't mounted is
     # skipped instead of being created on the root filesystem underneath it.
-    systemd.services = lib.listToAttrs (
-      lib.imap0 (
-        i: path:
-        lib.nameValuePair "agent-target-path-${toString i}" {
-          description = "Writable directory for the agent account: ${path}";
+    systemd.services =
+      lib.listToAttrs (
+        lib.imap0 (
+          i: path:
+          lib.nameValuePair "agent-target-path-${toString i}" {
+            description = "Writable directory for the agent account: ${path}";
+            wantedBy = [ "multi-user.target" ];
+            unitConfig.RequiresMountsFor = [ path ];
+            serviceConfig = {
+              Type = "oneshot";
+              RemainAfterExit = true;
+            };
+            script = "install -d -m 0750 -o ${cfg.user} -g ${cfg.user} ${lib.escapeShellArg path}";
+          }
+        ) cfg.writablePaths
+      )
+      // lib.optionalAttrs (cfg.outbox != null) {
+        agent-target-outbox = {
+          description = "Finished work the agent account hands over: ${cfg.outbox}";
           wantedBy = [ "multi-user.target" ];
-          unitConfig.RequiresMountsFor = [ path ];
+          unitConfig.RequiresMountsFor = [ cfg.outbox ];
           serviceConfig = {
             Type = "oneshot";
             RemainAfterExit = true;
           };
-          script = "install -d -m 0750 -o ${cfg.user} -g ${cfg.user} ${lib.escapeShellArg path}";
-        }
-      ) cfg.writablePaths
-    );
+          script = "install -d -m 2750 -o ${cfg.user} -g ${cfg.outboxGroup} ${lib.escapeShellArg cfg.outbox}";
+        };
+      };
   };
 }

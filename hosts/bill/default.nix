@@ -248,5 +248,21 @@
     # Generation jobs (e.g. a writer and a critic model in a loop) call the
     # team's Lemonade here instead of loading a second copy of a model.
     lemonadeHost = "bill";
+    # Finished videos and reports for me. Not /tmp: a reboot emptied it on
+    # 2026-12-28 before I had seen what was there.
+    outbox = "/persist/agent-outbox";
+    # Models for the Pebble scouting videos (pebble-vids' tools/video/scout,
+    # hermes-scouting-videos.nix), as Lemonade lists them. The checker is on
+    # barliman and from another family than the writer.
+    lemonadeEnv =
+      let
+        roles = pkgs.my-sd-models.machinePrimaryLLMs;
+        listed = lib.removePrefix "user.";
+      in
+      {
+        SCOUT_WRITER = listed (roles.bill.videoWriter or roles.bill.worker);
+        SCOUT_CHECKER = listed (roles.barliman.videoChecker or roles.barliman.hermes);
+        SCOUT_CHECKER_URL = "http://${configVars.networking.subnets.barliman.ip}:${toString configVars.networking.ports.tcp.lemonade}/api/v1";
+      };
   };
 }
