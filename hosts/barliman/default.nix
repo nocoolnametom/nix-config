@@ -73,6 +73,7 @@ in
     "hosts/common/optional/image-prompt-loop.nix" # ComfyUI/InvokeAI prompt refinement with vision models
     "hosts/common/optional/manga-photo.nix" # manga pages rebuilt as photorealistic comics on ComfyUI
     "hosts/common/optional/build-cbz-summary.nix" # CBZ comics into searchable screenplays (Magiv3 + bill's vision model)
+    "hosts/common/optional/services/cbz-summary-batch.nix" # the same over feanor's whole manga library (options set below)
 
     #################### Users to Create ####################
     # "home/${configVars.username}/persistence/barliman.nix"
@@ -88,6 +89,22 @@ in
   programs.image-prompt-loop.users = [ "hermes" ];
   programs.image-prompt-loop.jobsDir = "/var/lib/hermes/image-jobs";
   programs.image-prompt-loop.jobsDirOwner = "hermes";
+
+  # build-cbz-summary over feanor's manga library (cbz-summary-batch.nix): Magiv3
+  # on this GPU, the screenplays with bill's Lemonade. Moved here from bill on
+  # 2026-12-28: bill's GPU was full with its main model and video renders while
+  # this one sat idle. Write mode: ComicInfo.xml and certain tags go back into
+  # the books, sidecars (.magiv/, .screenplay/) beside them, and daily timers
+  # start each stage, which then runs until its queue is empty (limit 0).
+  # Flagged books: stateDir/flagged.jsonl and flagged.README.
+  services.cbz-summary-batch = {
+    enable = true;
+    magivDevice = "gpu";
+    sidecars = "write";
+    mode = "write";
+    limit = 0;
+  };
+
   # Native OIDC login through Kanidm (Authentik retires with cirdan).
   services.ssoProvider.openwebui = "kanidm-oidc";
   services.obscuraWebLoader.enable = true;

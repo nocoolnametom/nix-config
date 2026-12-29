@@ -43,7 +43,12 @@
 #   - its public half in
 #     hosts/common/users/<username>/cbz-summary-batch-keys/cbz-summary-batch.pub
 #     (read by cbz-summary-batch-target.nix on the library host, which must
-#     allow this host's address).
+#     allow this host's address);
+#   - a queue, stateDir/state.db: the stages don't start without one, so a new
+#     host or a lost state folder doesn't quietly begin the library again.
+#     Moving hosts: stop both stages, copy stateDir (owned by this host's
+#     cbz-summary-batch user; the numeric ids differ between hosts), then start
+#     them. Starting afresh: `sudo cbz-summary-batch-ctl --discover`.
 #
 ###############################################################################
 {
@@ -139,7 +144,11 @@ let
     # A deploy must not kill a book halfway (deploys are frequent); the next
     # start uses the new version.
     restartIfChanged = false;
-    unitConfig.StartLimitIntervalSec = 0;
+    unitConfig = {
+      StartLimitIntervalSec = 0;
+      # No queue, no start (see "Needs, by hand" above).
+      ConditionPathExists = "${cfg.stateDir}/state.db";
+    };
     serviceConfig = {
       Type = "simple";
       User = user;
@@ -319,6 +328,11 @@ in
       (pkgs.writeShellApplication {
         name = "cbz-summary-batch-status";
         text = ''
+          # --status would create an empty queue, and the stages start once there is one.
+          if [ ! -e ${cfg.stateDir}/state.db ]; then
+            echo "no queue at ${cfg.stateDir}/state.db, so the stages don't start (see cbz-summary-batch.nix's header)" >&2
+            exit 1
+          fi
           ${lib.getExe pkgs.cbz-summary-batch} --config ${configFile} --status
           echo "how to review a flagged book or requeue it: ${cfg.stateDir}/flagged.README"
         '';

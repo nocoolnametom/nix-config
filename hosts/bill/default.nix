@@ -63,7 +63,6 @@
     "hosts/common/optional/services/comfyui-rocm.nix" # ComfyUI render worker for smeagol's video API
     "hosts/common/optional/services/openssh.nix"
     "hosts/common/optional/services/agent-target.nix" # SSH account for the homelab's agents (training jobs)
-    "hosts/common/optional/services/cbz-summary-batch.nix" # build-cbz-summary over feanor's manga library (Magiv3 on the GPU)
     "hosts/common/optional/services/systemd-failure-pushover.nix"
     "hosts/common/optional/amd-unified-memory.nix" # GPU memory limit (option set below)
     "hosts/common/optional/amdgpu_top.nix"
@@ -235,20 +234,6 @@
   # models while loaded.
   services.comfyui-rocm.enable = true;
   services.systemd-failure-alert.additional-services = [ "comfyui-rocm" ];
-
-  # build-cbz-summary over feanor's manga library (cbz-summary-batch.nix): Magiv3
-  # on this GPU, the screenplays with this host's Lemonade. Write mode since
-  # 2026-12-21, after a 45-book dry run was checked: ComicInfo.xml and certain
-  # tags go back into the books, sidecars (.magiv/, .screenplay/) beside them,
-  # and daily timers start each stage, which then runs until its queue is
-  # empty (limit 0). Flagged books: stateDir/flagged.jsonl and flagged.README.
-  services.cbz-summary-batch = {
-    enable = true;
-    magivDevice = "gpu";
-    sidecars = "write";
-    mode = "write";
-    limit = 0;
-  };
 
   services.agent-target = {
     groups = [

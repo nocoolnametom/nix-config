@@ -57,8 +57,7 @@ in
     };
     allowFrom = lib.mkOption {
       type = lib.types.nonEmptyListOf lib.types.str;
-      default = [ configVars.networking.subnets.bill.ip ];
-      defaultText = lib.literalExpression "[ configVars.networking.subnets.bill.ip ]";
+      example = lib.literalExpression "[ configVars.networking.subnets.<batch host>.ip ]";
       description = "Addresses the batch service may log in from.";
     };
     groups = lib.mkOption {

@@ -87,7 +87,7 @@ in
     "hosts/common/optional/homelab-status-page.nix"
     "hosts/common/optional/services/homelab-beszel-agent.nix"
     "hosts/common/optional/services/agent-target.nix" # SSH account for the homelab's agents
-    "hosts/common/optional/services/cbz-summary-batch-target.nix" # SSH account for bill's CBZ batch
+    "hosts/common/optional/services/cbz-summary-batch-target.nix" # SSH account for barliman's CBZ batch
     "hosts/common/optional/services/kanidm.nix"
     "hosts/common/optional/services/docker.nix"
     "hosts/common/optional/services/docker/podfetch.nix"
@@ -518,12 +518,13 @@ in
   # so nothing syncs until the owner moves it in.
   services.agent-target.writablePaths = [ "/silmaril/syncthing/agent-inbox" ];
 
-  # The account bill's cbz-summary-batch copies library books and sidecars through,
+  # The account barliman's cbz-summary-batch copies library books and sidecars through,
   # and a .kavitaignore for its sidecar folders in each of Kavitan's manga libraries
   # (the folders its database lists, through the writable path, not the bind;
   # the list itself is in nix-secrets).
   services.cbz-summary-batch-target = {
     enable = true;
+    allowFrom = [ configVars.networking.subnets.barliman.ip ];
     kavitaIgnore = {
       folders = map (f: "${dataRoot}/syncthing/Sync/Library/Private/${f}") (
         configVars.libraries.kavitanManga or [ ]
