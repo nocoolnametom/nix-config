@@ -5,6 +5,12 @@ Starting cards is hermes-board-advance's job, because it is what honours
 hermes-board-pause. On 2026-12-28 hermes-pr-watch dispatched a merged pull
 request's retro card itself, in the middle of a pause.
 
+It also never opens a round, or a conflict card, for a pull request that is
+already merged -- the state is re-checked right before every such card, since
+the reads in between can span a merge -- and retires the round cards a merge
+orphans: PR #50, #51 and #52 each burned a worker run on a round that could
+not reach main (retro t_10242e53).
+
 Run, from the repository's root:
   nix eval --raw .#nixosConfigurations.barliman.config.home-manager.users.tdoggett.services.hermes-git-publish.prWatch.package.text > /tmp/pr-watch.sh
   nix shell nixpkgs#python3 nixpkgs#bash nixpkgs#jq nixpkgs#coreutils -c python3 -I home/tdoggett/common/optional/services/hermes-pr-watch.test.py /tmp/pr-watch.sh
@@ -27,26 +33,81 @@ SCRIPT = Path(sys.argv.pop(1)).read_text()
 FAKE_HERMES = r"""#!/usr/bin/env bash
 echo "$*" >>"$CALLS"
 case "$1 $2" in
-"kanban list") echo '[]' ;;
-"kanban show") echo '{"runs": []}' ;;
+"kanban list") cat "$FIXTURES/board.json" ;;
+"kanban show")
+	runs=$(jq -c --arg id "$3" '.[$id] // 0' "$FIXTURES/runs.json")
+	arr=""
+	for ((i = 1; i <= runs; i++)); do arr="${arr:+$arr,}$i"; done
+	echo "{\"runs\": [$arr]}"
+	;;
 "kanban create")
-	cat >/dev/null
+	n=$(cat "$FIXTURES/createn" 2>/dev/null || echo 0)
+	n=$((n + 1))
+	echo "$n" >"$FIXTURES/createn"
+	cat >"$FIXTURES/body_$n"
 	echo '{"id": "t_new"}'
 	;;
 esac
 """
-FAKE_CURL = """#!/usr/bin/env bash
-echo '{"state": "closed", "merged": true, "closed_at": "2026-01-01T00:00:00Z"}'
+
+FAKE_CURL = r"""#!/usr/bin/env bash
+url="${@: -1}"
+case "$url" in
+*"/pulls/"*"/comments"*) cat "$FIXTURES/inline.json" ;;
+*"/issues/"*"/comments"*) cat "$FIXTURES/general.json" ;;
+*"/reviews"*) cat "$FIXTURES/reviews.json" ;;
+*"/git/ref/heads/"*) cat "$FIXTURES/ref.json" ;;
+*"/pulls/"* | *"/issues/"*)
+	n=$(cat "$FIXTURES/prcalls" 2>/dev/null || echo 0)
+	n=$((n + 1))
+	echo "$n" >"$FIXTURES/prcalls"
+	jq -c --argjson i "$n" '.[$i - 1] // .[-1]' "$FIXTURES/pr.json"
+	;;
+*) echo '{}' ;;
+esac
 """
 
+# The only git the conflict branch reaches before a card opens is branch
+# checkout's `worktree list` (no worktrees: the path it was given is the
+# one to use) and the wait gate's `merge-base --is-ancestor` (the base tip
+# is already in origin/main, so the card may open). Anything else failing
+# loudly keeps a future git call from passing untested.
+FAKE_GIT = r"""#!/usr/bin/env bash
+case "$*" in
+*"worktree list"*) exit 0 ;;
+*"merge-base --is-ancestor"*) exit 0 ;;
+*) exit 1 ;;
+esac
+"""
 
-def run_watch():
-    """One pass over one merged pull request; returns (process, hermes calls, record closed)."""
+MERGED = {"state": "closed", "merged": True, "closed_at": "2026-01-01T00:00:00Z"}
+OPEN = {"state": "open", "merged": False, "mergeable_state": "clean",
+        "head": {"sha": "abc123"}}
+DIRTY = {"state": "open", "merged": False, "mergeable_state": "dirty",
+         "head": {"sha": "abc123"}, "base": {"ref": "main"}}
+REF = {"object": {"sha": "1234567890abcdef1234567890abcdef12345678"}}
+
+# The reviewers the evaluated script is configured with; the fixtures below
+# comment as one of them so `comments_due` accepts them.
+REVIEWERS = json.loads(re.search(r"^reviewers='(.*)'$", SCRIPT, flags=re.M).group(1))
+
+
+def run_watch(record=None, board=None, runs=None, pr=None, inline=None,
+              reviews=None, general=None, ref=None):
+    """One pass over one pull request; returns (process, hermes calls, record closed, card bodies).
+
+    The defaults reproduce the case the file was written for: a single merged
+    pull request against an empty board. "@REPO@" in a record's repo_path is
+    replaced by an existing temporary directory.
+    """
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
+        (tmp / "repo").mkdir()
         fakes = tmp / "bin"
         fakes.mkdir()
-        for name, text in {"hermes": FAKE_HERMES, "curl": FAKE_CURL, "token": "#!/usr/bin/env bash\necho fake\n"}.items():
+        for name, text in {"hermes": FAKE_HERMES, "curl": FAKE_CURL,
+                           "git": FAKE_GIT,
+                           "token": "#!/usr/bin/env bash\necho fake\n"}.items():
             (fakes / name).write_text(text)
             (fakes / name).chmod(0o755)
         script = re.sub(r"^export PATH=.*$", "", SCRIPT, flags=re.M)
@@ -55,8 +116,19 @@ def run_watch():
         (tmp / "watch.sh").write_text(script)
         prs = tmp / "state/hermes-git-publish/prs"
         prs.mkdir(parents=True)
-        record = {"repo": "owner/repo", "number": 1, "url": "https://example.invalid/1", "card": "t_old", "pushed": 0}
+        if record is None:
+            record = {"repo": "owner/repo", "number": 1, "url": "https://example.invalid/1",
+                      "card": "t_old", "pushed": 0}
+        record = {k: (str(tmp / "repo") if v == "@REPO@" else v) for k, v in record.items()}
         (prs / "repo__1.json").write_text(json.dumps(record))
+        fixtures = tmp / "fixtures"
+        fixtures.mkdir()
+        for name, value in {"board": board or [], "runs": runs or {},
+                            "pr": [MERGED] if pr is None else pr,
+                            "inline": inline or [], "reviews": reviews or [],
+                            "general": general or [],
+                            "ref": REF if ref is None else ref}.items():
+            (fixtures / f"{name}.json").write_text(json.dumps(value))
         calls = tmp / "calls"
         calls.touch()
         run = subprocess.run(
@@ -66,20 +138,110 @@ def run_watch():
                 "HOME": str(tmp),
                 "XDG_STATE_HOME": str(tmp / "state"),
                 "CALLS": str(calls),
+                "FIXTURES": str(fixtures),
             },
             capture_output=True,
             text=True,
         )
-        return run, calls.read_text().splitlines(), (prs / "closed/repo__1.json").exists()
+        bodies = {p.name: p.read_text() for p in fixtures.glob("body_*")}
+        return run, calls.read_text().splitlines(), (prs / "closed/repo__1.json").exists(), bodies
 
 
 class PrWatch(unittest.TestCase):
     def test_merged_pr_gets_a_card_that_is_not_started(self):
-        run, calls, closed = run_watch()
+        run, calls, closed, _ = run_watch()
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertTrue(closed)
         self.assertEqual(len([c for c in calls if c.startswith("kanban create Retro:")]), 1, calls)
         self.assertEqual([c for c in calls if "dispatch" in c], [])
+
+    def test_merged_pr_retires_round_cards_in_every_open_status(self):
+        """PR #50/#51/#52: the merge branch only archived unstarted
+        todo/ready/blocked cards, so a running card (PR #50's run 952) and a
+        paused one (PR #52's t_4c28b549, scheduled) stayed open against the
+        merged pull request. Every open status must be retired, and the retro
+        must salvage from the retired cards, not from an empty list."""
+        record = {"repo": "owner/repo", "number": 1, "url": "https://example.invalid/1",
+                  "card": "t_old", "pushed": 0,
+                  "followups": ["t_run", "t_sched", "t_blk", "t_todo", "t_done", "t_arch"]}
+        board = [{"id": "t_run", "status": "running"},
+                 {"id": "t_sched", "status": "scheduled"},
+                 {"id": "t_blk", "status": "blocked"},
+                 {"id": "t_todo", "status": "todo"},
+                 {"id": "t_done", "status": "done"},
+                 {"id": "t_arch", "status": "archived"}]
+        run, calls, closed, bodies = run_watch(record=record, board=board,
+                                               runs={"t_run": 1, "t_blk": 2})
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertTrue(closed)
+        archived = [c.split()[2] for c in calls if c.startswith("kanban archive ")]
+        self.assertEqual(archived, ["t_run", "t_sched", "t_blk", "t_todo"], calls)
+        # A running card is reclaimed first so its worker stops before the
+        # archive ends its run (matching the cancelled-without-merge branch).
+        reclaim_i = next((i for i, c in enumerate(calls) if c.startswith("kanban reclaim ")), None)
+        archive_i = next((i for i, c in enumerate(calls) if c.startswith("kanban archive ")), None)
+        self.assertIsNotNone(reclaim_i, calls)
+        self.assertLess(reclaim_i, archive_i)
+        # The comment on a card that never ran says so; the comment on one
+        # that did run points at its result and commits.
+        commented = {c.split()[2]: c for c in calls if c.startswith("kanban comment ")}
+        self.assertIn("merged before this card ran", commented["t_todo"])
+        self.assertIn("merged before this card finished", commented["t_run"])
+        # The retro salvages from the retired cards.
+        creates = [c for c in calls if c.startswith("kanban create ")]
+        self.assertEqual(len(creates), 1, calls)
+        self.assertTrue(creates[0].startswith("kanban create Retro:"))
+        for tid in ("t_run", "t_sched", "t_blk", "t_todo"):
+            self.assertIn(tid, bodies["body_1"])
+        self.assertIn("retired", bodies["body_1"])
+
+    def test_round_not_opened_for_pr_merged_mid_run(self):
+        """The state read at the top of the loop is minutes old by the time a
+        round is about to open; it is re-checked, and a pull request merged
+        in that window gets no round at all (the next pass retires and
+        retros). The fake serves the pull request endpoint twice: open
+        first, closed second."""
+        record = {"repo": "owner/repo", "number": 1, "url": "https://example.invalid/1",
+                  "card": "t_old", "pushed": 0, "handled": [], "rounds": 0,
+                  "repo_path": "@REPO@", "branch": "hermes/x"}
+        inline = [{"id": 1, "user": {"login": REVIEWERS[0]}, "path": "a.nix",
+                   "body": "Please fix this.", "created_at": "2026-01-01T00:00:00Z",
+                   "html_url": "https://example.invalid/1#issuecomment-1"}]
+        run, calls, closed, _ = run_watch(record=record, board=[], pr=[OPEN, MERGED],
+                                          inline=inline)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse(closed)
+        self.assertEqual([c for c in calls if c.startswith("kanban create")], [], calls)
+        self.assertIn("closed before a round could open", run.stdout)
+
+    def test_conflict_card_not_opened_for_pr_merged_mid_run(self):
+        """The conflict branch reads GitHub again after the state check at
+        its top -- the base tip, and the comments when comments_due is
+        consulted -- and the human can merge in that window. The fake serves
+        the pull request endpoint three times: dirty and open, open for the
+        check at the branch's top, closed for the recheck right before the
+        card."""
+        record = {"repo": "owner/repo", "number": 1, "url": "https://example.invalid/1",
+                  "card": "t_old", "pushed": 0, "handled": [], "rounds": 0,
+                  "repo_path": "@REPO@", "branch": "hermes/x"}
+        run, calls, closed, _ = run_watch(record=record, pr=[DIRTY, OPEN, MERGED])
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse(closed)
+        self.assertEqual([c for c in calls if c.startswith("kanban create")], [], calls)
+        self.assertIn("closed before a conflict card could open", run.stdout)
+
+    def test_stuck_conflict_card_not_opened_for_pr_merged_mid_run(self):
+        """The same recheck guards the "needs Tom" conflict card, which opens
+        when the card's clone is gone: the base-tip read before it can span
+        a merge too."""
+        record = {"repo": "owner/repo", "number": 1, "url": "https://example.invalid/1",
+                  "card": "t_old", "pushed": 0, "handled": [], "rounds": 0,
+                  "repo_path": "/nonexistent/clone", "branch": "hermes/x"}
+        run, calls, closed, _ = run_watch(record=record, pr=[DIRTY, OPEN, MERGED])
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertFalse(closed)
+        self.assertEqual([c for c in calls if c.startswith("kanban create")], [], calls)
+        self.assertIn("closed before a conflict card could open", run.stdout)
 
 
 if __name__ == "__main__":

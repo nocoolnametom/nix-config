@@ -654,6 +654,21 @@ let
       EOF
       }
 
+      # The pull request's state right now, or empty when GitHub cannot be
+      # reached. Used to re-check before opening a card: the state read at
+      # the top of the loop is minutes old by then, and the human can merge
+      # in that window. Empty means "unknown", and unknown must not skip a
+      # card (a transient API error is not a merge); only "closed" skips.
+      pr_state_now() {
+        local s
+        s=$(api "$base/pulls/$1" 2>/dev/null | jq -r .state 2>/dev/null) || s=""
+        if [ -z "$s" ] || [ "$s" = null ]; then
+          s=$(api "$base/issues/$1" 2>/dev/null | jq -r .state 2>/dev/null) || s=""
+        fi
+        [ "$s" = null ] && s=""
+        printf '%s' "$s"
+      }
+
       for f in "''${files[@]}"; do
         rec=$(cat "$f")
         slug=$(jq -r .repo <<<"$rec") n=$(jq -r .number <<<"$rec") url=$(jq -r .url <<<"$rec")
@@ -670,9 +685,47 @@ let
         # a minute later, and the retro should get that comment.
         if [ "$(jq -r .state <<<"$pr")" = closed ]; then
           closed_at=$(jq -r '(.closed_at // "1970-01-01T00:00:00Z") | fromdateiso8601' <<<"$pr")
+          merged=false
+          [ "$(jq -r .merged <<<"$pr")" = true ] && merged=true
+          if [ "$merged" = true ]; then
+            # Retire this pull request's round cards as soon as the merge is
+            # seen, not after the grace window: board-advance dispatches a
+            # queued card within minutes, and a card dispatched against a
+            # merged pull request burns a worker run on work that cannot
+            # reach main (PR #50 run 952, PR #51, PR #52: three in three
+            # days, retro t_10242e53). Every open status is retired, not
+            # only the unstarted ones: the kernel's archive ends a running
+            # card's run and stops its worker, and a paused (scheduled) card
+            # would otherwise sit open against the merged pull request
+            # indefinitely. Unpushed commits survive: the kernel keeps a
+            # card's workspace when its commits are not on a remote. The
+            # retro below still waits for the grace, so Tom's closing
+            # comment is on the pull request first; it salvages from the
+            # record's .retired list.
+            for id in $(jq -r '.followups[]?' <<<"$rec"); do
+              status=$(jq -r --arg id "$id" '.[] | select(.id == $id) | .status' <<<"$board")
+              case $status in triage | todo | scheduled | ready | running | blocked | review) ;; *) continue ;; esac
+              runs=$(hermes kanban show "$id" --json 2>/dev/null | jq '.runs // [] | length' 2>/dev/null) || runs=""
+              if [ "$runs" = 0 ]; then
+                hermes kanban comment "$id" "Not needed: $url was merged before this card ran. hermes-pr-watch archived it; the retro card reads it for anything still worth doing." >/dev/null || true
+              else
+                hermes kanban comment "$id" "Not needed: $url was merged before this card finished. hermes-pr-watch archived it; the retro card salvages from its result and any commits it made; anything still a real defect on main becomes a card." >/dev/null || true
+              fi
+              [ "$status" = running ] && { hermes kanban reclaim "$id" --reason "$url merged" >/dev/null || true; }
+              if hermes kanban archive "$id" >/dev/null; then
+                save "$f" --arg id "$id" '.retired += [$id]'
+                echo "$slug#$n: merged, retired follow-up $id ($status)"
+              else
+                echo "$slug#$n: could not archive $id" >&2
+                rc=1
+                continue 2
+              fi
+            done
+            rec=$(cat "$f")
+          fi
           (( $(date +%s) - closed_at >= close_grace )) || continue
           outcome=closed
-          [ "$(jq -r .merged <<<"$pr")" = true ] && outcome=merged
+          [ "$merged" = true ] && outcome=merged
           failed=""
           if [ "$outcome" = closed ]; then
             # Closed without merging is Tom cancelling the project: the work
@@ -704,32 +757,12 @@ let
                 rc=1
               fi
             done
-          else
-            # Merged: this pull request's follow-up cards that never started
-            # are moot (their branch is merged), so they are archived, and the
-            # retro reads them and turns any comment that is still a real
-            # defect on main into a card (as for #43 on 2026-12-20). Anything
-            # that has run (running, or blocked after a run) holds work and is
-            # left alone, as is everything else under the origin card.
-            for id in $(jq -r '.followups[]?' <<<"$rec"); do
-              status=$(jq -r --arg id "$id" '.[] | select(.id == $id) | .status' <<<"$board")
-              case $status in todo | ready | blocked) ;; *) continue ;; esac
-              runs=$(hermes kanban show "$id" --json 2>/dev/null | jq '.runs // [] | length') || continue
-              [ "$runs" = 0 ] || continue
-              hermes kanban comment "$id" "Not needed: $url was merged before this card ran. hermes-pr-watch archived it; the retro card reads it for anything still worth doing." >/dev/null || true
-              if hermes kanban archive "$id" >/dev/null; then
-                failed+="$id "
-                echo "$slug#$n: merged, archived unstarted follow-up $id ($status)"
-              else
-                echo "$slug#$n: could not archive $id" >&2
-                rc=1
-              fi
-            done
           fi
           if [ -n "$retro" ]; then
             why=""
-            if [ "$outcome" = merged ] && [ -n "$failed" ]; then
-              why="Merged before these follow-up cards ran, so they were archived unrun: $failed. Their bodies hold review comments no card addressed. Read each with kanban_show; for every comment that is still a real defect on main, create one card for it, blocked, routed with the model-routing skill, and name it in your result (Tom decides whether to run it). Leave the comments that no longer apply."
+            retired=$(jq -r '(.retired // []) | join(" ")' <<<"$rec")
+            if [ "$outcome" = merged ] && [ -n "$retired" ]; then
+              why="Merged before these follow-up cards could finish, so they were retired: $retired. A comment naming the merge is on each. Read each with kanban_show, its result and any commits it made included; for every review comment on it that is still a real defect on main, create one card for it, blocked, routed with the model-routing skill, and name it in your result (Tom decides whether to run it). Leave the comments that no longer apply."
             fi
             if [ "$outcome" = closed ]; then
               st=0
@@ -770,6 +803,14 @@ let
         # GitHub works mergeability out in the background; until then the
         # state is "unknown", and the next run looks again.
         if [ "$(jq -r '.mergeable_state // empty' <<<"$pr")" = dirty ]; then
+          # The mergeable_state above is as stale as the rest of this run's
+          # reads, and the human can merge in the window: a conflict card
+          # for a merged pull request asks for a rebase of a branch nothing
+          # will take. Check the state again before doing any of this work.
+          if [ "$(pr_state_now "$n")" = closed ]; then
+            echo "$slug#$n: closed before a conflict card could open; skipping it"
+            continue
+          fi
           repo_path=$(jq -r .repo_path <<<"$rec") branch=$(jq -r .branch <<<"$rec")
           repo_path=$(branch_checkout "$repo_path" "$branch")
           base_ref=$(jq -r .base.ref <<<"$pr") title=$(jq -r .title <<<"$pr")
@@ -787,6 +828,12 @@ let
           if [ "$round" -gt "$max_rounds" ] || [ ! -d "$repo_path" ]; then
             why="it conflicts with $base_ref again after $max_rounds merge rounds"
             [ -d "$repo_path" ] || why="it conflicts with $base_ref and the card's clone $repo_path is gone"
+            # The base-tip read above took a GitHub request, and the human
+            # can merge in that window: recheck right before the card.
+            if [ "$(pr_state_now "$n")" = closed ]; then
+              echo "$slug#$n: closed before a conflict card could open; skipping it"
+              continue
+            fi
             id=$(card "PR $slug#$n needs Tom: $why" "$profile" "pr-$slug-$n-conflict-stuck-''${tip:0:12}" --initial-status blocked <<EOF
       Pull request $url (branch $branch, from card $origin_card): $why ($base_ref is at ''${tip:0:8}). Not handed to a worker; Tom decides whether to merge $base_ref into it by hand, close it, or start it again from $base_ref.
       EOF
@@ -810,6 +857,13 @@ let
 
       $listing"
           fi
+          # The base-tip read and comments_due above each took GitHub
+          # requests, and the human can merge in that window: recheck right
+          # before the card.
+          if [ "$(pr_state_now "$n")" = closed ]; then
+            echo "$slug#$n: closed before a conflict card could open; skipping it"
+            continue
+          fi
           id=$(card "$ctitle: $slug#$n (round $round)" "$profile" "pr-$slug-$n-conflict-''${tip:0:12}" --workspace "dir:$repo_path" --priority "$prio" "''${pin[@]}" <<EOF
       Pull request $url ("$title", branch $branch in $repo_path, this card's workspace) no longer merges: commits landed on $base_ref after the branch left it, and they conflict with it. Bring $base_ref in and resolve the conflicts so the pull request still does what it set out to do. Card $origin_card opened it; read that card with kanban_show first, to know what the change is for.
 
@@ -831,6 +885,17 @@ let
 
         if comments_due; then :; else
           [ $? -eq 2 ] && { echo "$slug#$n: could not read its review comments" >&2; rc=1; }
+          continue
+        fi
+        # Check the state again before opening a round: the read at the top
+        # of the loop is minutes old by now (queueing, then the comments and
+        # reviews reads), and the human can merge in that window -- a round
+        # opened for a merged pull request is a round no worker can finish
+        # (PR #50, #51, #52; retro t_10242e53). Fail open: an unreachable
+        # API returns empty, and a transient error is not a merge. The merge
+        # branch above retires any round already open when that happens.
+        if [ "$(pr_state_now "$n")" = closed ]; then
+          echo "$slug#$n: closed before a round could open; skipping the round"
           continue
         fi
         round=$(( $(jq -r '.rounds // 0' <<<"$rec") + 1 ))
