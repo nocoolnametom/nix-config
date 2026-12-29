@@ -718,6 +718,7 @@ let
               else
                 echo "$slug#$n: could not archive $id" >&2
                 rc=1
+                continue 2
               fi
             done
             rec=$(cat "$f")
