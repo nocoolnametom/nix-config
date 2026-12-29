@@ -112,6 +112,17 @@ class ScoutingVideos(unittest.TestCase):
         self.board(*self.video(2))
         self.assert_skips("no review")
 
+    def test_review_may_be_indented_a_little(self):
+        self.reviews.write_text(" - hermes-2: good job!\n")
+        self.board(*self.video(2))
+        self.run_script()
+        self.assertEqual(len(self.calls()), 4)
+
+    def test_example_block_is_not_a_review(self):
+        self.reviews.write_text("    - hermes-2: an example\n")
+        self.board(*self.video(2))
+        self.assert_skips("no review")
+
     def test_missing_reviews_file_waits(self):
         self.reviews.unlink()
         self.board(*self.video(2))

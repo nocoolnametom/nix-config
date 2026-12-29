@@ -42,7 +42,8 @@ if [ "$n" -eq 0 ] || [ "$have" -eq 4 ]; then
 	open=$(jq -r --argjson n "$n" '[.[] | select(.n == $n and .status != "done" and .status != "archived")
 		| "\(.id) (\(.status))"] | join(", ")' <<<"$cards")
 	[ -z "$open" ] || skip "video $n is unfinished: $open"
-	if [ "$n" -gt 0 ] && ! grep -qsE "^- hermes-$n: *[^ ]" "$REVIEWS_FILE"; then
+	# Up to three leading spaces, as Markdown allows; four is an example block.
+	if [ "$n" -gt 0 ] && ! grep -qsE "^ {0,3}- hermes-$n: *[^ ]" "$REVIEWS_FILE"; then
 		skip "video $n has no review in $REVIEWS_FILE"
 	fi
 	n=$((n + 1))
