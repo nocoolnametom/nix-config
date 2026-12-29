@@ -16,6 +16,11 @@ Two stages, each its own process (they share the queue, state_dir/state.db):
               only if the original is unchanged since it was fetched (another program may have
               edited it meanwhile), keeping its mode, then moves it over the original in one step.
 
+The screenplay stage does not pass --series-cast unless [tools] series_cast = true, and picks the
+next book in chapter order within each folder (c02 before c10) so the shared .series-cast
+registry sees earlier chapters first. That registry is pulled and uploaded with the sidecars;
+a book's pull never deletes it, because the next chapter in the same folder still needs it.
+
 Sidecars (see build-cbz-summary's sidecar.py) live beside each book in the library, so they
 travel with it. Here they are kept in a mirror of the library's folders (state_dir/mirror), and
 each stage works on a copy of the book fetched into that mirror, so build-cbz-summary --sidecars
@@ -54,6 +59,7 @@ Config (TOML):
   [tools]
   build_cbz_summary = "build-cbz-summary"
   build_args = ["--write-comicinfo", ...] # screenplay stage
+  series_cast = false                     # true: pass --series-cast
   magiv_args = ["--device", "gpu"]        # magiv stage
   normalize_cbz_tags = "normalize-cbz-tags"   # "" to skip
   vocabulary = "..."
@@ -127,6 +133,59 @@ def sidecar_names(path):
     return [f"{d}/{stem}{ext}" for d, ext in SIDECARS]
 
 
+def chapter_sort_key(path):
+    """Natural path order, so chapter 2 is read before chapter 10 and a subfolder stays
+    where the path puts it (not after every later sibling in the parent)."""
+    parts = re.split(r"(\d+)", path.casefold())
+    return [(int(p) if p.isdigit() else p) for p in parts]
+
+
+def _share_series_cast(state, folder, direction):
+    """Copy series-cast JSON between the batch cache and the book folder.
+
+    Chapters of one author that live in different folders (a sequel volume, or one
+    folder per chapter) otherwise never see each other's registry. The tool still
+    opens only the key for this book's author or series; extra files are ignored.
+    """
+    cache = os.path.join(state, "series-cast")
+    local = os.path.join(folder, ".series-cast")
+    if direction == "in":
+        src, dst = cache, local
+        if not os.path.isdir(src):
+            return
+        os.makedirs(dst, exist_ok=True)
+        for name in os.listdir(src):
+            if name.endswith(".json") and not os.path.exists(os.path.join(dst, name)):
+                shutil.copy(os.path.join(src, name), os.path.join(dst, name))
+    else:
+        if not os.path.isdir(local):
+            return
+        os.makedirs(cache, exist_ok=True)
+        for name in os.listdir(local):
+            if name.endswith(".json"):
+                shutil.copy(os.path.join(local, name), os.path.join(cache, name))
+
+
+def next_book(rows):
+    """The earliest chapter among pending rows of (path, attempts)."""
+    return min(rows, key=lambda row: chapter_sort_key(row[0])) if rows else None
+
+
+def _series_local_wins(local_path, remote_bytes):
+    """Keep a mirror registry that is at least as new as the library's copy.
+
+    Crop files the mirror already has are kept: a dry run has not uploaded them, and
+    replacing one would drop a chapter the next book still needs."""
+    if not local_path.endswith(".json"):
+        return True
+    try:
+        local = json.loads(open(local_path).read())
+        remote = json.loads(remote_bytes.decode())
+    except (OSError, ValueError):
+        return True
+    return (local.get("date") or "") >= (remote.get("date") or "")
+
+
 class Remote:
     def __init__(self, cfg, state_dir):
         self.target = cfg["ssh"]
@@ -197,8 +256,13 @@ class Remote:
     def sidecars(self, path):
         """{name: bytes} of the book's sidecar files that exist in the library."""
         names = " ".join(shlex.quote(n) for n in sidecar_names(path))
+        # .series-cast is shared by every chapter in the folder. Include it so a later
+        # machine can continue the registry; missing directory is not an error.
         script = (f"cd {shlex.quote(os.path.dirname(path))} || exit 0; set --; "
                   f"for f in {names}; do [ -f \"$f\" ] && set -- \"$@\" \"$f\"; done; "
+                  "if [ -d .series-cast ]; then "
+                  "while IFS= read -r f; do set -- \"$@\" \"$f\"; done "
+                  "< <(find .series-cast -type f ! -name '*.tmp' ! -name '.*'); fi; "
                   "[ $# -eq 0 ] || exec tar -cf - -- \"$@\"")
         out = self.run(script).stdout
         if not out:
@@ -214,8 +278,12 @@ class Remote:
         target = os.path.join(folder, name)
         d = os.path.dirname(target)
         tmp = shlex.quote(os.path.join(d, "." + os.path.basename(target) + ".cbz-summary-batch"))
-        script = (f"set -e; d={shlex.quote(d)}; tmp={tmp}; "
-                  f"if [ ! -d \"$d\" ]; then mkdir -- \"$d\"; chmod --reference={shlex.quote(folder)} -- \"$d\"; fi; "
+        # mkdir only creates the last level, so .series-cast/crops/<key>/ fails when crops/ is new.
+        # An array, not a word-split string: a series key can contain spaces.
+        script = (f"set -e; d={shlex.quote(d)}; tmp={tmp}; book={shlex.quote(folder)}; "
+                  f"rest=$d; chain=(); "
+                  f"while [ ! -d \"$rest\" ]; do chain=(\"$rest\" \"${{chain[@]}}\"); rest=$(dirname \"$rest\"); done; "
+                  f"for one in \"${{chain[@]}}\"; do mkdir -- \"$one\"; chmod --reference=\"$book\" -- \"$one\"; done; "
                   f"trap 'rm -f \"$tmp\"' EXIT; cat > \"$tmp\"; "
                   f"[ \"$(stat -c %s \"$tmp\")\" = {len(data)} ] || exit 4; "
                   f"chmod --reference={shlex.quote(path)} \"$tmp\"; mv -f \"$tmp\" {shlex.quote(target)}; trap - EXIT")
@@ -363,7 +431,57 @@ class Mirror:
                         f.write(theirs[name])
             elif name not in theirs and not keep and name in mine:
                 os.remove(p)
+        self._pull_series_cast(path, theirs)
         return theirs
+
+    def _local_series_cast(self, path):
+        """{.series-cast relative path: bytes} already in the mirror for this book's folder."""
+        folder = os.path.dirname(self.book(path))
+        root = os.path.join(folder, ".series-cast")
+        out = {}
+        if not os.path.isdir(root):
+            return out
+        for dirpath, _, files in os.walk(root):
+            for name in files:
+                if name.endswith(".tmp") or name.startswith("."):
+                    continue
+                full = os.path.join(dirpath, name)
+                with open(full, "rb") as f:
+                    out[os.path.relpath(full, folder)] = f.read()
+        return out
+
+    def _pending_uploads(self, path):
+        """Screenplays an earlier chapter's backfill rewrote, so this push uploads them too."""
+        folder = os.path.dirname(self.book(path))
+        note = os.path.join(folder, ".series-cast", "pending-uploads.txt")
+        out = {}
+        if not os.path.isfile(note):
+            return out
+        for rel in open(note):
+            rel = rel.strip()
+            full = os.path.join(folder, rel)
+            if rel and os.path.isfile(full) and not rel.endswith(".txt"):
+                with open(full, "rb") as f:
+                    out[rel] = f.read()
+        return out
+
+    def _pull_series_cast(self, path, theirs):
+        """Copy a remote registry in only when the mirror does not already have a newer one.
+
+        Never delete the local registry because this book’s remote listing lacks it: the
+        previous chapter in the same folder may have just written it, and a dry run has
+        not uploaded it yet."""
+        folder = os.path.dirname(self.book(path))
+        for name, data in theirs.items():
+            if not name.startswith(".series-cast/"):
+                continue
+            dest = os.path.join(folder, name)
+            if os.path.isfile(dest) and _series_local_wins(dest, data):
+                continue
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            if not os.path.isfile(dest) or open(dest, "rb").read() != data:
+                with open(dest, "wb") as f:
+                    f.write(data)
 
     def push(self, path, theirs=None):
         """Make the library's sidecars for the book match this mirror (with sidecars = "write";
@@ -371,8 +489,12 @@ class Mirror:
         if theirs is None:
             theirs = self.remote.sidecars(path)
         mine = self.local(path)
+        mine.update(self._local_series_cast(path))
+        mine.update(self._pending_uploads(path))
         changes = [("put", n, len(d)) for n, d in mine.items() if theirs.get(n) != d]
-        changes += [("delete", n, 0) for n in theirs if n not in mine]
+        # A shared registry is not removed because one book’s listing does not name a file.
+        changes += [("delete", n, 0) for n in theirs
+                    if n not in mine and not n.startswith(".series-cast/")]
         if changes and self.upload:
             for action, name, _ in changes:
                 if action == "put":
@@ -499,9 +621,15 @@ def process(db, remote, mirror, cfg, path):
                                capture_output=True, text=True, env=env)
             if r.returncode:
                 return "error", f"normalize-cbz-tags: {r.stderr.strip()[-500:]}"
-        r = run_tool([tools.get("build_cbz_summary", "build-cbz-summary"), "-i", local, "--sidecars",
-                      "-o", os.path.join(books, "screenplay.md"), "--json", jpath]
-                     + list(tools.get("build_args") or []), env)
+        _share_series_cast(state, os.path.dirname(local), "in")
+        cmd = [tools.get("build_cbz_summary", "build-cbz-summary"), "-i", local, "--sidecars",
+               "-o", os.path.join(books, "screenplay.md"), "--json", jpath]
+        cmd += list(tools.get("build_args") or [])
+        if tools.get("series_cast", False) and "--series-cast" not in cmd:
+            cmd.append("--series-cast")
+        r = run_tool(cmd, env)
+        if not r.returncode or r.returncode == EXIT_FLAGGED:
+            _share_series_cast(state, os.path.dirname(local), "out")
         flagged = r.returncode == EXIT_FLAGGED
         if r.returncode and not flagged:
             return failure(r)
@@ -657,8 +785,9 @@ def main(argv=None):
     min_gpu = float(batch.get("min_free_gpu_gib") or 0) if a.stage == "magiv" else 0
     count = 0
     while not limit or count < limit:
-        row = db.execute(f"SELECT path, {attempts_col} FROM books WHERE {col} IN ({','.join('?' * len(todo))})"
-                         f"{extra} ORDER BY path LIMIT 1", todo).fetchone()
+        rows = db.execute(f"SELECT path, {attempts_col} FROM books WHERE {col} IN ({','.join('?' * len(todo))})"
+                          f"{extra}", todo).fetchall()
+        row = next_book(rows)
         if not row:
             log("queue empty")
             break

@@ -8,3 +8,7 @@ result
 *.pyc
 docs/migration-26.05
 .worktrees
+delete_me
+.env.example
+*.env
+.xgrok

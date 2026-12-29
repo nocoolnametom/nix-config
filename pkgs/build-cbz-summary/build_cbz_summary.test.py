@@ -174,10 +174,10 @@ def main():
     # A saved page whose label is none of the book's (an older version cut labels at the first space)
     # is dropped on resume, not kept as a fourth page.
     with open(os.path.join(work, "pages.raw.jsonl"), "a") as f:
-        f.write(json.dumps({"page": "[Aoba", "kind": "Q", "panels": []}) + "\n")
+        f.write(json.dumps({"page": "[Example", "kind": "Q", "panels": []}) + "\n")
     build_cbz_summary.main(["-i", book, "--config", cfg, "--magi", magi, "-o", f"{out}/again.md"])
     pages = [json.loads(ln)["page"] for ln in open(os.path.join(work, "pages.jsonl"))]
-    assert len(pages) == 3 and "[Aoba" not in pages, pages
+    assert len(pages) == 3 and "[Example" not in pages, pages
     # A page the model leaves out of its answer is sent again, and the book keeps its page order
     # (it used to be dropped: the screenplay skipped it).
     LEAVE_OUT.add("001")

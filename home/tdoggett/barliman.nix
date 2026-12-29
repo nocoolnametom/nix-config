@@ -15,6 +15,7 @@
     common/optional/sops.nix
     common/optional/git.nix
     common/optional/jj.nix
+    common/optional/public-repo-guard.nix
     common/optional/devenv.nix
     common/optional/notification-leds.nix
     common/optional/smolcoder.nix

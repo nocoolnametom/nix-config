@@ -4,7 +4,7 @@
 # Fails on:
 #   1. RFC 1918 IPv4 host addresses (10/8, 172.16/12, 192.168/16) in the
 #      given text files, unless the file:line combination is allow-listed.
-#   2. Any literal from the local forbidden-strings file (one literal per
+#   2. Any literal, in any case, from the local forbidden-strings file (one per
 #      line). The file lives OUTSIDE the repo, because the repo is public
 #      and must never contain those strings.
 #
@@ -23,7 +23,8 @@
 #   NO_IDENTIFYING_VALUES_ALLOW     allow-list file (default: next to this script)
 #   NO_IDENTIFYING_VALUES_FORBIDDEN forbidden-strings file (default:
 #     ${XDG_CONFIG_HOME:-$HOME/.config}/nix-config/forbidden-strings;
-#     the check is skipped with a note when the file is absent)
+#     written by home/tdoggett/common/optional/public-repo-guard.nix; the check
+#     is skipped with a note when the file is absent)
 
 set -u
 
@@ -163,22 +164,21 @@ while IFS= read -r f; do
 	done <<<"$hits"
 done <<<"$files"
 
-# Local forbidden strings (never printed, only file:line).
+# Local forbidden strings, ignoring case (never printed, only file:line). One
+# grep for all strings and files: one per pair takes minutes with a real list.
 if [ -f "$forbidden" ]; then
-	literals=$(grep -vE '^[[:space:]]*(#|$)' -- "$forbidden" 2>/dev/null || true)
-	while IFS= read -r lit; do
-		[ -n "$lit" ] || continue
-		while IFS= read -r f; do
-			[ -n "$f" ] || continue
-			[ -f "$f" ] || continue
-			hits=$(grep -nF -- "$lit" "$f" 2>/dev/null || true)
-			[ -n "$hits" ] || continue
-			while IFS= read -r hit; do
-				rc=1
-				printf '%s:%s: forbidden string (local list; value not printed)\n' "$f" "${hit%%:*}"
-			done <<<"$hits"
-		done <<<"$files"
-	done <<<"$literals"
+	literals=$(sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//; /^(#|$)/d' -- "$forbidden")
+	present=()
+	while IFS= read -r f; do
+		[ -n "$f" ] && [ -f "$f" ] && present+=("$f")
+	done <<<"$files"
+	if [ -n "$literals" ] && [ "${#present[@]}" -gt 0 ]; then
+		# -Z ends the file name with a NUL, so a ":" in it can't confuse the split.
+		while IFS= read -r -d '' f && IFS= read -r hit; do
+			rc=1
+			printf '%s:%s: forbidden string (local list; value not printed)\n' "$f" "${hit%%:*}"
+		done < <(grep -nHIiFZ -f <(printf '%s\n' "$literals") -- "${present[@]}")
+	fi
 else
 	printf 'no-identifying-values: skipped forbidden-strings check (%s not found)\n' "$forbidden" >&2
 fi

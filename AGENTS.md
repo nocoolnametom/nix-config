@@ -37,9 +37,25 @@ Tool-specific notes live in that tool's own file (e.g. `CLAUDE.md`).
   or similar identifiers literally: use `configVars.domain`, `configVars.homeDomain`,
   `configVars.networking.*` and friends (they come from the private `nix-secrets` input), and placeholders
   like `<domain>` in comments. The LAN-only `homeLanDomain` in `vars/` is the exception.
-- **Neutral wording** for the owner's restricted content: the `datadat` tier is "limited-access"; `media`
-  is the general-access group. Packages and third-party service modules describe their software neutrally,
-  as if written for upstream nixpkgs.
+- **Keep the repo publicly appropriate.** Anyone can read it, so everything in it (code, comments, docs,
+  test data, prompts, file names, commit messages, PR text) must be fit for a general audience.
+  - **Private content goes in a private input, never here.** Prompts, tag rules, word lists and content-check
+    criteria that describe explicit or age-related material live in `nix-secrets` (for example
+    `assets/manga-prompts.json`); model and LoRA specifics live in `my-sd-models`. Public code only exposes a
+    neutral option and reads the value; if the value is required, fail when it is missing. If the private side
+    needs a change, say exactly what to add and let the owner add it.
+  - **Invent all sample data.** Never copy titles, artists, character names, tags, dialogue, summaries or file
+    names from the owner's library or from a real run into tests, examples, prompts or comments, even when they
+    look harmless. Use made-up ones ("Example Author", "Tea Shop", "Yamada Hanako").
+  - **Neutral wording** for the owner's restricted content: the `datadat` tier is "limited-access"; `media`
+    is the general-access group; a book the content check stops is "flagged". Packages and third-party
+    service modules describe their software neutrally, as if written for upstream nixpkgs. Naming the
+    software or a model is fine.
+  - **Keep working files out of commits.** Real books, names and run output may live in the checkout only in a folder that source control ignores, such as delete_me/. Add the ignore rule before the files, to prevent storage in possible snapshots.
+  - Before handing on a change, read the whole diff for this. The lint hook only catches LAN IPs and the
+    strings in `nix-secrets`' `publicRepo.forbiddenStrings` (Home Manager writes them to
+    `~/.config/nix-config/forbidden-strings`); never write those strings here. When it reports a line, reword
+    the line. If a listed string is legitimate, ask the owner.
 - **Never create or edit secrets.** If a change needs a secret, name the sops key and any constraints on its
   value; the owner adds it by hand.
 

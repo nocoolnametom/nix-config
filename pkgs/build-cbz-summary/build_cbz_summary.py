@@ -60,6 +60,11 @@ summary, tag answers and content check; it restores a missing work folder, so --
 .screenplay/BOOK.md (--no-sidecar-markdown skips it). --magi-only runs just the detector:
 with --sidecars, a first pass over a library can do Magiv3 on a GPU and a second the model.
 A book the content check flags loses its sidecar files. manga-photo reads them too.
+--series-cast keeps a shared cast and plot-thread registry in .series-cast/ beside the
+folder (see series_cast.py). Later chapters are shown reference crops of people already
+seen, so someone who is not named on these pages can still be recognized, and each finished
+chapter merges back onto stable series IDs. Run chapters of one series in order. Magiv3
+boxes are required for the crop match; without them only printed names carry across.
 
 Settings come from /etc/build-cbz-summary/config.toml, then
 ~/.config/build-cbz-summary/config.toml, then each --config FILE, then the flags:
@@ -101,10 +106,11 @@ sys.path.insert(0, HERE)
 import comicinfo  # noqa: E402
 import guard  # noqa: E402
 import screenplay  # noqa: E402
+import series_cast  # noqa: E402
 import sidecar  # noqa: E402
 import tags  # noqa: E402
 
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 
 # Overridable so tests never read the host's config.
 SYSTEM_CONFIG = os.environ.get("BUILD_CBZ_SUMMARY_SYSTEM_CONFIG", "/etc/build-cbz-summary/config.toml")
@@ -147,7 +153,7 @@ def parse_args(argv):
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog="See the top of build_cbz_summary.py for the config file format.")
     io_ = ap.add_argument_group("input and output")
-    io_.add_argument("-i", "--input", required=True, help="the CBZ to read")
+    io_.add_argument("-i", "--input", help="the CBZ to read")
     io_.add_argument("-o", "--output", help="screenplay + summary, Markdown (default: the book's name with .md)")
     io_.add_argument("--cast", help="also write the cast list (Markdown) here")
     io_.add_argument("--summary", help="also write the story summary alone (Markdown) here")
@@ -157,6 +163,17 @@ def parse_args(argv):
                           ".screenplay/, and reuse them (see sidecar.py)")
     io_.add_argument("--no-sidecar-markdown", action="store_true",
                      help="with --sidecars, skip the readable .screenplay/BOOK.md")
+    io_.add_argument("--series-cast", action="store_true",
+                     help="seed the vision pass from .series-cast/ (earlier chapters) and merge this "
+                          "book's cast/plot back into that registry after a finished run")
+    io_.add_argument("--series-cast-rebuild", metavar="FOLDER",
+                     help="build .series-cast/ from FOLDER's existing .screenplay files and exit")
+    io_.add_argument("--series-cast-repair", metavar="FOLDER",
+                     help="print name changes for FOLDER's .screenplay files and exit (writes nothing)")
+    io_.add_argument("--series-cast-repair-write", action="store_true",
+                     help="with --series-cast-repair, write those changes (dry-run is the default)")
+    io_.add_argument("--series-cast-compare", metavar="FOLDER",
+                     help="print crop-comparison pairs for FOLDER and exit; does not write links")
     io_.add_argument("--work", help="work folder (default: ~/.cache/build-cbz-summary/<book>-<hash>)")
     io_.add_argument("--fresh", action="store_true", help="discard earlier work for this book and start over")
     io_.add_argument("--discard-work", action="store_true",
@@ -307,9 +324,106 @@ def screenplay_argv(a, cfg, work, magi_path):
         argv += ["--limit", str(a.limit)]
     if a.thinking:
         argv += ["--thinking", a.thinking]
+    if a.series_cast and not a.summary_only:
+        path, _, _ = series_registry(a)
+        if os.path.isfile(path):
+            argv += ["--prior-cast", path]
     if not a.summary_only and os.path.exists(os.path.join(work, "pages.raw.jsonl")):
         argv.append("--resume")
     return argv
+
+
+def series_registry(a):
+    """(json path, key, display name) for this book's series, from ComicInfo or its folder."""
+    cached = getattr(a, "_series_registry", None)
+    if cached:
+        return cached
+    fields = comicinfo.current(comicinfo.read(a.input))
+    key, display = series_cast.series_key_from_fields(fields, a.input)
+    a._series_registry = (series_cast.paths(a.input, key), key, display)
+    return a._series_registry
+
+
+def commit_series_cast(a, work, summary, named):
+    """Merge this finished chapter into .series-cast/ and stamp series IDs onto its pages.
+
+    A partial --limit run is not committed: it has not seen the whole chapter. The screenplay
+    already applied names for people matched to earlier chapters; this adds IDs for people
+    who are new in this chapter and records crops for the next one."""
+    path, key, display = series_registry(a)
+    fields = comicinfo.current(comicinfo.read(a.input))
+    doc = series_cast.load(path) or series_cast.empty(display, key)
+    blob = {}
+    link_path = os.path.join(work, "series_links.json")
+    had_record = os.path.isfile(link_path)
+    if had_record:
+        with open(link_path) as f:
+            blob = json.load(f)
+    raw = summary.get("raw_cast") or summary.get("cast") or {}
+    chapter_cast = {}
+    for cid, person in raw.items():
+        chapter_cast[cid] = dict(person)
+        named_person = (summary.get("cast") or {}).get(cid) or {}
+        if named_person.get("name"):
+            chapter_cast[cid]["name"] = named_person["name"]
+        elif person.get("name"):
+            chapter_cast[cid]["name"] = person["name"]
+    lines = screenplay.line_counts(named)
+    synopsis = ((summary.get("index") or {}).get("synopsis") or "").strip()
+    source = os.path.basename(a.input)
+    if had_record:
+        links_in = dict(blob.get("links") or {})
+        for row in blob.get("conflicts") or []:
+            if str(row.get("reason") or "").startswith("review:") and row.get("chapter_id") in chapter_cast:
+                chapter_cast[row["chapter_id"]] = dict(chapter_cast[row["chapter_id"]], name=None)
+                links_in.pop(row["chapter_id"], None)
+    else:
+        # A restored work folder has no series_links.json. Reuse the IDs already stored
+        # rather than minting a second person for the same chapter.
+        links_in = {}
+        for book in doc.get("books") or []:
+            if book.get("source") == source:
+                links_in = dict(book.get("linked") or {})
+        for cid, person in chapter_cast.items():
+            if person.get("series_id") and cid not in links_in:
+                links_in[cid] = person["series_id"]
+    crop_files = {cid: [os.path.join(work, rel) for rel in rels]
+                  for cid, rels in (blob.get("crops") or {}).items()}
+    doc, links = series_cast.update(
+        doc, chapter_cast, lines=lines, source=source,
+        links=links_in, plot=synopsis, crop_sigs=blob.get("sigs"),
+        crop_files=crop_files, crop_dir=os.path.dirname(path), tool=f"build-cbz-summary {VERSION}",
+        evidence=blob.get("evidence"), series_name=display, carry_plot=series_cast.is_manga(fields))
+    series_cast.save(path, doc)
+    filled = series_cast.backfill_saved(os.path.dirname(os.path.abspath(a.input)), doc, key=key)
+    if filled:
+        print(f"series cast: named that person in {filled} earlier screenplay(s)", file=sys.stderr)
+    named = series_cast.stamp_pages(named, links)
+    cast = summary.get("cast") or {}
+    by_id = {p["id"]: p for p in doc.get("characters") or []}
+    for cid, person in cast.items():
+        sid = links.get(cid)
+        if not sid:
+            continue
+        person["series_id"] = sid
+        known = by_id.get(sid) or {}
+        if known.get("name") and not person.get("name"):
+            person["name"] = known["name"]
+        raw_person = (summary.get("raw_cast") or {}).get(cid)
+        if isinstance(raw_person, dict):
+            raw_person["series_id"] = sid
+            if person.get("name") and not raw_person.get("name"):
+                raw_person["name"] = person["name"]
+    with open(os.path.join(work, "pages.jsonl"), "w") as f:
+        for page in named:
+            f.write(json.dumps(page, ensure_ascii=False) + "\n")
+    json.dump(summary, open(os.path.join(work, "summary.json"), "w"), indent=2, ensure_ascii=False)
+    if not summary.get("index_error"):
+        with open(os.path.join(work, "screenplay.md"), "w") as f:
+            f.write(screenplay.markdown(named, summary))
+    print(f"series cast: {path} ({len(doc.get('characters') or [])} people, "
+          f"{len(doc.get('threads') or [])} plot threads)", file=sys.stderr)
+    return named, summary
 
 
 def cast_markdown(summary, named):
@@ -586,8 +700,11 @@ def restore_screenplay(a, work):
     doc = sidecar.load(path, sidecar.SCREENPLAY_FORMAT, a.book_key)
     if not doc:
         return False
-    summary = {k: v for k, v in doc.items() if k != "pages" and k not in sidecar.SCREENPLAY_META}
-    summary["cast"] = doc.get("raw_cast") or {}
+    summary = {k: v for k, v in doc.items()
+               if k != "pages" and (k == "raw_cast" or k not in sidecar.SCREENPLAY_META)}
+    # raw_cast stays where the sidecar had it, so summary.json matches the run that wrote it.
+    summary["raw_cast"] = doc.get("raw_cast") or doc.get("cast") or {}
+    summary["cast"] = screenplay.display_names([], summary["raw_cast"])[1]
     named = doc["pages"]
     with open(os.path.join(work, "pages.jsonl"), "w") as f:
         for p in named:
@@ -632,7 +749,8 @@ def save_screenplay(a, cfg, work, summary, named, read_pages, change=None):
         magiv = old.get("magiv") if old else None
     doc = dict(summary, cast=screenplay.named_cast(summary.get("cast") or {}), pages=named)
     doc.update(format=sidecar.SCREENPLAY_FORMAT, book_key=a.book_key, tool=f"build-cbz-summary {VERSION}",
-               date=datetime.date.today().isoformat(), magiv=magiv, raw_cast=summary.get("cast") or {},
+               date=datetime.date.today().isoformat(), magiv=magiv,
+               raw_cast=summary.get("raw_cast") or summary.get("cast") or {},
                content_check=_cached(work, "content-check.json"), tag_answers=_cached(work, "tags.json"))
     sidecar.write(p["screenplay"], json.dumps(doc, indent=1, ensure_ascii=False))
     if a.no_sidecar_markdown:
@@ -647,7 +765,27 @@ def save_screenplay(a, cfg, work, summary, named, read_pages, change=None):
 
 def main(argv=None):
     a = parse_args(argv)
-    if not os.path.isfile(a.input):
+    if a.series_cast_repair:
+        folder = os.path.join(a.series_cast_repair, sidecar.SCREENPLAY_DIR)
+        if not os.path.isdir(folder):
+            raise SystemExit(f"no {folder}")
+        for name in sorted(n for n in os.listdir(folder) if n.endswith(".json")):
+            changed = series_cast.repair_screenplay(
+                os.path.join(folder, name), write=a.series_cast_repair_write)
+            print(f"{name}: {changed or 'unchanged'}", file=sys.stderr)
+        if not a.series_cast_repair_write:
+            print("dry-run: nothing written (pass --series-cast-repair-write to write)", file=sys.stderr)
+        return
+    if a.series_cast_compare:
+        series_cast.print_comparisons(a.series_cast_compare, url=a.url, model=a.model, key_file=a.key_file)
+        return
+    if a.series_cast_rebuild:
+        doc = series_cast.rebuild_from_screenplays(a.series_cast_rebuild, tool=f"build-cbz-summary {VERSION}")
+        path = series_cast.paths(os.path.join(a.series_cast_rebuild, "x.cbz"), doc["key"])
+        series_cast.save(path, doc)
+        print(f"series cast: {path} ({len(doc.get('characters') or [])} people)", file=sys.stderr)
+        return
+    if not a.input:
         raise SystemExit(f"not a file: {a.input}")
     if a.mark_flagged:
         set_flagged(a.input, True, a.dry_run)
@@ -708,6 +846,12 @@ def main(argv=None):
         if not (summary.get("index") or {}).get("synopsis"):
             raise SystemExit("the content check needs the story summary: run with --summary-only first")
         check = check_content(a, cfg, work, summary)
+    if a.series_cast and not a.limit and check and check.get("flagged"):
+        path, _, _ = series_registry(a)
+        if series_cast.drop_book(path, os.path.basename(a.input)):
+            print(f"series cast: removed flagged chapter from {path}", file=sys.stderr)
+    elif a.series_cast and not a.limit:
+        named, summary = commit_series_cast(a, work, summary, named)
     if a.output or not reuse:
         with open(os.path.join(work, "screenplay.md")) as f:
             write(a.output or os.path.splitext(a.input)[0] + ".md", f.read())

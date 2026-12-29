@@ -56,9 +56,7 @@
 
     # Styling for Visual Applications
     # Stylix for the stable hosts.
-    # TODO: switch to "github:nix-community/stylix/release-26.11" once that branch exists
-    # (as of 2026-11-30 master still reports release 26.11).
-    stylix.url = "github:nix-community/stylix";
+    stylix.url = "github:nix-community/stylix/release-26.11";
     stylix.inputs.nixpkgs.follows = "nixpkgs";
     # Stylix for the unstable hosts.
     stylix-unstable.url = "github:nix-community/stylix";

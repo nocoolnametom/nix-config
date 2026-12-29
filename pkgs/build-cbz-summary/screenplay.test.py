@@ -16,19 +16,19 @@ import screenplay  # noqa: E402
 # ---------- compact answer parser ----------
 ans = """```
 =PAGE 07 story
-CHAPTER The Price of Life
+CHAPTER The First Day
 PEOPLE A=C1 B=C2
 PANEL kitchen, morning | C1 C2
 C1 holds up a jar
 while C2 coughs.
-T1 C1 shout: THIS IS SO YUMMY, CHIYO!
+T1 C1 shout: THIS IS SO YUMMY, HANAKO!
 T2 C2? speech: ...huh? Wait: what?
 - NARRATION narration: Later that day
 SFX ゴホッ (goho: cough) / THUD
 T3 SFX: Squeeze
 T4 NARRATION sfx: Twitch
-NAME addressed CHIYO who=C2 by=C1 | THIS IS SO YUMMY, CHIYO!
-NAME credit Shikkarimono no Takashi-kun who=- by=-
+NAME addressed HANAKO who=C2 by=C1 | THIS IS SO YUMMY, HANAKO!
+NAME credit Example no Taro-kun who=- by=-
 =PAGE 08 credits
 PANEL page text |
 - UNKNOWN sign: END
@@ -37,7 +37,7 @@ PANEL page text |
 ```"""
 d = parse_compact(ans)
 p7, p8 = d["pages"]
-assert p7["page"] == "07" and p7["chapter_title"] == "The Price of Life" and p7["people"] == {"A": "C1", "B": "C2"}
+assert p7["page"] == "07" and p7["chapter_title"] == "The First Day" and p7["people"] == {"A": "C1", "B": "C2"}
 pan = p7["panels"][0]
 assert pan["characters"] == ["C1", "C2"] and pan["description"] == "C1 holds up a jar while C2 coughs.", pan
 assert [x["speaker"] for x in pan["dialogue"]] == ["C1", "C2?", "NARRATION"], pan["dialogue"]
@@ -45,29 +45,29 @@ assert pan["dialogue"][1]["text"] == "...huh? Wait: what?" and pan["dialogue"][2
 assert pan["sfx"] == ["ゴホッ (goho: cough)", "THUD", "Squeeze", "Twitch"], pan["sfx"]
 assert all("Squeeze" not in d["text"] for d in pan["dialogue"])
 ne = p7["name_evidence"]
-assert ne[0] == {"kind": "addressed", "name": "CHIYO", "who": "C2", "speaker": "C1", "quote": "THIS IS SO YUMMY, CHIYO!"}, ne
-assert ne[1]["kind"] == "credit" and ne[1]["name"] == "Shikkarimono no Takashi-kun" and ne[1]["who"] is None
+assert ne[0] == {"kind": "addressed", "name": "HANAKO", "who": "C2", "speaker": "C1", "quote": "THIS IS SO YUMMY, HANAKO!"}, ne
+assert ne[1]["kind"] == "credit" and ne[1]["name"] == "Example no Taro-kun" and ne[1]["who"] is None
 assert p8["kind"] == "credits" and p8["panels"][0]["dialogue"][0]["text"] == "END"
 assert d["cast_updates"] == [{"id": "C2", "look": "short dark hair, slim", "role": "childhood friend"}]
 assert d["story_so_far"].startswith("C2 pranks")
 # Labels with spaces (most file names) stay whole, and the kind is the last word: the parser used to
-# split on spaces, so "[Aoba Q Madou] ... - 001" was page "[Aoba" of kind "Q".
-d = parse_compact("""=PAGE [Aoba Q Madou] Joint Practice 1.1 - 001 (x3200) cover
+# split on spaces, so "[Example Q Circle] ... - 001" was page "[Example" of kind "Q".
+d = parse_compact("""=PAGE [Example Q Circle] Sample Book 1.1 - 001 (x3200) cover
 PANEL page text |
-- UNKNOWN sign: Joint Practice
-=PAGE [Aoba Q Madou] Joint Practice 1.1 - 002 (x3200)
+- UNKNOWN sign: Sample Book
+=PAGE [Example Q Circle] Sample Book 1.1 - 002 (x3200)
 PANEL room | C1
 C1 waves.
 =PAGE story
 PANEL room | C1
 C1 sits.""")
 assert [(p["page"], p["kind"]) for p in d["pages"]] == [
-    ("[Aoba Q Madou] Joint Practice 1.1 - 001 (x3200)", "cover"),
-    ("[Aoba Q Madou] Joint Practice 1.1 - 002 (x3200)", "story"), ("?", "story")], d["pages"]
+    ("[Example Q Circle] Sample Book 1.1 - 001 (x3200)", "cover"),
+    ("[Example Q Circle] Sample Book 1.1 - 002 (x3200)", "story"), ("?", "story")], d["pages"]
 # A label the answer garbled takes the label of the page sent in its place; a right one is kept.
-sent = ["[Aoba Q Madou] Joint Practice 1.1 - 001 (x3200)", "[Aoba Q Madou] Joint Practice 1.1 - 002 (x3200)",
-        "[Aoba Q Madou] Joint Practice 1.1 - 003 (x3200)"]
-got = fix_page_labels([{"page": "[Aoba"}, {"page": sent[1]}, {"page": "?"}, {"page": "extra"}], sent)
+sent = ["[Example Q Circle] Sample Book 1.1 - 001 (x3200)", "[Example Q Circle] Sample Book 1.1 - 002 (x3200)",
+        "[Example Q Circle] Sample Book 1.1 - 003 (x3200)"]
+got = fix_page_labels([{"page": "[Example"}, {"page": sent[1]}, {"page": "?"}, {"page": "extra"}], sent)
 assert [p["page"] for p in got] == [sent[0], sent[1], sent[2], "extra"], got
 # A label given twice: with a sent page missing, the second is that page; with more pages than
 # were sent, it is one page split in two and is merged into the first.
@@ -103,13 +103,13 @@ Rain falls on an empty street.""")
 assert d["pages"][0]["panels"][0]["characters"] == [], d["pages"][0]["panels"][0]
 
 # ---------- character names ----------
-c = cluster_names(["EDWARD ELRIC", "ALPHONSE ELRIC", "EDWARD", "ALPHONSE", "ELRIC", "KUKI RISA", "RISA", "KUKI",
-                   "NAGESHI TOMOYA", "TOMO", "ED"])
+c = cluster_names(["EDWARD ELRIC", "ALPHONSE ELRIC", "EDWARD", "ALPHONSE", "ELRIC", "MORI EMI", "EMI", "MORI",
+                   "ENDO TOMOYA", "TOMO", "ED"])
 assert c["EDWARD"] == "EDWARD ELRIC" and c["ALPHONSE"] == "ALPHONSE ELRIC", c
 assert c["EDWARD ELRIC"] != c["ALPHONSE ELRIC"], c
 assert c["ELRIC"] is None, c
-assert c["RISA"] == c["KUKI"] == "KUKI RISA", c
-assert c["TOMO"] == "NAGESHI TOMOYA", c
+assert c["EMI"] == c["MORI"] == "MORI EMI", c
+assert c["TOMO"] == "ENDO TOMOYA", c
 assert name_key("Al-phonse Elric") == "ALPHONSE ELRIC" and name_key("Tomoya-kun") == "TOMOYA", name_key("Tomoya-kun")
 assert name_key("Hanako-neeeee!") == "HANAKO", name_key("Hanako-neeeee!")
 assert name_key("Hanako-nee") == "HANAKO"
@@ -118,15 +118,15 @@ assert name_key("Shiori's") == "SHIORI"
 
 # An author credit filed as self_intro with no speaker must not name C1.
 ev = lambda kind, name, who, by: {"kind": kind, "name": name, "who": who, "speaker": by, "quote": ""}
-pages = [{"page": "01", "name_evidence": [ev("self_intro", "MINAMINO SAZAN", "C1", None),
+pages = [{"page": "01", "name_evidence": [ev("self_intro", "YAMAMOTO JIRO", "C1", None),
                                           ev("addressed", "HANAKO-NEE", "C1", "C2"),
                                           ev("addressed", "TARO", "C2", "C1")]},
          {"page": "03", "name_evidence": [ev("addressed", "HANAKO-NEE", "C1", "C2")]}]
 assigned, _ = resolve_names(pages)
 assert assigned == {"C1": "HANAKO", "C2": "TARO"}, assigned
 # A real self-introduction (the speaker is the person named) keeps its weight.
-assigned, _ = resolve_names([{"page": "01", "name_evidence": [ev("self_intro", "HITAKE", "C1", "C1")]}])
-assert assigned == {"C1": "HITAKE"}, assigned
+assigned, _ = resolve_names([{"page": "01", "name_evidence": [ev("self_intro", "MORI", "C1", "C1")]}])
+assert assigned == {"C1": "MORI"}, assigned
 
 # Resolved names are display-cased, but the original dialogue and evidence remain verbatim.
 old_pages = [{"panels": [{"characters": ["AKIRA", "C2 (short hair)"],
@@ -152,19 +152,19 @@ assert im.getpixel((20, 50)) != (255, 255, 255), "person box not drawn"
 
 # ---------- scrub_ids ----------
 # A synopsis must not show appearance IDs to readers; one rewrite call replaces them.
-cast = {"C1": {"look": "short orange hair, bunny suit"}, "C2": {"name": "KASE", "role": "customer"}}
+cast = {"C1": {"look": "short orange hair, apron"}, "C2": {"name": "MORI", "role": "customer"}}
 asked = []
 def fake(answer):
     def call(prompt, max_tokens, what):
         asked.append(prompt)
         return answer, 1.5
     return call
-text, dt = scrub_ids("C1 serves KASE a drink.", cast, fake({"text": "The bunny girl serves KASE a drink."}))
-assert text == "The bunny girl serves KASE a drink." and dt == 1.5, (text, dt)
-assert "C1: short orange hair, bunny suit" in asked[0], asked[0]
+text, dt = scrub_ids("C1 serves MORI a drink.", cast, fake({"text": "The waitress serves MORI a drink."}))
+assert text == "The waitress serves MORI a drink." and dt == 1.5, (text, dt)
+assert "C1: short orange hair, apron" in asked[0], asked[0]
 # No IDs: no call.
 asked.clear()
-assert scrub_ids("KASE drinks.", cast, fake({"text": "x"})) == ("KASE drinks.", 0.0) and not asked
+assert scrub_ids("MORI drinks.", cast, fake({"text": "x"})) == ("MORI drinks.", 0.0) and not asked
 # A rewrite that still has IDs, or is empty, is not used.
 assert scrub_ids("C1 waves.", cast, fake({"text": "C1 waves happily."}))[0] == "C1 waves."
 assert scrub_ids("C1 waves.", cast, fake({"text": ""}))[0] == "C1 waves."

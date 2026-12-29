@@ -80,7 +80,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "build-cbz-summary";
-  version = "0.7.0";
+  version = "0.8.0";
 
   src = lib.fileset.toSource {
     root = ./.;
@@ -93,7 +93,7 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     mkdir -p $out/${share} $out/bin
-    cp screenplay.py magi.py comicinfo.py tags.py guard.py sidecar.py build_cbz_summary.py $out/${share}/
+    cp screenplay.py magi.py comicinfo.py tags.py guard.py sidecar.py series_cast.py score_cast.py build_cbz_summary.py $out/${share}/
     makeWrapper ${python}/bin/python3 $out/bin/build-cbz-summary \
       --add-flags "-I $out/${share}/build_cbz_summary.py"
     runHook postInstall
@@ -102,11 +102,13 @@ stdenvNoCC.mkDerivation {
   doInstallCheck = true;
   installCheckPhase = ''
     runHook preInstallCheck
-    cp screenplay.test.py comicinfo.test.py tags.test.py guard.test.py build_cbz_summary.test.py $out/${share}/
+    cp screenplay.test.py comicinfo.test.py tags.test.py guard.test.py series_cast.test.py score_cast.test.py build_cbz_summary.test.py $out/${share}/
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/screenplay.test.py
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/comicinfo.test.py
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/tags.test.py
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/guard.test.py
+    HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/series_cast.test.py
+    HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/score_cast.test.py
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/build_cbz_summary.test.py
     rm $out/${share}/*.test.py
     $out/bin/build-cbz-summary --help > /dev/null

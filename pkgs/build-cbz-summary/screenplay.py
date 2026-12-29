@@ -59,13 +59,17 @@ write ONLY an ID (or NARRATION / UNKNOWN). NEVER write a name there, even if
 you know it: names are worked out later from the evidence you report.
 Name evidence: whenever the page shows which person a name belongs to, add a
 name_evidence entry:
-  - name_card: a caption/label printed next to a figure ("Kuki Risa - Idiot").
+  - name_card: a caption, nameplate, or business card naming a visible person
+    ("Mori Emi - Idiot", "Editor / Aoi Sato"). Report it even when nobody is
+    speaking. "who" is the person the card belongs to if they are shown, else null.
   - introduced: a title, caption, narrator or presenter names a visible person
-    ("We'll end with Reporter Hitake's corner!" while she is shown).
-  - self_intro: a person says their own name ("I'm Risa", "The name's Hinata").
-  - addressed: a speaker calls someone by name ("This is so yummy, Chiyo!").
+    ("This is Aoi from the paper!", "We'll end with Reporter Mori's corner!").
+    "who" is the person being presented, never the speaker.
+  - self_intro: a person says their own name ("I'm Emi", "The name's Hinata").
+  - addressed: a speaker calls someone by name ("This is so yummy, Hanako!").
     "who" is the LISTENER being called, never the speaker; also give "speaker".
-  - mentioned: a speaker talks ABOUT someone by name ("the look on Chiyo's
+    A person who says a name is not that person.
+  - mentioned: a speaker talks ABOUT someone by name ("the look on Hanako's
     face"); "who" is the person meant if visible, else null; give "speaker".
   - credit: author/artist/publisher names on title pages. These are NOT
     characters; report them only as credit.
@@ -123,6 +127,7 @@ character. Each text region appears once: never repeat a line. Repeat PANEL bloc
 blocks for every page. After the last page:
 =CAST <ID> | <lasting traits only: hair, face, build, fixed accessories; no clothes> | <role, brief>
    (one line per new person, or when you learn their role)
+=SERIES <ID> <S-id> | <why the reference image matches; omit the line if it does not>
 =STORY <updated running summary of the whole story to this point, by ID, <= 200 words>
 Example:
 =PAGE 07 story
@@ -130,10 +135,10 @@ PEOPLE A=C1 B=C2
 PANEL apartment kitchen, morning | C1 C2
 C1 grins at the counter and holds up a glass jar of bamboo shoots. Across the table C2 doubles over
 coughing, eyes watering, one hand pressed to her mouth.
-T1 C1 shout: THIS IS SO YUMMY, CHIYO!
+T1 C1 shout: THIS IS SO YUMMY, HANAKO!
 T2 C2? speech: ...huh?
 T3 SFX: ゴホッ (goho: cough)
-NAME addressed CHIYO who=C2 by=C1 | THIS IS SO YUMMY, CHIYO!"""
+NAME addressed HANAKO who=C2 by=C1 | THIS IS SO YUMMY, HANAKO!"""
 
 DIALOGUE_TYPES = {"speech", "thought", "narration", "sign", "whisper", "shout"}
 # The speaker is sometimes left out on labels and captions ("T7 sign: ..."): read those as NARRATION.
@@ -198,7 +203,7 @@ def parse_compact(text):
     """Line format (COMPACT_SCHEMA) -> the same dict the JSON schema gives."""
     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
     text = re.sub(r"^```\w*\s*$", "", text, flags=re.M)
-    pages, cast, story = [], [], ""
+    pages, cast, story, series_hints = [], [], "", []
     page = panel = None
     nul = lambda x: None if x in ("-", "", "null", "None") else x
     for raw in text.splitlines():
@@ -220,6 +225,12 @@ def parse_compact(text):
         elif line.startswith("=CAST"):
             f = [x.strip() for x in line[5:].split("|")]
             cast.append({"id": f[0], "look": f[1] if len(f) > 1 else "", "role": f[2] if len(f) > 2 else ""})
+        elif line.startswith("=SERIES"):
+            body, _, why = line[7:].strip().partition("|")
+            bits = body.split()
+            if len(bits) >= 2 and base_id(bits[0]) and re.match(r"S\d+$", bits[1], re.I):
+                series_hints.append({"id": base_id(bits[0]), "series_id": bits[1].upper(),
+                                     "reason": why.strip()})
         elif line.startswith("=STORY"):
             story = line[6:].strip()
         elif page is None:
@@ -262,12 +273,12 @@ def parse_compact(text):
                 panel["description"] = (panel["description"] + " " + line).strip()
     if not pages:
         raise ValueError("no =PAGE lines in the answer")
-    return {"pages": pages, "cast_updates": cast, "story_so_far": story}
+    return {"pages": pages, "cast_updates": cast, "story_so_far": story, "series_hints": series_hints}
 
 
 SUMMARY_SYSTEM = """You write detailed plot summaries of manga from machine-made screenplays.
-The screenplay is your only source. Match the source's register and tone: when adult material
-uses vulgar or slang terms, use natural comparable language rather than clinical euphemisms.
+The screenplay is your only source. Match the source's register and tone: when its wording is
+coarse or slangy, use natural comparable language rather than clinical euphemisms.
 Keep the account clear and factual, without adding details, exaggerating, or forcing slang.
 Use normal capitalization for character names and prose, even when dialogue is in all caps;
 do not put "the" before a person's name. Preserve actual acronyms and the wording and
@@ -305,7 +316,7 @@ TASK: From the summary above, reply with this JSON only:
 {{
   "title_guess": "<if evident>",
   "synopsis": "<the whole story in 150-300 words: the setup, the main developments and how it ends; use the summary's names and descriptions, never IDs such as C3, and never give one character's actions to another>",
-  "cast": [{{"name": "<each named person in the Cast list, as written there>", "role": "<who they are in the story, 2-8 words, e.g. 'bedding saleswoman' or 'her childhood friend'>"}}],
+  "cast": [{{"name": "<each named person in the Cast list, as written there>", "role": "<who they are in the story, 2-8 words, e.g. 'tea saleswoman' or 'her childhood friend'>"}}],
   "chapters": [{{"title": "...", "first_page": "...", "summary": "<2-4 sentences>"}}],
   "themes": ["..."],
   "keywords": ["<searchable terms: places, objects, events, relationships, genre tropes>"]
@@ -540,8 +551,13 @@ def parse_json(text):
     return json.loads(text[start:end + 1])
 
 
-def window_messages(cast, story, last_panel, batch, compact=False):
+def window_messages(cast, story, last_panel, batch, compact=False, prior_cast_block="", prior_images=None):
     ctx = []
+    if prior_cast_block:
+        # Known people from earlier chapters (series_cast.py). Shown on every window so a
+        # character who has been absent, and may not be named on these pages, can still be
+        # matched to a reference crop.
+        ctx.append(prior_cast_block)
     if cast:
         nxt = f"C{max(int(re.sub(r'[^0-9]', '', k) or 0) for k in cast) + 1}"
         ctx.append("Cast so far (match people by these looks; reuse the ID):\n" + "\n".join(
@@ -555,11 +571,17 @@ def window_messages(cast, story, last_panel, batch, compact=False):
     if last_panel:
         ctx.append("Previous panel, for continuity: " + json.dumps(last_panel, ensure_ascii=False))
     labels = ", ".join(str(b["label"]) for b in batch)
+    schema = COMPACT_SCHEMA if compact else PAGE_SCHEMA
+    if compact and not (prior_cast_block or prior_images):
+        schema = "\n".join(line for line in schema.splitlines() if not line.startswith("=SERIES"))
     content = [{"type": "text", "text": "\n\n".join(ctx + [
         f"Transcribe these {len(batch)} page(s), labels in order: {labels}.",
-        COMPACT_SCHEMA if compact else PAGE_SCHEMA])}]
+        schema])}]
     if any(b.get("magi") for b in batch):
         content[0]["text"] += "\n\n" + MAGI_RULES.replace("{sound_effects}", SOUND_EFFECTS)
+    for img in prior_images or []:
+        content.append({"type": "text", "text": img["label"]})
+        content.append({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{img['b64']}"}})
     for b in batch:
         txt = f"Page {b['label']}:"
         if b.get("magi"):
@@ -584,15 +606,65 @@ def base_id(x):
     return m.group(1).upper() if m else None
 
 
+# A job title printed in front of a name is not part of the name: "Ultimate Editor Sato".
+# A role that is part of the name stays: "Doctor Mori", "Professor X". Courtesy titles stay too.
+_JOB_WORDS = {"ULTIMATE", "EDITOR", "CHIEF", "NEWBIE", "VETERAN", "NEWLYWED", "COMIC"}
+_COURTESY_WORDS = {"MISS", "MISTER", "MR", "MRS", "MS"}
+_TITLE_WORDS = _JOB_WORDS | _COURTESY_WORDS
+
+
+def _drop_through_last_job(words):
+    """Drop an employer and job title when a name follows the last job word.
+
+    "Tea Press / Comic Editor Nao" is "Nao". "Comic Editor" alone is left as it is,
+    and a name with no job word ("Doctor Mori") is not touched.
+    """
+    last = -1
+    for i, word in enumerate(words):
+        if word.upper() in _JOB_WORDS:
+            last = i
+    if last >= 0 and last < len(words) - 1:
+        return words[last + 1:]
+    return words
+
+
 def name_key(n):
     n = re.sub(r"[^A-Za-z' -]", "", str(n or "")).strip().upper()
+    n = re.sub(r"\s+", " ", n)
     # Shouted names stretch letters (HANAKO-NEEEE): shorten runs before the honorific check.
     n = re.sub(r"([A-Z])\1{2,}", r"\1\1", n)
     # Possessives and a space left after a broken hyphen (HANAKO- NEE'S).
     n = re.sub(r"-\s+", "-", re.sub(r"'S$", "", n))
     n = re.sub(HONORIFICS, "", n, flags=re.I).strip(" -")
     # Lettering breaks long words across lines: AL-PHONSE, COR-NELLO.
-    return re.sub(r"(?<=[A-Z])-(?=[A-Z])", "", n)
+    # "Ms Mori" and "Captain Mori" are not one name. A job word with a name after it
+    # is not part of the matching name, nor is the employer printed in front of it.
+    n = re.sub(r"(?<=[A-Z])-(?=[A-Z])", "", n)
+    return " ".join(_drop_through_last_job(n.split()))
+
+
+# Honorifics only when marked off from the name. A bare "Kichi" or "Monee" is the whole name.
+_DISPLAY_HONORIFIC = re.compile(
+    r"[-\s](?:kun|chan|san|sama|senpai|sensei|nee|nii|neesan|niisan|chi|tan)$", re.I)
+
+
+def display_name(n):
+    """Name for a reader, still in the source's case. Job words in front are not part of it."""
+    text = re.sub(r"[^A-Za-z' -]", "", str(n or "")).strip()
+    text = re.sub(r"-\s+", "-", text)
+    text = re.sub(r"'s$", "", text, flags=re.I)
+    text = _DISPLAY_HONORIFIC.sub("", text).strip(" -")
+    text = re.sub(r"\s+", " ", text)
+    return " ".join(_drop_through_last_job(text.split()))
+
+
+def reader_name(n):
+    """display_name, then ordinary case. A one-letter name (Professor X) stays a capital."""
+    def cap(word):
+        if len(word) <= 1 or not (word.isupper() or word.islower()):
+            return word
+        return word[0].upper() + word[1:].lower()
+    return " ".join(cap(word) for word in display_name(n).split())
 
 
 def _same_word(a, b):
@@ -607,7 +679,7 @@ def cluster_names(names):
     """Group spellings of one person's name -> canonical fullest form.
 
     A name joins a group only when every word of it matches a word of the group
-    ("RISA" and "KUKI" join "KUKI RISA"; "TOMO" joins "NAGESHI TOMOYA"), so two
+    ("EMI" and "MORI" join "MORI EMI"; "TOMO" joins "ENDO TOMOYA"), so two
     people who share a surname stay apart ("EDWARD ELRIC", "ALPHONSE ELRIC").
     A name that fits more than one group ("ELRIC") maps to None: ambiguous."""
     names = sorted({n for n in names if n}, key=lambda n: (-len(n.split()), -len(n), n))
@@ -625,6 +697,104 @@ def cluster_names(names):
     return out
 
 
+# A person-name token, not a sentence. "This is Yamada of ..." keeps Yamada;
+# "this is about" and "I'm sorry" do not match.
+_NAME_WORD = r"[A-Z][A-Za-z']{1,20}"
+# "This is Yamada of ..." is an introduction. "This is Suzuki's manuscript" is not.
+_INTRO_OTHER = re.compile(
+    rf"\bthis is\s+({_NAME_WORD}(?:\s+{_NAME_WORD}){{0,2}})\b(?!\s*'s)(?!-)", re.I)
+# The job word ignores case. The name does not: re.I would make [A-Z] match "the".
+_CARD = re.compile(
+    r"\b(?i:comic\s+)?(?i:editor|author|artist|teacher|doctor|detective|reporter)\s*/\s*"
+    rf"({_NAME_WORD}(?:\s+{_NAME_WORD}){{0,2}})\b")
+_ROLE_NAME = re.compile(
+    r"\b(?i:newbie|veteran|newlywed)?\s*(?i:editor|author|artist)\s+"
+    rf"({_NAME_WORD})(?:-?(?i:san|chan|kun|sama|sensei))?\b")
+_VOCATIVE = re.compile(rf"\b({_NAME_WORD})-?\s*(?:san|chan|kun|sama|sensei)\b", re.I)
+_NOT_A_NAME = {
+    "this", "that", "about", "purely", "great", "sorry", "just", "more", "being", "going",
+    "gonna", "here", "there", "what", "when", "your", "you", "the", "and", "of", "from",
+}
+
+
+def _panel_ids(pan):
+    ids = []
+    for raw in (pan.get("characters") or []):
+        cid = base_id(raw)
+        if cid and cid not in ids:
+            ids.append(cid)
+    for line in pan.get("dialogue") or []:
+        cid = base_id(line.get("speaker"))
+        if cid and cid not in ids:
+            ids.append(cid)
+    return ids
+
+
+def _only_other(ids, speaker):
+    others = [i for i in ids if i != speaker]
+    return others[0] if len(others) == 1 else None
+
+
+def _person_name(text):
+    """1-3 name words, or None. Rejects 'about', 'sorry', and a captured clause."""
+    words = [w for w in (text or "").replace("-", " ").split() if w]
+    if not words or len(words) > 3:
+        return None
+    if any(w.casefold() in _NOT_A_NAME or len(w) < 2 for w in words):
+        return None
+    return " ".join(words)
+
+
+def infer_name_evidence(pages):
+    """Add a name card the vision pass left out of a sign it did transcribe.
+
+    Speech is not inferred: 'this is' and an honorific also match ordinary words,
+    and those were written onto the cast. A sign that reads
+    'Editor / Name' is the only inference. 'who' is set only when that sign's
+    panel has one person. Existing evidence rows are kept."""
+    pages = json.loads(json.dumps(pages or []))
+    for page in pages:
+        have = {(e.get("kind"), name_key(e.get("name")), base_id(e.get("who")), base_id(e.get("speaker")))
+                for e in page.get("name_evidence") or []}
+        for pan in page.get("panels") or []:
+            ids = _panel_ids(pan)
+            for line in pan.get("dialogue") or []:
+                if (line.get("type") or "").lower() != "sign":
+                    continue
+                text = line.get("text") or ""
+                m = _CARD.search(text) or _ROLE_NAME.search(text)
+                name = _person_name(m.group(1)) if m else None
+                if not name or len(name_key(name) or "") < 3:
+                    continue
+                who = ids[0] if len(ids) == 1 else None
+                speaker = base_id(line.get("speaker_id") or line.get("speaker"))
+                key = ("name_card", name_key(name), who, speaker)
+                if key in have:
+                    continue
+                have.add(key)
+                page.setdefault("name_evidence", []).append(
+                    {"kind": "name_card", "name": name, "who": who, "speaker": speaker,
+                     "quote": text, "inferred": True})
+    return pages
+
+
+_NAME_TAG = re.compile(r"\bname\s*-?\s*tag\b|\bnametag\b|\bname\s*-?\s*plate\b|\bnameplate\b", re.I)
+_FALSE_TAG = re.compile(
+    r"\b(fake|forged|borrowed|stolen|disguise|pretend\w*|wrong name|not (?:her|his|their) name|"
+    r"someone else'?s|swapped (?:the )?name)\b", re.I)
+
+
+def _tag_denied(quote, page):
+    """A name tag is not identity when the page says it is false or worn to deceive."""
+    if _FALSE_TAG.search(quote or ""):
+        return True
+    for pan in (page or {}).get("panels") or []:
+        text = " ".join([pan.get("description") or ""] + [d.get("text") or "" for d in pan.get("dialogue") or []])
+        if _FALSE_TAG.search(text) and _NAME_TAG.search(text + " " + (quote or "")):
+            return True
+    return False
+
+
 def resolve_names(pages):
     """Weighted vote over all name evidence, then a one-to-one assignment.
 
@@ -634,6 +804,10 @@ def resolve_names(pages):
     for p in pages:
         for e in p.get("name_evidence") or []:
             kind = e.get("kind")
+            quote = e.get("quote") or ""
+            # A printed name tag is a card, unless this page says the tag is not true.
+            if _NAME_TAG.search(quote) and e.get("who") and not _tag_denied(quote, p):
+                kind = "name_card"
             key = name_key(e.get("name"))
             if not key:
                 continue
@@ -661,26 +835,205 @@ def resolve_names(pages):
             score[(r["who"], n)] = score.get((r["who"], n), 0) + WEIGHTS[r["kind"]]
         if r["speaker"] and r["kind"] in ("addressed", "mentioned"):
             score[(r["speaker"], n)] = score.get((r["speaker"], n), 0) - SPEAKER_PENALTY
-    assigned, used = {}, set()
+    # A card, introduction, or self-intro names that person. A pile of addressed lines
+    # aimed at someone else (the speaker was misread) does not outvote it.
+    strong = {}
+    for r in rows:
+        n = canon.get(r["name"]) if not r.get("dropped") else None
+        if n and r.get("who") and r["kind"] in ("name_card", "self_intro", "introduced"):
+            strong.setdefault(n, set()).add(r["who"])
+    for (cid, n) in list(score):
+        holders = strong.get(n)
+        if holders and cid not in holders:
+            score[(cid, n)] = 0
+    # A printed card locks that ID. Addressed lines, including a name used only inside
+    # the story, cannot replace it no matter how often they repeat.
+    locked, aliases = {}, {}
+    card_score = {}
+    for r in rows:
+        n = canon.get(r["name"]) if not r.get("dropped") else None
+        if n and r.get("who") and r["kind"] == "name_card":
+            card_score[(r["who"], n)] = card_score.get((r["who"], n), 0) + WEIGHTS["name_card"]
+    for (cid, n), s in sorted(card_score.items(), key=lambda kv: -kv[1]):
+        if cid in locked or n in locked.values():
+            aliases.setdefault(cid, []).append(n)
+            continue
+        locked[cid] = n
+    assigned, used = dict(locked), set(locked.values())
     for (cid, n), s in sorted(score.items(), key=lambda kv: -kv[1]):
+        if cid in locked:
+            if n != locked[cid]:
+                aliases.setdefault(cid, []).append(n)
+            continue
         if s < MIN_SCORE or cid in assigned or n in used:
             continue
         assigned[cid] = n
         used.add(n)
-    report = {"assigned": assigned,
+    # One name nobody was attached to, and one speaker still unnamed: the name is theirs.
+    # A single stray mention is not enough; a name printed more than one way is.
+    mentions = {}
+    for r in rows:
+        n = canon.get(r["name"]) if not r.get("dropped") else None
+        if n and n not in used and r["kind"] != "credit":
+            mentions[n] = mentions.get(n, 0) + 1
+    loose = [n for n, k in mentions.items() if k >= 2]
+    speakers = []
+    for p in pages:
+        for pan in p.get("panels") or []:
+            for raw in (pan.get("characters") or []):
+                cid = base_id(raw)
+                if cid and cid not in speakers:
+                    speakers.append(cid)
+            for line in pan.get("dialogue") or []:
+                cid = base_id(line.get("speaker"))
+                if cid and cid not in speakers:
+                    speakers.append(cid)
+    open_ids = [cid for cid in speakers if cid not in assigned
+                and any(base_id(line.get("speaker")) == cid
+                        for p in pages for pan in p.get("panels") or [] for line in pan.get("dialogue") or [])]
+    # A name that was only mentioned is a review suggestion, never an assignment.
+    # Do not suggest it for the person who said it.
+    suggestions = []
+    if len(loose) == 1:
+        said_by = {r["speaker"] for r in rows if not r.get("dropped") and canon.get(r["name"]) == loose[0] and r.get("speaker")}
+        candidates = [cid for cid in open_ids if cid not in said_by]
+        if len(candidates) == 1:
+            suggestions.append({"id": candidates[0], "name": loose[0], "reason": "mentioned, not tied to an ID"})
+    addressed = {(r["who"], canon.get(r["name"])) for r in rows
+                 if r.get("kind") == "addressed" and not r.get("dropped") and r.get("who")}
+    aliases = {cid: [n for n in dict.fromkeys(names)
+                     if (cid, n) in addressed and n not in assigned.values() and n not in (locked.get(cid) or "")]
+               for cid, names in aliases.items()}
+    report = {"assigned": assigned, "locked": locked, "aliases": aliases, "suggestions": suggestions,
               "scores": {f"{c} = {n}": round(s, 2) for (c, n), s in sorted(score.items(), key=lambda kv: -kv[1])},
               "credits_excluded": sorted(credits), "evidence": rows}
     return assigned, report
 
 
+_ROLE_WORDS = {"artist", "editor", "teacher", "student", "detective", "doctor", "reporter", "idol"}
+_NOT_ROLE_NAME = {"newbie", "veteran", "newlywed", "experienced", "rookie", "famous"}
+
+
+def align_synopsis(assigned, cast, synopsis):
+    """Attach a synopsis name to the one unnamed ID whose role states the same job.
+
+    Suzuki is only mentioned. If the synopsis calls him the veteran artist and exactly
+    one unnamed ID's role says artist, that ID gets the name. Zero or several matches
+    stay unnamed. A name already locked to someone else is not moved.
+    Returns (assigned, notes)."""
+    assigned = dict(assigned or {})
+    synopsis = synopsis or ""
+    used = set(assigned.values())
+    notes = []
+    # The job word and the name have to be adjacent. A window of 40 characters
+    # matched "The" in "The veteran artist".
+    for job in _ROLE_WORDS:
+        for match in re.finditer(
+                rf"\b(?i:{job})\s+([A-Z][A-Za-z'-]{{2,20}})\b",
+                synopsis):
+            raw = match.group(1)
+            key = name_key(raw)
+            if (not key or key in used or len(key) < 3 or key.casefold() in _NOT_ROLE_NAME
+                    or key.casefold() in _NOT_A_NAME):
+                continue
+            holders = [cid for cid, person in (cast or {}).items()
+                       if cid not in assigned and job in (person.get("role") or "").casefold()]
+            if len(holders) != 1:
+                notes.append({"name": key, "role": job, "ids": holders, "applied": False})
+                continue
+            assigned[holders[0]] = key
+            used.add(key)
+            notes.append({"name": key, "role": job, "ids": holders, "applied": True})
+    return assigned, notes
+
+
+def _close_spelling(a, b):
+    """One letter off, including a doubled letter (MILLI/MILLY). Not a nickname."""
+    if not a or not b or a == b:
+        return a == b and bool(a)
+    if abs(len(a) - len(b)) > 1:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x, y in zip(a, b)) <= 1
+    short, long_ = (a, b) if len(a) < len(b) else (b, a)
+    i = j = skipped = 0
+    while i < len(short) and j < len(long_):
+        if short[i] == long_[j]:
+            i += 1
+        else:
+            skipped += 1
+            if skipped > 1:
+                return False
+        j += 1
+    return True
+
+
+def review_ids(pages, assigned):
+    """{id: reason} for a link that must wait for review.
+
+    One stray line does not block. A title, an empty key and a near-identical
+    spelling are not a second name. A nickname, a full name against a surname,
+    and someone saying their own name are allowed.
+    """
+    addressed, third, positive = {}, {}, {}
+    for page in pages or []:
+        for evidence in page.get("name_evidence") or []:
+            who = base_id(evidence.get("who"))
+            speaker = base_id(evidence.get("speaker"))
+            key = name_key(evidence.get("name"))
+            if not key or key in _JOB_WORDS or key in _COURTESY_WORDS or len(key) < 3:
+                continue
+            if evidence.get("kind") == "addressed" and who:
+                addressed.setdefault(who, []).append(key)
+            own = name_key((assigned or {}).get(who))
+            if (who and own and evidence.get("kind") in ("addressed", "introduced", "name_card", "self_intro")
+                    and _close_spelling(key, own)):
+                positive[who] = positive.get(who, 0) + 1
+            # Exact key only. A near spelling is a different name, not this person talking about themself.
+            if (evidence.get("kind") == "mentioned" and speaker and key == name_key((assigned or {}).get(speaker))
+                    and not re.search(r"\b(?:i'm|i am|my name)\b", evidence.get("quote") or "", re.I)):
+                third[speaker] = third.get(speaker, 0) + 1
+    blocked = {}
+    for cid, keys in addressed.items():
+        groups = []
+        for key in keys:
+            for group in groups:
+                if _close_spelling(key, group[0]) or _close_spelling(key.split()[0], group[0].split()[0]):
+                    group.append(key)
+                    break
+            else:
+                groups.append([key])
+        assigned_key = name_key((assigned or {}).get(cid))
+        own_groups, other_groups = [], []
+        for group in groups:
+            if len(group) < 2:
+                continue
+            matches_assigned = assigned_key and any(
+                _close_spelling(key, assigned_key) or _close_spelling(key.split()[0], assigned_key.split()[0])
+                for key in group)
+            (own_groups if matches_assigned else other_groups).append(group)
+        # One repeated name is not a conflict. A few misread lines do not outweigh the assigned name.
+        if len(other_groups) + len(own_groups) < 2:
+            continue
+        other_n = sum(len(group) for group in other_groups)
+        own_n = sum(len(group) for group in own_groups)
+        if other_n >= 2 and other_n * 2 >= max(own_n, positive.get(cid, 0), 1):
+            blocked[cid] = "addressed by two names, more than once each"
+    for speaker, count in third.items():
+        if count >= 2 and count * 2 >= max(positive.get(speaker, 0), 1):
+            blocked[speaker] = "refers to their own name in the third person, more than once"
+    return blocked
+
+
 def label_for(x, assigned, cast):
-    """C2 -> RISA if resolved, else 'C2 (short dark hair, ...)'. Keeps a trailing '?'."""
+    """C2 -> EMI if resolved, else 'C2 (short dark hair, ...)'. Keeps a trailing '?'."""
     s = str(x or "")
     cid = base_id(s)
     if not cid:
         return s
     unsure = "?" if "?" in s else ""
     if cid in assigned:
+        # The full form. display_names is what readers see; stripping here hides it from that pass.
         return assigned[cid] + unsure
     look = (cast.get(cid) or {}).get("look", "")
     return f"{cid}{unsure} ({look[:60]})" if look else cid + unsure
@@ -691,26 +1044,37 @@ def apply_names(pages, assigned, cast):
     for p in pages:
         p = json.loads(json.dumps(p))
         for pan in p.get("panels") or []:
+            pan["character_ids"] = [base_id(c) for c in pan.get("characters") or []]
             pan["characters"] = [label_for(c, assigned, cast) for c in pan.get("characters") or []]
             for d in pan.get("dialogue") or []:
-                d["speaker_id"] = d.get("speaker")
+                d["speaker_id"] = base_id(d.get("speaker")) or d.get("speaker")
                 d["speaker"] = label_for(d.get("speaker"), assigned, cast)
             if pan.get("description"):
-                pan["description"] = re.sub(r"\bC\d+\b", lambda m: assigned.get(m.group(0), m.group(0)), pan["description"])
+                pan["description"] = re.sub(
+                    r"\bC\d+\b", lambda m: assigned[m.group(0)] if m.group(0) in assigned else m.group(0),
+                    pan["description"])
         out.append(p)
     return out
 
 
 def display_names(pages, cast):
-    """Normalize resolved name labels and narrative, not transcribed dialogue or evidence."""
+    """Set the reader-facing name once: cast, speakers, panel characters and descriptions.
+
+    Job words come off and the case is fixed here. Transcribed dialogue and name evidence
+    stay verbatim. The caller keeps the full form in raw_cast for matching.
+    """
     pages = json.loads(json.dumps(pages))
     cast = json.loads(json.dumps(cast))
     names = {}
     for person in cast.values():
         name = person.get("name")
-        if name and name.isupper():
-            names[name] = re.sub(r"[A-Za-z]+", lambda m: m.group(0).capitalize(), name)
-            person["name"] = names[name]
+        if not name:
+            continue
+        shown = reader_name(name)
+        person["name"] = shown
+        for form in (name, name.upper(), display_name(name), display_name(name).upper(), shown):
+            if form and len(form) > 1:
+                names[form] = shown
     pattern = (re.compile(r"(?<!\w)(?:" + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
                           + r")(?!\w)") if names else None)
 
@@ -893,7 +1257,7 @@ It calls some people by IDs ({ids}), which mean nothing to a reader. What each o
 {who}
 
 TASK: Return the same text with every ID replaced by a short description of that person, such as
-"the bunny girl" or "the customer", using the same description each time. Change nothing else.
+"the waitress" or "the customer", using the same description each time. Change nothing else.
 Reply with this JSON only: {{"text": "..."}}"""
 
 
@@ -919,7 +1283,8 @@ def scrub_ids(text, cast_named, call):
 
 def name_ids(text, cast_named):
     """Replace appearance IDs (C1, C2...) in free text with resolved names."""
-    return re.sub(r"\bC\d+\b", lambda m: (cast_named.get(m.group(0)) or {}).get("name") or m.group(0), text or "")
+    return re.sub(r"\bC\d+\b", lambda m: display_name((cast_named.get(m.group(0)) or {}).get("name"))
+                  or m.group(0), text or "")
 
 
 def named_cast(cast_named):
@@ -930,7 +1295,7 @@ def named_cast(cast_named):
 def cast_line(cast_named):
     rows = []
     for cid, c in cast_named.items():
-        label = c.get("name") or f"unnamed {cid}"
+        label = display_name(c.get("name")) or f"unnamed {cid}"
         bits = [b for b in (c.get("look"), c.get("role")) if b]
         rows.append(f"{label} ({'; '.join(bits)})" if bits else label)
     return "; ".join(rows) or "unknown"
@@ -1033,7 +1398,9 @@ def render_summary(index, cast_named, lines=None):
         for cid in keep:
             c = cast_named[cid]
             bits = "; ".join(b for b in (c.get("role"), c.get("look")) if b)
-            label = c.get("name") or f"Unnamed ({cid})"
+            label = display_name(c.get("name")) or f"Unnamed ({cid})"
+            if c.get("series_id"):
+                label += f" [{c['series_id']}]"
             out.append(f"- **{label}**" + (f" — {bits}" if bits else ""))
         rest = len(cast_named) - len(keep)
         if rest:
@@ -1110,12 +1477,30 @@ def main(argv=None):
     ap.add_argument("--resume", action="store_true", help="keep pages already in OUT/pages.jsonl and continue")
     ap.add_argument("--thinking", choices=["low", "high", "xhigh"], help="turn on Qwen4 thinking at this effort")
     ap.add_argument("--thinking-budget", type=int, default=16000, help="extra max_tokens allowed for thinking")
+    ap.add_argument("--prior-cast", help="series-cast JSON (series_cast.py): known people/plot from earlier chapters")
     args = ap.parse_args(argv)
     args.key = (open(args.key_file).read().strip() if args.key_file
                 else os.environ.get("LEMONADE_API_KEY", ""))
     if args.summary_only:
         return summary_only(args)
     os.makedirs(args.out, exist_ok=True)
+
+    prior_block, prior_doc, prior_images, series_name = "", None, [], ""
+    if args.prior_cast:
+        import series_cast
+        prior_doc = series_cast.load(args.prior_cast)
+        if not prior_doc:
+            raise SystemExit(f"prior cast not readable or wrong format: {args.prior_cast}")
+        prior_doc = series_cast.without_source(prior_doc, os.path.basename(args.cbz))
+        prior_images = series_cast.reference_images(prior_doc, os.path.dirname(args.prior_cast))
+        import comicinfo
+        fields = comicinfo.current(comicinfo.read(args.cbz))
+        carry_plot = series_cast.is_manga(fields)
+        series_name = (fields.get("Series") or "").strip()
+        prior_block = series_cast.prior_prompt_block(
+            prior_doc, with_images=bool(prior_images), series_name=series_name, carry_plot=carry_plot)
+        print(f"prior cast: {len(prior_doc.get('characters') or [])} people, "
+              f"{len(prior_images)} reference crops from {args.prior_cast}", file=sys.stderr)
 
     magi = {str(r["page"]): r for r in sidecar.magi_pages(json.load(open(args.magi)))} if args.magi else {}
     zf = zipfile.ZipFile(args.cbz)
@@ -1124,7 +1509,7 @@ def main(argv=None):
         names = names[: args.limit]
     print(f"{len(names)} pages", file=sys.stderr)
 
-    cast, story, last_panel = {}, "", None
+    cast, story, last_panel, series_hints = {}, "", None, {}
     pages, stats = [], []
     # Raw pages use appearance IDs (C1, C2...); names are resolved after the last page.
     jpath = os.path.join(args.out, "pages.raw.jsonl")
@@ -1160,7 +1545,8 @@ def main(argv=None):
             if args.save_marked and mrec:
                 os.makedirs(os.path.join(args.out, "marked"), exist_ok=True)
                 open(os.path.join(args.out, "marked", f"{page_label(n)}.jpg"), "wb").write(base64.b64decode(b64))
-        msgs = window_messages(cast, story, last_panel, batch, compact=args.format == "compact")
+        msgs = window_messages(cast, story, last_panel, batch, compact=args.format == "compact",
+                               prior_cast_block=prior_block, prior_images=prior_images)
         unreachable = 0
         for attempt in range(4):
             text = ""
@@ -1186,6 +1572,11 @@ def main(argv=None):
             # sends them again).
             data = {"pages": [{"page": b["label"], "kind": "other", "panels": [], "error": "unparsed"} for b in batch]}
             usage, dt = {}, 0
+        for hint in data.get("series_hints") or []:
+            cid = base_id(hint.get("id"))
+            sid = str(hint.get("series_id") or "")
+            if cid and re.match(r"S\d+$", sid, re.I):
+                series_hints[cid] = sid.upper()
         for r in data.get("cast_updates") or []:
             cid = base_id(r.get("id"))
             if cid:
@@ -1239,23 +1630,90 @@ def main(argv=None):
             dropped = cast.pop(drop, {})
             if dropped.get("look"):
                 cast.setdefault(keep, {}).setdefault("also_described_as", []).append(dropped["look"])
+    pages = infer_name_evidence(pages)
     assigned, report = resolve_names(pages)
+    report["role_matches"] = []
+    # Crops from Magi boxes, then series IDs. A person with no name on these pages can still
+    # match an earlier chapter's head crop. The registry itself is updated by build-cbz-summary
+    # after the synopsis exists (series_links.json is the handoff).
+    import series_cast
+    raw_lines = {}
+    for p in pages:
+        for pan in p.get("panels") or []:
+            for d in pan.get("dialogue") or []:
+                cid = base_id(d.get("speaker") or "")
+                if cid:
+                    raw_lines[cid] = raw_lines.get(cid, 0) + 1
+    chapter_cast = {cid: dict(c, name=assigned.get(cid)) for cid, c in cast.items()}
+    crops = series_cast.chapter_crops(args.cbz, magi, pages) if magi else {}
+    sigs = {cid: [series_cast.signature(im) for im in images] for cid, images in crops.items()}
+    conflicts = []
+    chapter_title = next((p.get("chapter_title") for p in pages if p.get("chapter_title")), "")
+    # Crop comparison is a separate command. A same-person answer is not a link:
+    # on real pages it accepts different people, so it cannot decide an ID by itself.
+    links = (series_cast.match_chapter(prior_doc, chapter_cast, raw_lines, crop_sigs=sigs,
+                                       conflicts=conflicts, hints=series_hints, title=chapter_title,
+                                       series_name=series_name)
+             if prior_doc else {})
+    _safe, links = series_cast.apply_review(pages, chapter_cast, links, conflicts)
+    if conflicts:
+        print(f"series cast: {len(conflicts)} name link(s) blocked by a different face", file=sys.stderr)
+    if links:
+        filled = series_cast.apply_series_names(chapter_cast, prior_doc, links)
+        for cid, person in filled.items():
+            if person.get("name") and cid not in assigned:
+                assigned[cid] = person["name"]
+            if person.get("series_id"):
+                cast.setdefault(cid, {})["series_id"] = person["series_id"]
+        pages = series_cast.stamp_pages(pages, links)
+    evidence = {}
+    for p in pages:
+        for e in p.get("name_evidence") or []:
+            cid = base_id(e.get("who"))
+            if not cid:
+                continue
+            evidence.setdefault(cid, []).append(
+                {k: e.get(k) for k in ("kind", "name", "quote") if e.get(k)})
+    series_cast.write_chapter_record(args.out, crops, links, sigs, evidence=evidence, conflicts=conflicts)
+    report["series_links"] = links
+    report["series_conflicts"] = conflicts
     report["cast"] = cast
     report["merges"] = merge_log
     json.dump(report, open(os.path.join(args.out, "names.json"), "w"), indent=2, ensure_ascii=False)
     print(f"names: {assigned or 'none resolved'}", file=sys.stderr)
+    raw_cast = {cid: dict(c, name=assigned.get(cid)) for cid, c in cast.items()}
     named = apply_names(pages, assigned, cast)
-    named, cast_named = display_names(named, {cid: dict(c, name=assigned.get(cid)) for cid, c in cast.items()})
+    named, cast_named = display_names(named, raw_cast)
     with open(os.path.join(args.out, "pages.jsonl"), "w") as f:
         for p in named:
             f.write(json.dumps(p, ensure_ascii=False) + "\n")
     summary = {"source": os.path.basename(args.cbz), "page_count": len(names),
-               "cast": cast_named,
+               "cast": cast_named, "raw_cast": raw_cast,
                "story_so_far": story, "calls": stats,
                "total_seconds": round(sum(s["seconds"] for s in stats), 1),
                "total_prompt_tokens": sum(s["prompt_tokens"] or 0 for s in stats),
                "total_completion_tokens": sum(s["completion_tokens"] or 0 for s in stats)}
     write_summary(args, named, summary["cast"], summary)
+    # story_so_far uses appearance IDs, so it cannot name anyone. The finished synopsis can.
+    synopsis = ((summary.get("index") or {}).get("synopsis") or "")
+    assigned, role_notes = align_synopsis(assigned, cast, synopsis)
+    report["role_matches"] = role_notes
+    if any(note.get("applied") for note in role_notes):
+        for cid, name in assigned.items():
+            if cid in cast:
+                cast[cid]["name"] = name
+        summary["raw_cast"] = {cid: dict(c, name=assigned.get(cid)) for cid, c in cast.items()}
+        named = apply_names(pages, assigned, cast)
+        named, summary["cast"] = display_names(named, summary["raw_cast"])
+        with open(os.path.join(args.out, "pages.jsonl"), "w") as f:
+            for page in named:
+                f.write(json.dumps(page, ensure_ascii=False) + "\n")
+        md = render(named)
+        if summary.get("index") and not summary.get("index_error"):
+            md += "\n" + render_summary(summary["index"], summary["cast"], line_counts(named))
+        open(os.path.join(args.out, "screenplay.md"), "w").write(md)
+        json.dump(summary, open(os.path.join(args.out, "summary.json"), "w"), indent=2, ensure_ascii=False)
+        json.dump(report, open(os.path.join(args.out, "names.json"), "w"), indent=2, ensure_ascii=False)
     print(f"done: {summary['total_seconds']}s, {summary['total_prompt_tokens']} prompt tok", file=sys.stderr)
 
 

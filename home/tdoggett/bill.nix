@@ -10,6 +10,7 @@
     common/optional/sops.nix
     common/optional/git.nix
     common/optional/jj.nix
+    common/optional/public-repo-guard.nix
   ];
 
   # Headless: gpg-agent handles GPG only; standard ssh-agent handles SSH.

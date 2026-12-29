@@ -31,6 +31,8 @@ in
   # Library layout on feanor (libraries.kavitanManga: Kavitan's manga library
   # folders, relative to the limited-access library folder).
   libraries = inputs.nix-secrets.libraries or { };
+  # Strings the no-identifying-values commit hook refuses (public-repo-guard.nix).
+  publicRepo = inputs.nix-secrets.publicRepo or { };
 
   inherit username handle uid;
 

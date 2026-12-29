@@ -15,6 +15,7 @@
     common/optional/sops.nix
     common/optional/git.nix
     common/optional/jj.nix
+    common/optional/public-repo-guard.nix
     common/optional/desktops
     common/optional/desktops/bluetooth-applet.nix
     common/optional/desktops/plasma6.nix

@@ -127,14 +127,14 @@ with zipfile.ZipFile(book) as zi:
     items = [(i, zi.read(i)) for i in zi.infolist()]
 with zipfile.ZipFile(book, "w") as zo:
     for i, data in items:
-        zo.writestr(i, data.replace(b"<Tags>busty", b"<Tags>Busty") if i.filename == "ComicInfo.xml" else data)
+        zo.writestr(i, data.replace(b"<Tags>comedy", b"<Tags>Comedy") if i.filename == "ComicInfo.xml" else data)
 """
 
 
 def make_book(path):
     with zipfile.ZipFile(path, "w") as z:
         z.writestr("001.png", b"page")
-        z.writestr("ComicInfo.xml", "<ComicInfo><Title>t</Title><Tags>busty</Tags></ComicInfo>")
+        z.writestr("ComicInfo.xml", "<ComicInfo><Title>t</Title><Tags>comedy</Tags></ComicInfo>")
 
 
 def info(path):
@@ -225,11 +225,11 @@ def main():
     assert dot_dirs(lib) == [], dot_dirs(lib)
     report = [json.loads(line) for line in open(os.path.join(state, "report.jsonl"))]
     ok = next(r for r in report if r["path"].endswith("a-ok.cbz") and r.get("stage") != "magiv")
-    assert ok["written"] is False and ok["changes"]["Tags"] == ["busty", "Busty, AI Summary"], ok
+    assert ok["written"] is False and ok["changes"]["Tags"] == ["comedy", "Comedy, AI Summary"], ok
     assert ok["changes"]["Characters"] == ["", "Ann"], ok
     assert ok["sidecars_uploaded"] is False and "put .screenplay/a-ok.json" in ok["sidecars"], ok
     flagged_report = next(r for r in report if r["path"].endswith("b-flag.cbz") and r.get("status") == "flagged")
-    assert flagged_report["written"] is False and flagged_report["changes"]["Tags"] == ["busty", "Busty, AI Summary, Flagged"]
+    assert flagged_report["written"] is False and flagged_report["changes"]["Tags"] == ["comedy", "Comedy, AI Summary, Flagged"]
     assert flagged_report["changes"]["Summary"] == ["", "Review summary"]
     assert os.path.isfile(mirrored(".screenplay", "a-ok.md"))
     # A flagged book retains its review summary and sidecars in report mode.
@@ -302,7 +302,7 @@ def main():
     assert batch.main(["--config", cfg, "--limit", "1"]) == 0
     assert statuses()["a-ok.cbz"][0] == "done" and statuses()["d-conflict.cbz"][0] == "reported"
     target = os.path.join(manga, "a-ok.cbz")
-    assert "<Characters>Ann</Characters>" in info(target) and "<Tags>Busty, AI Summary</Tags>" in info(target)
+    assert "<Characters>Ann</Characters>" in info(target) and "<Tags>Comedy, AI Summary</Tags>" in info(target)
     assert stat.S_IMODE(os.stat(target).st_mode) == 0o640
     assert not [f for f in os.listdir(manga) if f.endswith(".cbz-summary-batch")]
     assert batch.main(["--config", cfg, "--discover"]) == 0
@@ -335,7 +335,7 @@ def main():
     assert st["y-later.cbz"][0] == "done" and os.path.isfile(os.path.join(manga, ".screenplay", "y-later.json"))
     # The flagged book retains its original, review summary, tag and sidecars.
     assert st["m-flag.cbz"][0] == "flagged" and os.path.exists(os.path.join(manga, ".magiv", "m-flag.json"))
-    assert "<Tags>Busty, Magiv, AI Summary, Flagged</Tags>" in info(os.path.join(manga, "m-flag.cbz"))
+    assert "<Tags>Comedy, Magiv, AI Summary, Flagged</Tags>" in info(os.path.join(manga, "m-flag.cbz"))
     assert "<Summary>Review summary</Summary>" in info(os.path.join(manga, "m-flag.cbz"))
     assert os.path.exists(os.path.join(manga, ".screenplay", "m-flag.md"))
     assert st["o-flagconflict.cbz"] == ("failed", 3)
@@ -483,6 +483,34 @@ def test_old_queue_upgrades():
     shutil.rmtree(tmp)
 
 
+def test_nested_series_cast_upload():
+    """A crop path two levels under .series-cast must be created, not fail on mkdir."""
+    tmp = tempfile.mkdtemp(prefix="cbz-summary-batch-put-")
+    try:
+        book = os.path.join(tmp, "ch.cbz")
+        open(book, "wb").write(b"book")
+        remote = batch.Remote({"ssh": "batch@library"}, tmp)
+        remote.run = lambda script, input=None, check=False, **k: __import__("subprocess").run(
+            ["bash", "-c", script], input=input, capture_output=True)
+        remote.put(book, ".series-cast/crops/Author/S1-1.jpg", b"jpeg-bytes")
+        dest = os.path.join(tmp, ".series-cast", "crops", "Author", "S1-1.jpg")
+        assert open(dest, "rb").read() == b"jpeg-bytes", dest
+        remote.put(book, ".series-cast/crops/Example Author/S1-1.jpg", b"spaced")
+        spaced = os.path.join(tmp, ".series-cast", "crops", "Example Author", "S1-1.jpg")
+        assert open(spaced, "rb").read() == b"spaced", spaced
+    finally:
+        shutil.rmtree(tmp)
+
+
+def test_chapter_order():
+    """c02 is read before c10, and a series stays in one folder before another."""
+    rows = [("/lib/B/c01.cbz", 0), ("/lib/A/c10.cbz", 0), ("/lib/A/c02.cbz", 0)]
+    assert batch.next_book(rows)[0] == "/lib/A/c02.cbz"
+    assert [batch.next_book(rows)[0]] and batch.chapter_sort_key("/lib/A/c02.cbz") < batch.chapter_sort_key("/lib/A/c10.cbz")
+
+
+test_nested_series_cast_upload()
+test_chapter_order()
 test_library_host_unreachable()
 test_json_path()
 test_old_queue_upgrades()
