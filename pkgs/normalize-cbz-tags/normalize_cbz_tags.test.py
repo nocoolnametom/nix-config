@@ -188,4 +188,41 @@ with tempfile.TemporaryDirectory() as tmp:
     # rules must say what to hold
     assert run("--vocabulary", vocab, "--rules", data("bad.json", {}), lib)[0] == 2
 
+    # Tag-only cleanup applies aliases without the normalizer's other repairs or implications.
+    tlib = os.path.join(tmp, "tag-only")
+    tag_only = book(tlib, "TagOnly", Tags="- matcha, Green Tea, Shop Tier, Plain Unknown, - plain unknown",
+                    Writer="- Example Author", Web=URL, Summary="Wrong Book, by Nobody.",
+                    Genre="Import", LanguageISO="xx", Notes="Keep this note")
+    tag_held = book(tlib, "TagHeld", Tags="- matcha, Secret Garden", Writer="- Example Author")
+    tag_before, held_before = fields(tag_only), open(tag_held, "rb").read()
+    tag_pages = others(tag_only)
+    dry = os.path.join(tmp, "tag-only-dry.jsonl")
+    code, out = run(*base, "--tag-only", "--report", dry, tlib)
+    assert code == 0, out
+    assert fields(tag_only) == tag_before
+    result = {x["path"]: x for x in map(json.loads, open(dry))}
+    assert result[tag_only]["changes"] == {
+        "Tags": ["- matcha, Green Tea, Shop Tier, Plain Unknown, - plain unknown",
+                 "Green Tea, Shop Tier, Plain Unknown"]}
+    assert result[tag_held]["status"] == "held"
+    written = os.path.join(tmp, "tag-only-write.jsonl")
+    code, out = run(*base, "--tag-only", "--report", written, "--write", tlib)
+    assert code == 0, out
+    after = fields(tag_only)
+    assert after.pop("Tags") == "Green Tea, Shop Tier, Plain Unknown"
+    assert after == {k: v for k, v in tag_before.items() if k != "Tags"}
+    assert others(tag_only) == tag_pages
+    assert open(tag_held, "rb").read() == held_before
+    assert {x["path"]: x for x in map(json.loads, open(written))}[tag_only]["old_xml"]
+    assert " changed" not in run(*base, "--tag-only", tlib)[1]
+    assert run(*base, "--tag-only", "--fixes", fixes, tlib)[0] == 2
+    result, _ = nct.plan_tag_only(b"<ComicInfo><Tags>- matcha, Tea, Tea</Tags></ComicInfo>",
+                                  nct.load_vocabulary(vocab), nct.load_rules(rules), "")
+    assert result["changes"]["Tags"][1] == "Green Tea, Tea, Tea"
+    invalid = os.path.join(tmp, "nested.cbz")
+    with zipfile.ZipFile(invalid, "w") as archive:
+        archive.writestr("ComicInfo.xml", "<ComicInfo><Tags><Name>matcha</Name></Tags></ComicInfo>")
+    code, out = run(*base, "--tag-only", invalid)
+    assert code == 1 and "single plain-text element" in out
+
 print("ok")

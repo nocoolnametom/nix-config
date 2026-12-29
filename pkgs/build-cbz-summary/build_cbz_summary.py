@@ -110,7 +110,7 @@ import series_cast  # noqa: E402
 import sidecar  # noqa: E402
 import tags  # noqa: E402
 
-VERSION = "0.9.0"
+VERSION = "0.10.0"
 
 # Overridable so tests never read the host's config.
 SYSTEM_CONFIG = os.environ.get("BUILD_CBZ_SUMMARY_SYSTEM_CONFIG", "/etc/build-cbz-summary/config.toml")
@@ -130,6 +130,61 @@ def load_config(extra):
         for section in ("llm", "magi", "tags", "check"):
             cfg[section].update(data.get(section) or {})
     return cfg
+
+
+# What each part of a sidecar was made with (see versions()). Raise a number only when the change
+# would give other output for the same book: everything made with the old one is then made
+# again. build_cbz_summary.test.py fails when a prompt changes and its number does not.
+PAGES_VERSION = "2"     # reading the pages: prompts, names, merging IDs (screenplay.py, people.py)
+SUMMARY_VERSION = "1"   # the story summary
+CHECK_VERSION = "1"     # the content check, besides its question
+TAGS_VERSION = "1"      # finding the tags, besides the vocabulary
+NAMES_VERSION = "1"     # what each person is called (cast_links.py)
+
+
+def versions(a, cfg):
+    """{part: what it would be made with now}. A part depends only on what is listed for it, so an
+    unrelated change (the tool's own version, another setting) makes nothing out of date."""
+    llm, mag, chk, tag = (cfg.get(k) or {} for k in ("llm", "magi", "check", "tags"))
+    model = a.model or llm.get("model")
+    vocabulary = a.vocabulary or tag.get("vocabulary")
+    vocab_sha = tags.load_vocab(vocabulary)["sha"] if vocabulary and os.path.exists(vocabulary) else None
+
+    def made(*parts):
+        return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest()[:12]
+    magiv = None if a.no_magi else made(sidecar.MAGIV_VERSION, mag.get("repo"), mag.get("revision"))
+    pages = made(PAGES_VERSION, model, magiv, mag.get("sound_effects"), a.format, a.pages_per_call, a.no_merge)
+    return {
+        "magiv": magiv,
+        "pages": pages,
+        "summary": made(SUMMARY_VERSION, model, pages),
+        "check": made(CHECK_VERSION, a.check_model or chk.get("model") or model, chk.get("prompt")),
+        "tags": made(TAGS_VERSION, model, vocab_sha, tag.get("prompt_rules"), a.tags_min_confidence, a.remove_tags),
+        "names": made(NAMES_VERSION, model),
+    }
+
+
+def out_of_date(a, cfg, work):
+    """--refresh: how to bring this book's saved output up to date, and the work folder set for it.
+      "pages"    the pages were read with something older: read them again (folder emptied)
+      "summary"  only the story summary was (folder to be filled from the sidecar)
+      "saved"    neither: go on from the sidecar (the same); the check and the tags compare
+                 for themselves what they were made with
+      None       nothing saved yet, or a run that stopped halfway: go on with the work folder"""
+    want = versions(a, cfg)
+    doc = sidecar.load(sidecar.paths(a.input)["screenplay"], sidecar.SCREENPLAY_FORMAT, a.book_key)
+    begun = os.path.exists(os.path.join(work, "pages.raw.jsonl"))
+    have = (doc or {}).get("made_with") or {}
+    if doc and have.get("pages") == want["pages"]:
+        how = "saved" if have.get("summary") == want["summary"] else "summary"
+    elif not doc and not begun or (_cached(work, "made_with.json") or {}).get("pages") == want["pages"]:
+        return None
+    else:
+        how = "pages"
+    if os.path.isdir(work):
+        shutil.rmtree(work)
+    os.makedirs(work)
+    return how
 
 
 def book_key(cbz):
@@ -163,6 +218,13 @@ def parse_args(argv):
                           ".screenplay/, and reuse them (see sidecar.py)")
     io_.add_argument("--no-sidecar-markdown", action="store_true",
                      help="with --sidecars, skip the readable .screenplay/BOOK.md")
+    io_.add_argument("--refresh", action="store_true",
+                     help="with --sidecars: make again whatever part of the saved output was made with an older "
+                          "version, model, question or vocabulary than now, and only that")
+    io_.add_argument("--versions", action="store_true",
+                     help="print what each part would be made with now, as JSON, and exit")
+    io_.add_argument("--record-input", action="append", default=[], metavar="NAME=VALUE",
+                     help="note in the sidecar where the settings came from (a commit); it makes nothing out of date")
     io_.add_argument("--series-cast", action="store_true",
                      help="link this book's cast by name to the earlier chapters in its directory "
                           "(.series-cast/), and add the finished chapter there")
@@ -272,6 +334,8 @@ def run_magi(a, cfg, work):
     side = sidecar.paths(a.input)["magiv"]
     if a.sidecars and not a.fresh:
         doc = sidecar.load(side, sidecar.MAGIV_FORMAT, a.book_key, revision=m.get("revision"))
+        if doc and doc.get("detection", "1") != sidecar.MAGIV_VERSION:
+            doc = None
         if doc and not magi_covers(doc, a.input):
             print(f"magi: {side} does not cover every page; running the detector again", file=sys.stderr)
             doc = None
@@ -299,7 +363,7 @@ def run_magi(a, cfg, work):
             pages = json.load(f)
         sidecar.write(side, json.dumps({"format": sidecar.MAGIV_FORMAT, "book_key": a.book_key,
                                         "repo": m["repo"], "revision": m["revision"],
-                                        "tool": f"build-cbz-summary {VERSION}",
+                                        "detection": sidecar.MAGIV_VERSION, "tool": f"build-cbz-summary {VERSION}",
                                         "date": datetime.date.today().isoformat(), "pages": pages},
                                        ensure_ascii=False))
         print(f"wrote {side}", file=sys.stderr)
@@ -392,6 +456,13 @@ def second_pass(a, cfg):
           file=sys.stderr)
 
 
+def in_series_cast(a):
+    """Whether the registry has this chapter. An unchanged one is not added again: that would drop
+    what the second pass recorded about it."""
+    doc = series_cast.load(series_registry(a)[0]) or {}
+    return any(b.get("source") == os.path.basename(a.input) for b in doc.get("books") or [])
+
+
 def commit_series_cast(a, work, summary, named):
     """Merge this finished chapter into .series-cast/ and stamp series IDs onto its pages.
 
@@ -416,6 +487,8 @@ def commit_series_cast(a, work, summary, named):
             chapter_cast[cid]["name"] = named_person["name"]
         elif person.get("name"):
             chapter_cast[cid]["name"] = person["name"]
+        if person.get("name_from"):
+            chapter_cast[cid]["name"] = None  # the second pass found it: not printed evidence
     lines = screenplay.line_counts(named)
     synopsis = ((summary.get("index") or {}).get("synopsis") or "").strip()
     source = os.path.basename(a.input)
@@ -557,15 +630,18 @@ def json_caller(args, system=TAG_SYSTEM):
     return call
 
 
-def file_sha(*paths):
-    h = hashlib.sha256()
-    for path in paths:
-        with open(path, "rb") as f:
-            h.update(f.read())
-    return h.hexdigest()[:12]
-
-
 CHECK_SYSTEM = """You check machine-made manga summaries for one question and reply with JSON only."""
+
+
+def text_sha(summary, named=()):
+    """A fingerprint of the text the content check (and, with the pages, the tags) judge. Names and
+    series IDs are left out: linking chapters adds them later, and the answer would be the same."""
+    cast = summary.get("raw_cast") or summary.get("cast") or {}
+    text = [summary.get("index"), {i: [c.get("look"), c.get("role")] for i, c in cast.items()},
+            [[p.get("page"), [[pan.get("setting"), pan.get("description"), pan.get("sfx"),
+                               [d.get("text") for d in pan.get("dialogue") or []]]
+                              for pan in p.get("panels") or []]] for p in named]]
+    return hashlib.sha256(json.dumps(text, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:12]
 
 
 def set_flagged(cbz, flagged, dry_run=False):
@@ -599,7 +675,7 @@ def set_gate(a, cfg):
 
 def check_content(a, cfg, work, summary):
     """Run the content check (cached in WORK/content-check.json)."""
-    sha = file_sha(os.path.join(work, "summary.json"))
+    sha = text_sha(summary)
     path = os.path.join(work, "content-check.json")
     result = None
     if os.path.exists(path):
@@ -656,12 +732,15 @@ def run_tags(a, cfg, work, summary, named):
         spec["implies"] = [t for t in spec["implies"] if t not in markers]
     fields = {f: tags.split_values(comicinfo.current(comicinfo.read(a.input)).get(f)) for f in tags.FIELDS}
     existing = tags.normalize(vocab, fields)["canonical"]
-    summary_sha = file_sha(os.path.join(work, "summary.json"), os.path.join(work, "pages.jsonl"))
+    summary_sha = text_sha(summary, named)
     cache = os.path.join(work, "tags.json")
     cached = None
     if os.path.exists(cache) and not a.retag:
         with open(cache) as f:
             cached = json.load(f)
+    made = versions(a, cfg)["tags"]
+    if a.refresh and cached and cached.get("made_with") != made:
+        cached = None  # the vocabulary and the summary are compared below; this is the rest
     if tags.reusable(cached, vocab, summary_sha, existing):
         found = cached
         print("tags: reusing the model's earlier answer (WORK/tags.json)", file=sys.stderr)
@@ -674,7 +753,8 @@ def run_tags(a, cfg, work, summary, named):
                           chunk_chars=int(cfg["tags"].get("chunk_chars", tags.CHUNK_CHARS)),
                           rules=cfg["tags"].get("prompt_rules") or ())
         found.update(vocabulary=path, vocabulary_version=vocab["version"], vocabulary_sha=vocab["sha"],
-                     summary_sha=summary_sha, model=args.model, date=datetime.date.today().isoformat())
+                     summary_sha=summary_sha, model=args.model, made_with=made,
+                     date=datetime.date.today().isoformat())
         with open(cache, "w") as f:
             json.dump(found, f, indent=1, ensure_ascii=False)
     detected = tags.detect(vocab, page_sizes(a.input))
@@ -775,7 +855,8 @@ def restore_screenplay(a, work):
         json.dump(summary, f, indent=2, ensure_ascii=False)
     with open(os.path.join(work, "screenplay.md"), "w") as f:
         f.write(screenplay.markdown(named, summary))
-    for name, key in (("content-check.json", "content_check"), ("tags.json", "tag_answers")):
+    for name, key in (("content-check.json", "content_check"), ("tags.json", "tag_answers"),
+                      ("made_with.json", "made_with")):
         if doc.get(key):
             with open(os.path.join(work, name), "w") as f:
                 json.dump(doc[key], f, indent=1)
@@ -798,6 +879,19 @@ def likely_tags_markdown(tag_answers, added):
     return "\n".join(lines) + "\n"
 
 
+def made_with(a, cfg, work):
+    """What the saved parts were made with: the pages and summary as recorded when they were made
+    (nothing for ones from before this was kept), the check and the tags as they are now."""
+    now, out = versions(a, cfg), dict(_cached(work, "made_with.json") or {})
+    if a.content_check or (cfg.get("check") or {}).get("content"):
+        out["check"] = now["check"]
+    if a.suggest_tags or a.write_tags or a.tags_only:
+        out["tags"] = now["tags"]
+    if a.record_input:
+        out["inputs"] = dict(x.split("=", 1) for x in a.record_input if "=" in x)
+    return out
+
+
 def save_screenplay(a, cfg, work, summary, named, read_pages, change=None):
     """Write .screenplay/BOOK.json (the --json document plus what made it and the cached
     answers) and, unless --no-sidecar-markdown, .screenplay/BOOK.md: the screenplay with its
@@ -814,7 +908,8 @@ def save_screenplay(a, cfg, work, summary, named, read_pages, change=None):
                format=sidecar.SCREENPLAY_FORMAT, book_key=a.book_key, tool=f"build-cbz-summary {VERSION}",
                date=datetime.date.today().isoformat(), magiv=magiv,
                raw_cast=summary.get("raw_cast") or summary.get("cast") or {},
-               content_check=_cached(work, "content-check.json"), tag_answers=_cached(work, "tags.json"))
+               content_check=_cached(work, "content-check.json"), tag_answers=_cached(work, "tags.json"),
+               made_with=made_with(a, cfg, work))
     sidecar.write(p["screenplay"], json.dumps(doc, indent=1, ensure_ascii=False))
     if a.no_sidecar_markdown:
         if os.path.exists(p["markdown"]):
@@ -852,6 +947,9 @@ def main(argv=None):
     if a.series_cast_second_pass:
         second_pass(a, load_config(a.config))
         return
+    if a.versions:
+        print(json.dumps(versions(a, load_config(a.config))))
+        return
     if not a.input:
         raise SystemExit(f"not a file: {a.input}")
     if a.mark_flagged:
@@ -870,12 +968,20 @@ def main(argv=None):
     os.makedirs(work, exist_ok=True)
     print(f"work folder: {work}", file=sys.stderr)
     a.book_key = book_key(a.input) if a.sidecars else None
-    restored = (a.sidecars and not a.fresh and not a.magi_only
+    stale = (out_of_date(a, cfg, work) if a.refresh and a.sidecars and not a.fresh and not a.limit
+             and not (a.magi_only or a.summary_only or a.comicinfo_only or a.tags_only) else None)
+    if stale:
+        print("refresh: " + {"pages": "reading the pages again, they were read with something older",
+                             "summary": "writing the story summary again, it was made with something older",
+                             "saved": "the pages and the summary are up to date"}[stale], file=sys.stderr)
+    restored = (stale != "pages" and a.sidecars and not a.fresh and not a.magi_only
                 and not os.path.exists(os.path.join(work, "summary.json")) and restore_screenplay(a, work))
 
     for flag in ("summary_only", "comicinfo_only", "tags_only"):
         if getattr(a, flag) and not os.path.exists(os.path.join(work, "summary.json")):
             raise SystemExit(f"--{flag.replace('_', '-')} needs a finished run in {work}")
+    if stale == "summary":
+        a.summary_only = True  # the pages stay as they are
     if a.magi_only:
         if gate:
             gate.check_memory()
@@ -904,7 +1010,16 @@ def main(argv=None):
         magi_path = None if a.summary_only else run_magi(a, cfg, work)
         if cfg["magi"].get("sound_effects"):
             screenplay.SOUND_EFFECTS = cfg["magi"]["sound_effects"]
+        now = versions(a, cfg)
+        if not a.summary_only and not os.path.exists(os.path.join(work, "pages.raw.jsonl")):
+            # Before the first page, so that a run that stops halfway is continued, not begun again.
+            with open(os.path.join(work, "made_with.json"), "w") as f:
+                json.dump({k: now[k] for k in ("magiv", "pages", "summary")}, f)
         screenplay.main(screenplay_argv(a, cfg, work, magi_path))
+        made = _cached(work, "made_with.json")
+        if a.summary_only and made:
+            with open(os.path.join(work, "made_with.json"), "w") as f:
+                json.dump(dict(made, summary=now["summary"]), f)
 
     with open(os.path.join(work, "summary.json")) as f:
         summary = json.load(f)
@@ -919,7 +1034,7 @@ def main(argv=None):
         path, _, _ = series_registry(a)
         if series_cast.drop_book(path, os.path.basename(a.input)):
             print(f"series cast: removed flagged chapter from {path}", file=sys.stderr)
-    elif a.series_cast and not a.limit:
+    elif a.series_cast and not a.limit and not (stale == "saved" and in_series_cast(a)):
         named, summary = commit_series_cast(a, work, summary, named)
     if a.output or not reuse:
         with open(os.path.join(work, "screenplay.md")) as f:

@@ -131,6 +131,9 @@ let
       series_cast = cfg.seriesCast;
       second_pass = cfg.seriesCast && cfg.seriesCastSecondPass;
       second_pass_args = keyArgs ++ shareArgs;
+      inherit (cfg) refresh;
+      # Only noted in the sidecars: a new commit there makes nothing out of date.
+      inputs.nix-secrets = inputs.nix-secrets.rev or "unknown";
       normalize_cbz_tags = lib.getExe pkgs.normalize-cbz-tags;
       vocabulary = bcs.tagVocabulary;
       inherit rules;
@@ -275,6 +278,28 @@ in
         list is kept beside the books in .series-cast. Chapters read before this
         was on are linked too, without reading their pages again, once they have
         passed the current content check.
+      '';
+    };
+    refresh = lib.mkOption {
+      type = lib.types.listOf (
+        lib.types.enum [
+          "magiv"
+          "pages"
+          "summary"
+          "check"
+          "tags"
+          "names"
+          "rules"
+        ]
+      );
+      default = [ ];
+      description = ''
+        Parts of finished books to make again when what they were made with has
+        changed: the model, the wording of a question, the vocabulary, the tag
+        rules, or how the program does that part. Each start compares them and
+        queues only the books that are out of date, for only those parts; a
+        second start queues nothing. "pages" reads every page again, which takes
+        minutes for each book; the others take seconds.
       '';
     };
     seriesCastSecondPass = lib.mkOption {

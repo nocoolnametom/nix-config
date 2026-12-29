@@ -35,6 +35,7 @@ from pathlib import PurePosixPath
 
 from PIL import Image, ImageDraw, ImageFont
 
+import people
 import sidecar
 
 IMG_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"}
@@ -57,6 +58,13 @@ person who matches none of them is new. A new person gets the next free ID and
 a cast_updates entry whose "look" lists those lasting traits only (no clothes). In "speaker" and "characters"
 write ONLY an ID (or NARRATION / UNKNOWN). NEVER write a name there, even if
 you know it: names are worked out later from the evidence you report.
+SEX IS NOT GUESSED. Short or spiky hair, an athletic or slim build, a strong face, a
+school or work uniform do not show it: many women have short hair, many men have
+long hair. Leave it out of "look", and never use it to decide that a figure is
+somebody new. Report it (a sex entry) only when the page shows it: by the body
+(a bust, a beard) or by words (someone says "he", "her", "sister", "mister" about that
+person). A figure with a bust is a woman whatever the hair and clothes. Until it is
+known, write "they" or the ID in descriptions.
 Name evidence: whenever the page shows which person a name belongs to, add a
 name_evidence entry:
   - name_card: a caption, nameplate, or business card naming a visible person
@@ -108,7 +116,8 @@ PAGE_SCHEMA = """Return JSON of this shape:
     }
   ],
   "cast_updates": [
-    {"id": "<ID>", "look": "<lasting traits only: hair, face, build, fixed accessories; no clothes>", "role": "<what they do in the story, brief>"}
+    {"id": "<ID>", "look": "<lasting traits only: hair, face, build, fixed accessories; no clothes>", "role": "<what they do in the story, brief>",
+     "sex": <"female", "male", or null when the page does not show it>, "sex_shown_by": "body"|"words"|null, "sex_why": "<what on the page shows it>"}
   ],
   "story_so_far": "<updated running summary of the whole story to this point, by ID, <= 200 words>"
 }"""
@@ -127,6 +136,8 @@ character. Each text region appears once: never repeat a line. Repeat PANEL bloc
 blocks for every page. After the last page:
 =CAST <ID> | <lasting traits only: hair, face, build, fixed accessories; no clothes> | <role, brief>
    (one line per new person, or when you learn their role)
+=SEX <ID> | <female|male> | <body|words> | <what on the page shows it; never hair, build or clothes>
+   (whenever these pages show it, for people already in the cast too; omit the line if they do not)
 =SERIES <ID> <S-id> | <why the reference image matches; omit the line if it does not>
 =STORY <updated running summary of the whole story to this point, by ID, <= 200 words>
 Example:
@@ -225,6 +236,10 @@ def parse_compact(text):
         elif line.startswith("=CAST"):
             f = [x.strip() for x in line[5:].split("|")]
             cast.append({"id": f[0], "look": f[1] if len(f) > 1 else "", "role": f[2] if len(f) > 2 else ""})
+        elif line.startswith("=SEX"):
+            f = [x.strip() for x in line[4:].split("|")]
+            if len(f) >= 3:
+                cast.append({"id": f[0], "sex": f[1], "sex_shown_by": f[2], "sex_why": " ".join(f[3:])})
         elif line.startswith("=SERIES"):
             body, _, why = line[7:].strip().partition("|")
             bits = body.split()
@@ -578,7 +593,7 @@ def window_messages(cast, story, last_panel, batch, compact=False, prior_cast_bl
     if cast:
         nxt = f"C{max(int(re.sub(r'[^0-9]', '', k) or 0) for k in cast) + 1}"
         ctx.append("Cast so far (match people by these looks; reuse the ID):\n" + "\n".join(
-            f"- {cid}: {c.get('look', '')}" + (f"; role: {c['role']}" if c.get("role") else "")
+            f"- {cid}: {people.described(c)}" + (f"; role: {c['role']}" if c.get("role") else "")
             for cid, c in sorted(cast.items(), key=lambda kv: natural_key(kv[0])))
             + f"\nA new person gets {nxt}.")
     else:
@@ -1134,7 +1149,7 @@ Pairs that never appear in the same panel (only these may be merged):
 {pairs}
 
 Which of these pairs are the SAME person? Judge by hairstyle, hair colour, face,
-build and role in the story, not clothing. Merge only when you are confident;
+build and role in the story, not clothing. A sex given for only one of them is not a difference. Merge only when you are confident;
 different people who look alike must stay apart.
 Answer JSON only: {{"merges": [{{"ids": ["<ID>", "<ID>"], "reason": "<why>"}}]}}"""
 
@@ -1165,7 +1180,7 @@ def find_merges(args, pages, cast):
     def pg(i):
         ps = sorted(seen[i], key=natural_key)
         return f"{len(ps)} pages ({ps[0]}..{ps[-1]})"
-    cast_txt = "\n".join(f"- {i}: {(cast.get(i) or {}).get('look', '?')}; role: {(cast.get(i) or {}).get('role', '?')}; {pg(i)}"
+    cast_txt = "\n".join(f"- {i}: {people.described(cast.get(i) or {}) or '?'}; role: {(cast.get(i) or {}).get('role', '?')}; {pg(i)}"
                          for i in ids)
     pair_txt = ", ".join(f"{a}+{b}" for a, b in pairs)
     try:
@@ -1225,6 +1240,8 @@ def apply_merges(pages, remap):
                 pan["description"] = re.sub(r"\bC\d+\b", lambda m: remap.get(m.group(0), m.group(0)), pan["description"])
         for e in p.get("name_evidence") or []:
             e["who"], e["speaker"] = fix(e.get("who")), fix(e.get("speaker"))
+        if p.get("people"):
+            p["people"] = {letter: fix(cid) for letter, cid in p["people"].items()}
         out.append(p)
     return out
 
@@ -1630,8 +1647,11 @@ def main(argv=None):
             if cid:
                 # First description of a look wins: later batches may not redefine an ID.
                 c = cast.setdefault(cid, {})
+                # What it says about the body, and each report of a sex, is weighed at the end.
+                people.note_look(c, r.get("look"))
+                people.note_sex(c, r.get("sex"), r.get("sex_shown_by"), r.get("sex_why"))
                 if r.get("look") and not c.get("look"):
-                    c["look"] = r["look"]
+                    c["look"] = people.clean_look(r["look"])
                 if r.get("role"):
                     c["role"] = r["role"]
         story = data.get("story_so_far") or story
@@ -1675,9 +1695,16 @@ def main(argv=None):
         print(f"merged IDs: {remap}", file=sys.stderr)
         pages = apply_merges(pages, remap)
         for drop, keep in remap.items():
-            dropped = cast.pop(drop, {})
-            if dropped.get("look"):
-                cast.setdefault(keep, {}).setdefault("also_described_as", []).append(dropped["look"])
+            people.merge_into(cast, drop, keep)
+    if magi and not args.no_merge:
+        remap, same_log = people.find_same(lambda messages, n: chat(args, messages, n), args.cbz, magi, pages, cast)
+        merge_log += same_log
+        if remap:
+            print(f"merged IDs (one person by picture): {remap}", file=sys.stderr)
+            pages = apply_merges(pages, remap)
+            for drop, keep in remap.items():
+                people.merge_into(cast, drop, keep)
+    sex_seen = people.finish(cast)
     pages = infer_name_evidence(pages)
     assigned, report = resolve_names(pages)
     report["role_matches"] = []
@@ -1727,6 +1754,7 @@ def main(argv=None):
     report["series_conflicts"] = conflicts
     report["cast"] = cast
     report["merges"] = merge_log
+    report["sex_seen"] = sex_seen
     json.dump(report, open(os.path.join(args.out, "names.json"), "w"), indent=2, ensure_ascii=False)
     print(f"names: {assigned or 'none resolved'}", file=sys.stderr)
     raw_cast = {cid: dict(c, name=assigned.get(cid)) for cid, c in cast.items()}

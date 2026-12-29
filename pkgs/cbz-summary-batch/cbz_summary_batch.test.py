@@ -614,10 +614,103 @@ def test_second_pass_when_folder_is_read():
         shutil.rmtree(tmp)
 
 
+def test_out_of_date_books_come_back():
+    """Only what was made with something else is queued again, the quick ones first; nothing the
+    second time. Failed, missing and set-aside books, and folders never asked for names, stay."""
+    tmp = tempfile.mkdtemp(prefix="cbz-summary-batch-stale-")
+    try:
+        lib, state = os.path.join(tmp, "lib", "Tea"), os.path.join(tmp, "state")
+        os.makedirs(lib)
+        os.makedirs(state)
+        now = {"magiv": "m1", "pages": "p1", "summary": "s1", "check": "c1", "tags": "t1", "names": "n1"}
+        versions, tool = os.path.join(tmp, "versions.json"), os.path.join(tmp, "tool")
+        with open(tool, "w") as f:
+            f.write(f"""#!{sys.executable}
+import json, os, sys
+a, now = sys.argv[1:], json.load(open({versions!r}))
+if "--versions" in a:
+    assert "--content-check" in a
+    print(json.dumps(now)); sys.exit()
+if "--series-cast-second-pass" in a:
+    open({tmp!r} + "/log", "a").write("names\\n"); sys.exit()
+book = a[a.index("-i") + 1]
+assert "--refresh" in a and a[a.index("--record-input") + 1] == "rules-from=abc"
+name = os.path.splitext(os.path.basename(book))[0]
+open({tmp!r} + "/log", "a").write(name + "\\n")
+side = os.path.join(os.path.dirname(book), ".screenplay")
+os.makedirs(side, exist_ok=True)
+json.dump({{"made_with": dict(now, inputs={{}})}}, open(os.path.join(side, name + ".json"), "w"))
+""")
+        os.chmod(tool, 0o755)
+        rules, vocab, conf = (os.path.join(tmp, n) for n in ("rules.json", "vocab.json", "c.toml"))
+        for p in (rules, vocab):
+            open(p, "w").write("{}")
+
+        def config(refresh='["magiv", "pages", "summary", "check", "tags", "names", "rules"]'):
+            with open(conf, "w") as f:
+                f.write(f'[source]\nssh = "batch@library"\nroots = []\n[batch]\nstate_dir = "{state}"\nmode = "write"\n'
+                        f'sidecars = "write"\n[tools]\nbuild_cbz_summary = "{tool}"\nbuild_args = ["--content-check"]\n'
+                        f'normalize_cbz_tags = "true"\nrules = "{rules}"\nvocabulary = "{vocab}"\nseries_cast = true\n'
+                        f'second_pass = true\nrefresh = {refresh}\n[tools.inputs]\nrules-from = "abc"\n')
+
+        def run(**changed):
+            now.update(changed)
+            with open(versions, "w") as f:
+                json.dump(now, f)
+            open(os.path.join(tmp, "log"), "w").close()
+            real = batch.Remote.run
+            batch.Remote.run = lambda self, script, stdin=None, stdout=None, check=True, input=None: __import__(
+                "subprocess").run(["bash", "-c", script], input=input, stdin=stdin, check=check,
+                                  stdout=stdout or -1, stderr=-1)
+            try:
+                assert batch.main(["--config", conf]) == 0
+            finally:
+                batch.Remote.run = real
+            return open(os.path.join(tmp, "log")).read().split()
+
+        db = batch.open_db(state)
+        db.execute("INSERT INTO meta VALUES ('discovered', ?)", (str(__import__("time").time()),))
+        for name, status, magiv in (("c01", "done", "done"), ("c02", "done", "done"), ("c03", "pending", "done"),
+                                    ("c04", "failed", "done"), ("c05", "flagged", "skipped"), ("c06", "missing", "missing")):
+            if name != "c06":
+                make_book(os.path.join(lib, name + ".cbz"))
+            db.execute("INSERT INTO books (path, status, magiv) VALUES (?, ?, ?)", (f"{lib}/{name}.cbz", status, magiv))
+        # c01 was made before versions were kept. c02 only has an older question, so it is quick.
+        rules_now = __import__("hashlib").sha256(b"{}{}").hexdigest()[:12]
+        db.execute("UPDATE books SET made = ? WHERE path = ?", (json.dumps(dict(now, check="c0", rules=rules_now)), f"{lib}/c02.cbz"))
+        db.commit()
+        config()
+        assert run() == ["c02", "c01", "c03", "names"]
+        assert run() == []
+        assert dict(db.execute("SELECT substr(path, -7, 3), status FROM books")) == {
+            "c01": "done", "c02": "done", "c03": "done", "c04": "failed", "c05": "flagged", "c06": "missing"}
+        assert run(check="c2") == ["c01", "c02", "c03", "names"] and run() == []
+        assert run(names="n2") == ["names"] and run() == []
+        with open(rules, "w") as f:
+            f.write('{"x": 1}')
+        assert run()[:3] == ["c01", "c02", "c03"] and run() == []
+        # Newer detection also sends the book through the Magiv3 stage again.
+        db.execute("DELETE FROM meta WHERE key LIKE '%:%'")
+        db.commit()
+        assert run(magiv="m2", pages="p2") == []
+        assert db.execute("SELECT count(*) FROM books WHERE magiv = 'pending' AND stale = 'magiv,pages'").fetchone()[0] == 3
+        # A part that is not listed is not looked at.
+        db.execute("UPDATE books SET status = 'done', magiv = 'done', stale = NULL WHERE status = 'pending'")
+        db.commit()
+        config('["check"]')
+        assert run(tags="t9") == []
+    finally:
+        shutil.rmtree(tmp)
+
+
 def test_chapter_order():
     """c02 is read before c10, and a series stays in one folder before another."""
     rows = [("/lib/B/c01.cbz", 0), ("/lib/A/c10.cbz", 0), ("/lib/A/c02.cbz", 0)]
     assert batch.next_book(rows)[0] == "/lib/A/c02.cbz"
+    # Quick rechecks first, then books to read again, then new ones.
+    rows = [("/lib/A/c01.cbz", 0, None), ("/lib/B/c01.cbz", 0, "pages,check"), ("/lib/C/c01.cbz", 0, "check,rules")]
+    assert [r[0][5] for r in (batch.next_book(rows), batch.next_book(rows[:2]), batch.next_book(rows[:1]))] == ["C", "B", "A"]
+    rows = [("/lib/A/c02.cbz", 0)]
     assert [batch.next_book(rows)[0]] and batch.chapter_sort_key("/lib/A/c02.cbz") < batch.chapter_sort_key("/lib/A/c10.cbz")
 
 
@@ -625,6 +718,7 @@ test_nested_series_cast_upload()
 test_chapter_order()
 test_linking_files_travel()
 test_second_pass_when_folder_is_read()
+test_out_of_date_books_come_back()
 test_library_host_unreachable()
 test_json_path()
 test_old_queue_upgrades()

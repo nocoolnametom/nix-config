@@ -60,6 +60,10 @@ Config (TOML):
   build_cbz_summary = "build-cbz-summary"
   build_args = ["--write-comicinfo", ...] # screenplay stage
   series_cast = false                     # true: pass --series-cast
+  refresh = []                            # parts to make again when what they were made with changed:
+                                          # "magiv", "pages", "summary", "check", "tags", "names" (see
+                                          # build-cbz-summary --versions) and "rules" (normalize-cbz-tags)
+  inputs = {}                             # where the settings came from ({name = commit}): only noted
   second_pass = false                     # true, with series_cast: when a folder's last book is read, record
                                           # what each person is called and look again for the
                                           # people still without a name
@@ -144,8 +148,13 @@ def chapter_sort_key(path):
 
 
 def next_book(rows):
-    """The earliest chapter among pending rows of (path, attempts)."""
-    return min(rows, key=lambda row: chapter_sort_key(row[0])) if rows else None
+    """The next of the pending rows of (path, attempts, stale parts): finished books that only need
+    their text judged again (quick), then those to be read again, then new ones; each in
+    chapter order."""
+    def turn(row):
+        stale = set((row[2] or "").split(",")) - {""} if len(row) > 2 else set()
+        return 2 if not stale else 1 if stale & {"magiv", "pages"} else 0
+    return min(rows, key=lambda row: (turn(row), chapter_sort_key(row[0]))) if rows else None
 
 
 def _series_local_wins(local_path, remote_bytes):
@@ -317,7 +326,9 @@ CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);"""
 # Stage state, unsynced sidecars, and requeue progress (1: clear work, 2: already cleared).
 COLUMNS = {"magiv": "TEXT NOT NULL DEFAULT 'pending'", "magiv_attempts": "INTEGER NOT NULL DEFAULT 0",
            "magiv_note": "TEXT", "unsynced": "INTEGER NOT NULL DEFAULT 0",
-           "redo": "INTEGER NOT NULL DEFAULT 0"}
+           "redo": "INTEGER NOT NULL DEFAULT 0",
+           # What the finished parts were made with (JSON), and the parts found out of date.
+           "made": "TEXT", "stale": "TEXT"}
 
 
 def open_db(state_dir):
@@ -635,6 +646,10 @@ def process(db, remote, mirror, cfg, path):
         if tools.get("series_cast", False) and "--series-cast" not in cmd:
             cmd.append("--series-cast")
             mirror.pull_siblings(path)
+        if tools.get("refresh"):
+            cmd.append("--refresh")
+        for name, value in (tools.get("inputs") or {}).items():
+            cmd += ["--record-input", f"{name}={value}"]
         r = run_tool(cmd, env)
         flagged = r.returncode == EXIT_FLAGGED
         if r.returncode and not flagged:
@@ -666,7 +681,8 @@ def process(db, remote, mirror, cfg, path):
             why = flag_reason(r)
             with open(os.path.join(state, "flagged.jsonl"), "a") as f:
                 f.write(json.dumps({"date": now(), "path": path, "reason": why}, ensure_ascii=False) + "\n")
-        db.execute("UPDATE books SET redo = 0 WHERE path = ?", (path,))
+        made = dict(sidecar_made_with(mirror, path), **{k: v for k, v in cfg.get("now_with", {}).items() if k == "rules"})
+        db.execute("UPDATE books SET redo = 0, stale = NULL, made = ? WHERE path = ?", (json.dumps(made), path))
         db.commit()
         if flagged:
             return "flagged", why
@@ -679,6 +695,71 @@ def process(db, remote, mirror, cfg, path):
         for p in (local, os.path.join(books, "screenplay.md")):
             if os.path.exists(p):
                 os.remove(p)
+
+
+def versions(cfg):
+    """{part: what it would be made with now} for the parts of [tools] refresh."""
+    tools = cfg["tools"]
+    if not tools.get("refresh"):
+        return {}
+    r = subprocess.run([tools.get("build_cbz_summary", "build-cbz-summary"), "--versions",
+                        *(tools.get("build_args") or [])], capture_output=True, text=True,
+                       env=dict(os.environ, XDG_CACHE_HOME=os.path.join(cfg["batch"]["state_dir"], "cache")))
+    if r.returncode:
+        raise RuntimeError(f"build-cbz-summary --versions: {r.stderr.strip()[-300:]}")
+    now = json.loads(r.stdout)
+    if tools.get("normalize_cbz_tags"):
+        h = hashlib.sha256()
+        for path in (tools["rules"], tools["vocabulary"]):
+            with open(path, "rb") as f:
+                h.update(f.read())
+        now["rules"] = h.hexdigest()[:12]
+    return {part: v for part, v in now.items() if part in tools["refresh"] and v}
+
+
+def made_with(db, mirror, path):
+    """What a finished book's parts were made with: from the queue, or its sidecar here. Nothing for
+    one from before this was kept, so all of it counts as out of date."""
+    row = db.execute("SELECT made FROM books WHERE path = ?", (path,)).fetchone()
+    return json.loads(row[0]) if row and row[0] else sidecar_made_with(mirror, path)
+
+
+def sidecar_made_with(mirror, path):
+    """What the book's sidecar here says it was made with."""
+    try:
+        with open(os.path.join(os.path.dirname(mirror.book(path)), sidecar_names(path)[1])) as f:
+            return json.load(f).get("made_with") or {}
+    except (OSError, ValueError):
+        return {}
+
+
+def queue_stale(db, mirror, cfg, now_with):
+    """Queue the finished books again whose parts were made with something else than now. Their saved
+    output stays in the library until the new one replaces it. Books that failed, are missing or
+    were set aside before they were read (magiv "skipped") are left alone. Returns how many."""
+    parts = [p for p in now_with if p != "names"]
+    count = 0
+    for path, in db.execute("SELECT path FROM books WHERE status IN ('done', 'flagged') AND magiv = 'done'").fetchall():
+        have = made_with(db, mirror, path)
+        # An older sidecar does not say which detection it used, but the .magiv file does, and
+        # build-cbz-summary runs the detector again by itself when that file is no longer right.
+        stale = [p for p in parts if have.get(p) != now_with[p] and (p != "magiv" or have.get(p))]
+        if not stale:
+            continue
+        db.execute("UPDATE books SET status = 'pending', attempts = 0, stale = ?, made = ?, updated = ? WHERE path = ?",
+                   (",".join(stale), json.dumps(have), now(), path))
+        if "magiv" in stale:
+            db.execute("UPDATE books SET magiv = 'pending', magiv_attempts = 0 WHERE path = ?", (path,))
+        count += 1
+    if now_with.get("names"):
+        # What people are called is asked per folder: only of folders that had it done before.
+        for key, value in db.execute("SELECT key, value FROM meta WHERE key LIKE 'names:%'").fetchall():
+            if value != now_with["names"]:
+                db.execute("INSERT OR IGNORE INTO meta VALUES (?, '0')", ("second_pass:" + key.split(":", 1)[1],))
+    db.commit()
+    if count:
+        log(f"out of date: {count} finished book(s) queued again (--status says why)")
+    return count
 
 
 def second_pass_due(db, todo):
@@ -715,6 +796,8 @@ def second_pass(db, mirror, cfg, path):
         log(f"   {type(e).__name__}: {e}")
         ok = False
     tries = int(db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()[0]) + 1
+    if ok and cfg.get("now_with", {}).get("names"):
+        db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", ("names:" + os.path.dirname(path), cfg["now_with"]["names"]))
     if ok or tries >= MAX_ATTEMPTS:
         db.execute("DELETE FROM meta WHERE key = ?", (key,))
     else:
@@ -729,6 +812,9 @@ def show_status(db, state):
         print(f"{title}:")
         for status, n in db.execute(f"SELECT {col}, count(*) FROM books GROUP BY 1 ORDER BY 2 DESC"):
             print(f"{n:7} {status}")
+    for parts, n in db.execute("SELECT stale, count(*) FROM books WHERE stale IS NOT NULL AND status = 'pending' "
+                               "GROUP BY 1 ORDER BY 2 DESC"):
+        print(f"{n:7} of the pending were finished before and are out of date: {parts}")
     n = db.execute("SELECT count(*) FROM books WHERE unsynced = 1").fetchone()[0]
     print(f"{n:7} books with sidecars not yet uploaded")
     for path, note in db.execute("SELECT path, note FROM books WHERE status IN ('flagged', 'failed') "
@@ -840,6 +926,9 @@ def main(argv=None):
     min_free = float(batch.get("min_free_memory_gib") or 0)
     min_gpu = float(batch.get("min_free_gpu_gib") or 0) if a.stage == "magiv" else 0
     count = 0
+    cfg["now_with"] = versions(cfg) if a.stage == "screenplay" and mode == "write" else {}
+    if cfg["now_with"]:
+        queue_stale(db, mirror, cfg, cfg["now_with"])
     again = a.stage == "screenplay" and cfg["tools"].get("series_cast") and cfg["tools"].get("second_pass")
     while not limit or count < limit:
         due = second_pass_due(db, todo) if again else None
@@ -853,7 +942,7 @@ def main(argv=None):
                     return EXIT_LOW_MEMORY
                 raise
             continue
-        rows = db.execute(f"SELECT path, {attempts_col} FROM books WHERE {col} IN ({','.join('?' * len(todo))})"
+        rows = db.execute(f"SELECT path, {attempts_col}, stale FROM books WHERE {col} IN ({','.join('?' * len(todo))})"
                           f"{extra}", todo).fetchall()
         row = next_book(rows)
         if not row:
@@ -865,7 +954,7 @@ def main(argv=None):
         if min_gpu and gpu_free_gib() < min_gpu:
             log(f"stopping: less than {min_gpu} GiB of GPU memory free; the queue is kept")
             return EXIT_LOW_MEMORY
-        path, attempts = row
+        path, attempts = row[:2]
         log(f"== [{a.stage}] {path}")
         t0 = time.time()
         try:

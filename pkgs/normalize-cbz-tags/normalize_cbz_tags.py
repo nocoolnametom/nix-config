@@ -2,7 +2,7 @@
 metadata known to be wrong. Nothing is written without --write.
 
   normalize-cbz-tags --vocabulary V.json --rules R.json [--fixes F.json] [--fill F.json] \\
-      [--report OUT.jsonl] [--limit N] [--write] PATH...
+      [--tag-only] [--report OUT.jsonl] [--limit N] [--write] PATH...
 
 PATH is a .cbz file or a folder (searched recursively). Both data files live outside this
 package.
@@ -39,6 +39,10 @@ the hold rules see the filled values too.
 Tags written by a list that lost its structure are put back together: "- Green Tea" and the
 run "Green", "Tea" are both "Green Tea" when the vocabulary knows that name. Values it does
 not know are kept and reported. Genre changes only through "move" and "batches".
+
+With --tag-only, strip tag bullets, apply vocabulary aliases and canonical spelling, and
+merge duplicates caused by those changes. Other fields, removals and implied tags are left
+alone. Hold rules still apply. This mode cannot be combined with --fixes or --fill.
 
 The report has one JSON line per changed, held or failed book. With --write it also holds the
 old ComicInfo.xml, so a change can be undone; --write therefore needs --report.
@@ -183,6 +187,50 @@ def fill_empty(fields, fill):
     return new
 
 
+def plan_tag_only(old_xml, vocab, rules, folder):
+    """Plan vocabulary spelling corrections in Tags without other metadata repairs."""
+    parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
+    root = ET.fromstring(old_xml, parser=parser)
+    elements = root.findall("Tags")
+    if len(elements) > 1 or (elements and len(elements[0])):
+        raise ValueError("Tags must be a single plain-text element")
+    fields = {el.tag: el.text or "" for el in root if isinstance(el.tag, str)}
+    original = fields.get("Tags", "")
+    reason = held(rules, fields, tag_values(original, vocab["phrases"]), folder)
+    if reason:
+        return {"status": "held", "reason": reason}, None
+
+    items, transformed, unknown = [], set(), []
+    for value in re.split(r"[,\n]", original):
+        value = value.strip()
+        if not value:
+            continue
+        clean = re.sub(r"^-\s+", "", value).strip()
+        key = tags.key(clean)
+        name = vocab["lookup"].get(key, clean)
+        if key not in vocab["lookup"] and key not in vocab["removed"] and key not in vocab["tags_only"]:
+            unknown.append(name)
+        if name != value:
+            transformed.add(name.casefold())
+        items.append(name)
+    if not transformed:
+        return {"status": "same"}, None
+    names, seen = [], set()
+    for name in items:
+        key = name.casefold()
+        if key in seen and key in transformed:
+            continue
+        seen.add(key)
+        names.append(name)
+    new = ", ".join(names)
+    if new == original:
+        return {"status": "same"}, None
+    elements[0].text = new
+    xml = ET.tostring(root, encoding="utf-8", xml_declaration=True) + b"\n"
+    return {"status": "changed", "repaired": False, "fixed": False, "filled": [],
+            "changes": {"Tags": (original, new)}, "dropped": [], "implied": [], "unknown": unknown}, xml
+
+
 def plan(old_xml, vocab, rules, fix, folder, fill=None):
     """(result, new xml): result is {"status": "held"|"same"|"changed", ...}."""
     root = ET.fromstring(old_xml)
@@ -261,6 +309,7 @@ def main(argv=None):
     ap.add_argument("--rules", required=True)
     ap.add_argument("--fixes")
     ap.add_argument("--fill", help="values for empty fields only, by path ending")
+    ap.add_argument("--tag-only", action="store_true", help="only correct tag prefixes and vocabulary spelling")
     ap.add_argument("--report", help="JSON lines, one per changed, held or failed book (must not exist)")
     ap.add_argument("--limit", type=int, help="stop after this many changed books")
     ap.add_argument("--write", action="store_true", help="change the books (needs --report)")
@@ -268,6 +317,8 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.write and not args.report:
         ap.error("--write needs --report, which keeps the old ComicInfo.xml of every changed book")
+    if args.tag_only and (args.fixes or args.fill):
+        ap.error("--tag-only cannot be combined with --fixes or --fill")
     try:
         vocab, rules = load_vocabulary(args.vocabulary), load_rules(args.rules)
         fixes = {}
@@ -292,9 +343,11 @@ def main(argv=None):
                 if not old_xml:
                     totals["without ComicInfo.xml"] += 1
                     continue
-                result, xml = plan(old_xml, vocab, rules, fix_for(fixes, path),
-                                   os.path.basename(os.path.dirname(os.path.abspath(path))),
-                                   fix_for(fill, path))
+                folder = os.path.basename(os.path.dirname(os.path.abspath(path)))
+                if args.tag_only:
+                    result, xml = plan_tag_only(old_xml, vocab, rules, folder)
+                else:
+                    result, xml = plan(old_xml, vocab, rules, fix_for(fixes, path), folder, fix_for(fill, path))
             except (OSError, ValueError, zipfile.BadZipFile, ET.ParseError) as e:
                 result, xml = {"status": "failed", "error": f"{type(e).__name__}: {e}"}, None
             if xml is not None:

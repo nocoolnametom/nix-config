@@ -207,14 +207,9 @@ def test_reader_name_is_what_gets_written(tmp):
     work = os.path.join(tmp, "work")
     os.makedirs(work)
 
-    class A:
-        input = cbz
-        book_key = ["page-1"]
-        no_magi = True
-        magi = None
-        no_sidecar_markdown = True
-
-    build_cbz_summary.save_screenplay(A(), {}, work, summary, named, True)
+    a = build_cbz_summary.parse_args(["-i", cbz, "--no-magi", "--no-sidecar-markdown"])
+    a.book_key = ["page-1"]
+    build_cbz_summary.save_screenplay(a, {}, work, summary, named, True)
     doc = json.load(open(os.path.join(folder, ".screenplay", "paper.json")))
     assert doc["cast"]["C1"]["name"] == "Nao" and doc["cast"]["C2"]["name"] == "Doctor Mori", doc["cast"]
     assert doc["raw_cast"]["C1"]["name"] == "ULTIMATE EDITOR NAO", doc["raw_cast"]

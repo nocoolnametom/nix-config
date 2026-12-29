@@ -106,6 +106,16 @@ in
     limit = 0;
     seriesCast = true; # link characters between the chapters of one directory
     seriesCastSecondPass = true; # record what each is called; name more of them
+    # Finished books follow changes to the prompts, vocabulary, rules and models.
+    refresh = [
+      "magiv"
+      "pages"
+      "summary"
+      "check"
+      "tags"
+      "names"
+      "rules"
+    ];
     # Bill's LLM ran at a third of its speed beside a video render (2026-12-28),
     # so the comics leave it to chat and Hermes meanwhile.
     waitForRendersAt = "http://${configVars.networking.subnets.bill.ip}:${toString configVars.networking.ports.tcp.comfyui}";

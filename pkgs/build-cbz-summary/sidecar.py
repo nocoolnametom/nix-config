@@ -18,7 +18,10 @@ MAGIV_FORMAT = "build-cbz-summary/magiv 1"
 SCREENPLAY_FORMAT = "build-cbz-summary/screenplay 1"
 # Keys a screenplay file adds to the --json document; not part of the summary itself.
 SCREENPLAY_META = ("format", "book_key", "tool", "date", "magiv", "raw_cast", "content_check", "tag_answers",
-                   "author")
+                   "author", "made_with")
+# Raise this when magi.py's detection would give other output for the same page and model
+# revision: every .magiv file is then made again.
+MAGIV_VERSION = "1"
 
 
 def paths(cbz):

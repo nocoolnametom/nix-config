@@ -11,6 +11,8 @@ Run (offline, needs only Python 3 and Pillow):
   nix shell --impure --expr "(import <nixpkgs> {}).python3.withPackages (p: [ p.pillow ])" -c python3 -I pkgs/build-cbz-summary/build_cbz_summary.test.py
 """
 import http.server
+import contextlib
+import hashlib
 import io
 import json
 import os
@@ -56,7 +58,7 @@ class Fake(http.server.BaseHTTPRequestHandler):
             left_out = LEAVE_OUT & set(labels)
             LEAVE_OUT.difference_update(left_out)
             text = page_answer([x for x in labels if x not in left_out])
-        elif "Check it for one thing only" in c:
+        elif "Check it " in c:
             text = json.dumps(CHECK) if not BAD_CHECKS[0] else "Let me think about the characters."
             BAD_CHECKS[0] = max(0, BAD_CHECKS[0] - 1)
         elif c.startswith("You tag a manga"):
@@ -204,7 +206,139 @@ def check_series_cast(tmp, cfg, book, magi):
     assert "Tea 01.cbz" not in [b["source"] for b in registry("Tea Vol 2")["books"]]
 
 
+def check_versions(tmp, cfg, book, magi):
+    """--refresh makes again only what was made with something else, and nothing the second time."""
+    folder = os.path.join(tmp, "Refresh")
+    os.makedirs(folder)
+    cbz = os.path.join(folder, "Tea 01.cbz")
+    shutil.copy(book, cbz)
+    vocab = os.path.join(folder, "vocab.json")
+    conf = os.path.join(folder, "refresh.toml")
+
+    def settings(question="Check it for one thing.", model="fake-vision", tag="Tea", rules="", sfx="Bonk"):
+        with open(vocab, "w") as f:
+            json.dump({"version": 1, "tags": {tag: {"description": "tea is drunk"}}}, f)
+        with open(cfg) as f, open(conf, "w") as g:
+            url = re.search(r'url = "([^"]*)"', f.read())[1]
+            g.write(f'[llm]\nurl = "{url}"\nmodel = "{model}"\n[magi]\nsound_effects = "{sfx}"\n'
+                    f'[check]\nprompt = "{question}"\n[tags]\nvocabulary = "{vocab}"\nprompt_rules = ["{rules}"]\n')
+
+    def run(*extra):
+        """What was asked of the model, and the exit code."""
+        n, code = len(CALLS), 0
+        try:
+            build_cbz_summary.main(["-i", cbz, "--config", conf, "--magi", magi, "--sidecars", "--content-check",
+                                    "--write-comicinfo", "--write-tags", "--series-cast", "--refresh",
+                                    "-o", os.path.join(folder, "out.md"), *extra])
+        except SystemExit as e:
+            code = e.code
+        kinds = set()
+        for c in CALLS[n:]:
+            text = c["messages"][-1]["content"]
+            kinds.add("pages" if isinstance(text, list) else "tags" if text.startswith("You tag") else
+                      "check" if "Check it" in text else "summary")
+        return kinds, code
+
+    def saved():
+        with open(os.path.join(folder, ".screenplay", "Tea 01.json")) as f:
+            return json.load(f)
+
+    everything = {"pages", "summary", "check", "tags"}
+    settings()
+    assert run("--record-input", "rules=abc") == (everything, 0)
+    first = saved()["made_with"]
+    assert set(first) == {"magiv", "pages", "summary", "check", "tags", "inputs"} and first["inputs"] == {"rules": "abc"}
+    # Nothing changed, whether or not the work folder is still there; where the settings came from
+    # and the tool's own version do not count.
+    real, build_cbz_summary.VERSION = build_cbz_summary.VERSION, "99"
+    assert run("--record-input", "rules=def") == (set(), 0) and saved()["made_with"]["inputs"] == {"rules": "def"}
+    build_cbz_summary.VERSION = real
+    shutil.rmtree(os.path.join(tmp, "cache"))
+    assert run() == (set(), 0)
+    # What the second pass added to the registry survives a refresh that reads nothing.
+    reg = os.path.join(folder, ".series-cast", "Refresh.json")
+    with open(reg) as f:
+        doc = json.load(f)
+    doc["books"][0]["called"] = [{"name": "HONEY", "kind": "pet", "who": "C1", "by": ["C2"], "quote": "Honey!"}]
+    with open(reg, "w") as f:
+        json.dump(doc, f)
+    # Another question: only the check, and the flag goes on and off again.
+    CHECK["verdict"] = "yes"
+    settings(question="Check it for something else.")
+    assert run() == ({"check"}, 3) and saved()["content_check"]["flagged"]
+    with zipfile.ZipFile(cbz) as z:
+        assert "Flagged" in z.read("ComicInfo.xml").decode()
+    CHECK["verdict"] = "no"
+    settings(question="Check it more loosely.")
+    assert run() == ({"check"}, 0) and not saved()["content_check"]["flagged"]
+    with zipfile.ZipFile(cbz) as z:
+        assert "Flagged" not in z.read("ComicInfo.xml").decode()
+    with open(reg) as f:  # a flagged chapter leaves the registry; one that is fine again comes back
+        assert [b["source"] for b in json.load(f)["books"]] == ["Tea 01.cbz"]
+    with open(reg, "w") as f:
+        json.dump(doc, f)
+    # The vocabulary or its rules: only the tags.
+    settings(question="Check it more loosely.", tag="Green Tea")
+    assert run() == ({"tags"}, 0)
+    settings(question="Check it more loosely.", tag="Green Tea", rules="Only when drunk.")
+    assert run() == ({"tags"}, 0) and run() == (set(), 0)
+    with open(reg) as f:
+        assert json.load(f)["books"][0]["called"][0]["name"] == "HONEY"
+    # The summary's own version: no page, and as it comes out the same here, no check or tags.
+    build_cbz_summary.SUMMARY_VERSION += "x"
+    assert run() == ({"summary"}, 0) and run() == (set(), 0)
+    # How pages are read: everything. A run that stopped halfway goes on instead of beginning again.
+    build_cbz_summary.PAGES_VERSION += "x"
+    LEAVE_OUT.clear()
+    real, build_cbz_summary.check_content = build_cbz_summary.check_content, lambda *a: (_ for _ in ()).throw(SystemExit(75))
+    kinds, code = run()
+    build_cbz_summary.check_content = real
+    assert "pages" in kinds and code == 75
+    kinds, code = run()
+    assert "pages" not in kinds and "check" in kinds and code == 0, kinds
+    assert run() == (set(), 0)
+    # A sidecar from before this was kept is made again once.
+    path = os.path.join(folder, ".screenplay", "Tea 01.json")
+    old = saved()
+    del old["made_with"]
+    with open(path, "w") as f:
+        json.dump(old, f)
+    shutil.rmtree(os.path.join(tmp, "cache"))
+    assert run()[0] == everything and run() == (set(), 0)
+    # Without --refresh a finished book is left as it is.
+    settings(question="Check it more loosely.", tag="Green Tea", rules="Only when drunk.", sfx="Fwoosh")
+    shutil.rmtree(os.path.join(tmp, "cache"))
+    n = len(CALLS)
+    build_cbz_summary.main(["-i", cbz, "--config", conf, "--magi", magi, "--sidecars", "-o", os.path.join(folder, "o.md")])
+    assert len(CALLS) == n
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        build_cbz_summary.main(["--versions", "--config", conf])
+    assert set(json.loads(out.getvalue())) == {"magiv", "pages", "summary", "check", "tags", "names"}
+
+
+# What the model is told, for each version. When this fails: if the change can give other output for
+# the same book, raise that version in build_cbz_summary.py (every book is then done again
+# for that part); then put the new number and hash here.
+PROMPTS = {"PAGES": ("2", "a0c664f205ac"), "SUMMARY": ("1", "2f62218c1dab"), "CHECK": ("1", "6c97b3f0adc4"),
+           "TAGS": ("1", "3d83a2b3ceb1"), "NAMES": ("1", "9cf6d96b92f5")}
+
+
+def check_prompts():
+    sp = build_cbz_summary.screenplay
+    texts = {"PAGES": (sp.SYSTEM, sp.PAGE_SCHEMA, sp.COMPACT_SCHEMA, sp.MAGI_RULES, sp.MERGE_PROMPT,
+                       sp.people.SAME_PROMPT),
+             "SUMMARY": (sp.SUMMARY_SYSTEM, sp.SCENES_PROMPT, sp.INDEX_PROMPT, sp.REWRITE_PROMPT),
+             "CHECK": (build_cbz_summary.CHECK_SYSTEM, build_cbz_summary.guard.CHECK_PROMPT),
+             "TAGS": (build_cbz_summary.TAG_SYSTEM, build_cbz_summary.tags.TAG_PROMPT),
+             "NAMES": (build_cbz_summary.cast_links.SYSTEM, build_cbz_summary.cast_links.PROMPT)}
+    now = {k: (getattr(build_cbz_summary, k + "_VERSION"), hashlib.sha256("\0".join(v).encode()).hexdigest()[:12])
+           for k, v in texts.items()}
+    assert now == PROMPTS, f"a prompt or version changed (see the comment above PROMPTS): {now}"
+
+
 def main():
+    check_prompts()
     tmp = tempfile.mkdtemp(prefix="build-cbz-summary-test-")
     os.environ.update({"XDG_CONFIG_HOME": os.path.join(tmp, "config"), "XDG_CACHE_HOME": os.path.join(tmp, "cache"),
                        "LEMONADE_API_KEY": "test-key"})
@@ -229,6 +363,7 @@ def main():
         json.dump([magi_record(f"{k:03d}") for k in (1, 2, 3)], f)
 
     check_series_cast(tmp, cfg, book, magi)
+    check_versions(tmp, cfg, book, magi)
     CALLS.clear()
 
     out = os.path.join(tmp, "out")
