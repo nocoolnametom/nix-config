@@ -42,7 +42,7 @@ class ScoutingVideos(unittest.TestCase):
         self.cards = self.root / "cards"
         self.cards.mkdir()
         for i in range(1, 5):
-            (self.cards / f"{i}.md").write_text(f"# step {i}\nMake hermes-@N@.\n--not a flag\n")
+            (self.cards / f"{i}.md").write_text(f"# step {i} of hermes-@N@\nMake hermes-@N@.\n--not a flag\n")
         self.reviews = self.root / "reviews.md"
         self.reviews.write_text("- hermes-2: fine\n")
 
@@ -93,7 +93,7 @@ class ScoutingVideos(unittest.TestCase):
         done = self.run_script()
         self.assertEqual(done.returncode, 0, done.stderr)
         calls = self.calls()
-        self.assertEqual([c["args"][-1] for c in calls], [f"Scouting video 3, card {i} of 4: step {i}" for i in range(1, 5)])
+        self.assertEqual([c["args"][-1] for c in calls], [f"Scouting video 3, card {i} of 4: step {i} of hermes-3" for i in range(1, 5)])
         self.assertEqual([self.option(c, "--parent") for c in calls], [None, "new1", "new2", "new3"])
         self.assertEqual([self.option(c, "--model") for c in calls], ["writer"] * 3 + ["checker"])
         self.assertEqual(calls[0]["body"], "Make hermes-3.\n--not a flag")

@@ -55,6 +55,7 @@ for i in 1 2 3 4; do
 		'[.[] | select(.n == $n and .i == $i) | .id] | first // empty' <<<"$cards")
 	if [ -z "$id" ]; then
 		name=$(head -n 1 "$CARDS_DIR/$i.md")
+		name=${name//@N@/$n}
 		body=$(tail -n +2 "$CARDS_DIR/$i.md")
 		model=$WRITER_MODEL
 		[ "$i" -lt 4 ] || model=$CHECKER_MODEL
