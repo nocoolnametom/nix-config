@@ -31,6 +31,10 @@ args=("$@"); i=0
 while [ $i -lt ${#args[@]} ]; do
   case "${args[$i]}" in -F|-o|-i) i=$((i+2));; -*) i=$((i+1));; *) break;; esac
 done
+n=$(cat "$LIBRARY/drops" 2>/dev/null || echo 0)  # the next n connections fail
+if [ "$n" -gt 0 ]; then
+  echo $((n-1)) > "$LIBRARY/drops"; echo "connect to host library: No route to host" >&2; exit 255
+fi
 exec bash -c "${args[$((i+1))]}"
 """
 
@@ -398,6 +402,64 @@ def main():
     shutil.rmtree(tmp)
 
 
+def test_library_host_unreachable():
+    """A lost connection is not a missing book: the batch waits for the host, then goes on, and
+    if the host stays away it stops with the book still queued and no attempt used."""
+    tmp = tempfile.mkdtemp(prefix="cbz-summary-batch-test-")
+    lib, bin_ = os.path.join(tmp, "library"), os.path.join(tmp, "bin")
+    os.makedirs(lib)
+    os.makedirs(bin_)
+    ssh = os.path.join(bin_, "ssh")
+    with open(ssh, "w") as f:
+        f.write(FAKE_SSH.replace("BASH", shutil.which("bash")))
+    os.chmod(ssh, 0o755)
+    book, here = os.path.join(lib, "a.cbz"), os.path.join(tmp, "here.cbz")
+    make_book(book)
+    old_env = dict(os.environ)
+    os.environ.update(PATH=bin_ + os.pathsep + os.environ.get("PATH", ""), LIBRARY=lib)
+
+    def drop(n):
+        with open(os.path.join(lib, "drops"), "w") as f:
+            f.write(str(n))
+
+    batch.OFFLINE_RETRY_S = 0
+    remote = batch.Remote({"ssh": "batch@library"}, tmp)
+    drop(2)
+    was = remote.stat(book)
+    assert was is not None and was[0] == os.path.getsize(book), was
+    assert remote.stat(os.path.join(lib, "gone.cbz")) is None
+    drop(1)
+    remote.fetch(book, here)
+    assert open(here, "rb").read() == open(book, "rb").read()
+    with open(here, "ab") as f:
+        f.write(b"changed")
+    drop(1)
+    assert remote.replace(book, here, *was) is True
+    assert open(book, "rb").read() == open(here, "rb").read()
+
+    # The host stays away: both stages stop as for low memory, the book untouched in the queue.
+    state = os.path.join(tmp, "state")
+    os.makedirs(state)
+    db = batch.open_db(state)
+    db.execute("INSERT INTO books (path, magiv) VALUES (?, 'pending')", (book,))
+    db.execute("INSERT INTO books (path, magiv) VALUES (?, 'done')", (book + "2",))
+    db.execute("INSERT INTO meta VALUES ('discovered', ?)", (str(batch.time.time()),))
+    db.commit()
+    config = os.path.join(tmp, "c.toml")
+    with open(config, "w") as f:
+        f.write(f'[source]\nssh = "batch@library"\nroots = ["{lib}"]\n[batch]\nstate_dir = "{state}"\n')
+    before = db.execute("SELECT path, status, attempts, magiv, magiv_attempts FROM books ORDER BY path").fetchall()
+    batch.OFFLINE_MAX_S = 0
+    drop(10 ** 6)
+    codes = [batch.main(["--config", config, "--stage", s]) for s in batch.STAGES]
+    after = db.execute("SELECT path, status, attempts, magiv, magiv_attempts FROM books ORDER BY path").fetchall()
+    assert after == before, after
+    assert codes == [batch.EXIT_LOW_MEMORY] * 2, codes
+    os.environ.clear()
+    os.environ.update(old_env)
+    shutil.rmtree(tmp)
+
+
 def test_json_path():
     """A long library path still makes a valid file name, one per book; a short one is unchanged."""
     long = "/lib/" + "- Some Author - " + "A Very Long Title " * 8 + "/" + "A Very Long Title " * 8 + "{}.cbz"
@@ -421,6 +483,7 @@ def test_old_queue_upgrades():
     shutil.rmtree(tmp)
 
 
+test_library_host_unreachable()
 test_json_path()
 test_old_queue_upgrades()
 main()

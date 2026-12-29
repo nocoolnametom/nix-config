@@ -397,6 +397,11 @@ in
   # (r8169). Give feanor a DHCP reservation on the router so its address
   # matches configVars.networking.subnets.feanor.ip.
   networking.useDHCP = lib.mkDefault true;
+  # Keep the reserved address when another device claims it. By default dhcpcd
+  # gives it up and declines it, and the router then hands out a different one
+  # for a day (2026-12-28: a mesh access point claimed it, and nothing could find
+  # feanor). Still plain DHCP: the address comes from the router's reservation.
+  networking.dhcpcd.extraConfig = "arp_persistdefence";
   networking.enableIPv6 = true;
 
   # Firewall stays on: nothing is port-forwarded to this machine.

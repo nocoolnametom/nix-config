@@ -80,6 +80,9 @@ import zipfile
 EXIT_FLAGGED = 3
 EXIT_LOW_MEMORY = 75
 MAX_ATTEMPTS = 3
+SSH_FAILED = 255  # ssh's own exit code when the connection fails or drops
+OFFLINE_RETRY_S = 30
+OFFLINE_MAX_S = 3600
 STAGES = ("magiv", "screenplay")
 # The sidecar files of a book, relative to its folder (as build-cbz-summary's sidecar.paths).
 SIDECARS = ((".magiv", ".json"), (".screenplay", ".json"), (".screenplay", ".md"))
@@ -128,14 +131,41 @@ class Remote:
     def __init__(self, cfg, state_dir):
         self.target = cfg["ssh"]
         self.base = ["ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
-                     "-o", "StrictHostKeyChecking=accept-new",
+                     "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=15",
+                     "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
                      "-o", f"UserKnownHostsFile={os.path.join(state_dir, 'known_hosts')}"]
         if cfg.get("identity"):
             self.base += ["-i", cfg["identity"]]
 
     def run(self, script, stdin=None, stdout=None, check=True, input=None):
-        return subprocess.run(self.base + [self.target, script], stdin=stdin, stdout=stdout or subprocess.PIPE,
-                              stderr=subprocess.PIPE, check=check, input=input)
+        """Run script on the library's host. While the host cannot be reached, wait and try
+        again (from the start of stdin and stdout, which are files); after OFFLINE_MAX_S stop
+        as for low memory, so that no book is blamed for it."""
+        start = time.monotonic()
+        waiting = False
+        while True:
+            r = subprocess.run(self.base + [self.target, script], stdin=stdin, stdout=stdout or subprocess.PIPE,
+                               stderr=subprocess.PIPE, input=input)
+            if r.returncode != SSH_FAILED:
+                break
+            why = r.stderr.decode(errors="replace").strip()
+            if time.monotonic() - start >= OFFLINE_MAX_S:
+                log(f"library host still unreachable: {why}")
+                raise SystemExit(EXIT_LOW_MEMORY)
+            if not waiting:
+                log(f"library host unreachable, waiting for it: {why}")
+                waiting = True
+            time.sleep(OFFLINE_RETRY_S)
+            if stdin:
+                stdin.seek(0)
+            if stdout:
+                stdout.seek(0)
+                stdout.truncate()
+        if waiting:
+            log("library host reachable again")
+        if check:
+            r.check_returncode()
+        return r
 
     def find(self, roots):
         """[(path, size, mtime)] of the .cbz files under roots (dot files skipped)."""
@@ -150,10 +180,15 @@ class Remote:
         return books
 
     def stat(self, path):
+        """(size, mtime), or None only if the library's host says the book is not there."""
         q = shlex.quote(path)
-        out = self.run(f"find {q} -maxdepth 0 -printf '%s\\t%T@'", check=False).stdout.decode()
+        out = self.run(f"[ -e {q} ] || {{ echo gone; exit 0; }}; find {q} -maxdepth 0 -printf '%s\\t%T@'").stdout.decode()
+        if out == "gone\n":
+            return None
         size, _, mtime = out.partition("\t")
-        return (int(size), mtime) if size.isdigit() else None
+        if not size.isdigit():
+            raise RuntimeError(f"unexpected answer about the book: {out!r}")
+        return int(size), mtime
 
     def fetch(self, path, local):
         with open(local, "wb") as f:
@@ -640,7 +675,7 @@ def main(argv=None):
             status, note = step(db, remote, mirror, cfg, path)
         except SystemExit as e:
             if e.code == EXIT_LOW_MEMORY:
-                log("stopping: build-cbz-summary ran low on memory or lost the model server; the book stays queued")
+                log("stopping: build-cbz-summary ran low on memory or lost the model server, or the library host is unreachable; the book stays queued")
                 return EXIT_LOW_MEMORY
             raise
         except (OSError, RuntimeError, subprocess.SubprocessError, zipfile.BadZipFile, tarfile.TarError) as e:
