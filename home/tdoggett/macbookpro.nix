@@ -25,6 +25,7 @@
     common/optional/smolcoder.nix
     common/optional/services/slack-triage.nix
     common/optional/services/daily-timeline.nix
+    common/optional/services/second-brain.nix
   ];
 
   sops.secrets."wakatime-token" = { };
@@ -46,6 +47,29 @@
     };
   };
 
+  # Work notebook kept current by scripts (Jira and GitLab mirrors, drift
+  # report, daily notes, index, context packs for agents). An Obsidian vault in
+  # its own git repository under ~/Projects, so it can also be a folder
+  # connected to Claude on this machine. The notes never enter this repo.
+  sops.secrets."work/gitlab-token" = { };
+  services.second-brain = {
+    enable = true;
+    dir = "${config.home.homeDirectory}/Projects/${configVars.username}/second_brain_obsidian";
+    # Merge-request board, read from GitLab with my own token.
+    gitlab = {
+      enable = true;
+      hostFile = config.sops.secrets."work/git-server".path;
+      tokenFile = config.sops.secrets."work/gitlab-token".path;
+    };
+    # launchd agents don't get the shell's CA bundle, and the GitLab calls need
+    # it behind the work network's TLS inspection.
+    environment.SSL_CERT_FILE = "/etc/ssl/certs/ca-certificates.crt";
+    # What people ask of me in Slack, from the cache slk already keeps.
+    slack.selfHandles = configVars.work.slack.selfHandles or [ ];
+    # Count the Slack triage's own model calls in the token ledger.
+    usage.logs.slack-triage = "${config.xdg.stateHome}/slack-triage/usage.jsonl";
+  };
+
   # Claude triages what slk sees: LEDs for anything worth seeing, and alerts
   # (phone via ntfy, read aloud in the office) through feanor's n8n. slk itself
   # is kept running by services.slk-watcher.background (darwin config).
@@ -62,6 +86,16 @@
     selfIds = configVars.work.slack.selfIds or { };
     webhookUrl = "https://${configVars.networking.subdomains.n8n}.${configVars.homeDomain}/webhook/slack-alert";
     webhookTokenFile = config.sops.secrets."homelab/n8n/slack-alerts/webhook-token".path;
+    # Each calendar reading is a model call that takes in the whole day's
+    # events, so read hourly (default 30). A meeting booked less than an hour
+    # ahead can be missed.
+    speech.calendar.refreshMinutes = 60;
+    # Read the schedule from the macOS calendar store with fixed rules instead
+    # of a model call. Only the work calendar, not the personal ones in the
+    # same store. Its title comes from nix-secrets
+    # (work.calendar.titles, a list of strings); unset reads every calendar.
+    speech.calendar.source = "local";
+    speech.calendar.local.calendars = configVars.work.calendar.titles or [ ];
   };
 
   programs.claude-code.package = pkgs.bleeding.claude-code;

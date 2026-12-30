@@ -63,9 +63,18 @@ let
       # Standalone Home Manager configurations (the Steam machines), which no
       # nixos/darwin host includes: without these, a change to a home module
       # they import is never evaluated for them.
+      #
+      # They live under legacyPackages.<system>, and a bare `.#homeConfigurations`
+      # resolves to the system running this script. On the Mac that evaluated
+      # the Steam configs against aarch64-darwin packages and Home Manager's
+      # darwin modules, which fails on Linux-only packages. Name their real
+      # platform instead; this only evaluates, so no Linux builder is needed.
+      # If a standalone config for another platform is ever added, this needs
+      # to become per-config.
+      HOME_SYSTEM=x86_64-linux
       mapfile -t HOME_CONFIGS < <(
         nix eval "''${override[@]}" --raw --apply 'cs: builtins.concatStringsSep "\n" (builtins.attrNames cs)' \
-          .#homeConfigurations 2>/dev/null || true
+          ".#legacyPackages.$HOME_SYSTEM.homeConfigurations" 2>/dev/null || true
       )
 
       declare -a LABELS=() ATTRS=()
@@ -82,7 +91,7 @@ let
       for h in "''${HOME_CONFIGS[@]:-}"; do
         [ -z "$h" ] && continue
         LABELS+=("home/$h")
-        ATTRS+=(".#homeConfigurations.\"$h\".activationPackage")
+        ATTRS+=(".#legacyPackages.$HOME_SYSTEM.homeConfigurations.\"$h\".activationPackage")
       done
 
       if [ "''${#LABELS[@]}" -eq 0 ]; then

@@ -43,6 +43,7 @@ rec {
   smolcoder = pkgs.callPackage ./smolcoder { };
   slk = pkgs.callPackage ./slk { };
   slack-watch = pkgs.callPackage ./slack-watch { };
+  second-brain = pkgs.callPackage ./second-brain { };
   wakatime-zsh-plugin = pkgs.callPackage ./wakatime-zsh-plugin { };
   journal-evidence = pkgs.callPackage ./journal-evidence { };
   whisparr-eros = pkgs.callPackage ./whisparr-eros { };

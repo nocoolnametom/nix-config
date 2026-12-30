@@ -12,3 +12,4 @@ delete_me
 .env.example
 *.env
 .xgrok
+__pycache__
