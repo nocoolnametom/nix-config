@@ -128,6 +128,44 @@ assert assigned == {"C1": "HANAKO", "C2": "TARO"}, assigned
 assigned, _ = resolve_names([{"page": "01", "name_evidence": [ev("self_intro", "MORI", "C1", "C1")]}])
 assert assigned == {"C1": "MORI"}, assigned
 
+# A cry of "Yamada Hanako!" filed as the crier's name card is not a card: she keeps her name, he
+# keeps his. The line can be on the next page, since pages are read a few at a time.
+line = lambda type_, text: [{"dialogue": [{"speaker": "NARRATION", "type": type_, "text": text}]}]
+card = dict(ev("name_card", "YAMADA HANAKO", "C1", None), quote="YAMADA HANAKO!")
+calls = [ev("addressed", "HANAKO", "C2", "C1"), ev("addressed", "HANAKO", "C2", "C3"),
+         ev("addressed", "MORI", "C1", "C2"), ev("addressed", "MORI", "C1", "C3")]
+for where in (0, 1):
+    book = [{"page": "1", "name_evidence": [card], "panels": []}, {"page": "2", "name_evidence": calls, "panels": []}]
+    book[where]["panels"] = line("thought", "Yamada Hanako!")
+    assigned, report = resolve_names(book)
+    assert assigned == {"C1": "MORI", "C2": "YAMADA HANAKO"} and not report["locked"], (where, assigned)
+# A printed card still outweighs everything, also when someone reads it aloud, or its text was not transcribed.
+for panels in (line("sign", "YAMADA HANAKO"), line("sign", "YAMADA HANAKO") + line("speech", "Yamada Hanako!"), []):
+    assigned, report = resolve_names([{"page": "1", "name_evidence": [card, *calls], "panels": panels}])
+    assert report["locked"] == {"C1": "YAMADA HANAKO"}, (panels, report["locked"])
+
+# Titles and pet names name nobody; a name beside a title does.
+assigned, _ = resolve_names([{"page": "1", "name_evidence": [ev("addressed", "MOM", "C1", "C2"), ev("addressed", "MOM", "C1", "C2"),
+                                                            ev("addressed", "HONEY", "C2", "C1"), ev("addressed", "MORI", "C3", "C1")]}])
+assert assigned == {"C3": "MORI"}, assigned
+
+# One line is not enough when other lines give the same person a name that is also someone else's.
+mixed = [ev("addressed", "TARO", "C1", "C2"), ev("addressed", "MORI", "C1", "C3"), ev("mentioned", "MORI", "C2", None)]
+assigned, report = resolve_names([{"page": "1", "name_evidence": mixed}])
+assert "C1" not in assigned and "C1 = TARO" in report["held"], (assigned, report["held"])
+# A second line settles it, and so does an introduction.
+for more in (ev("addressed", "TARO", "C1", "C3"), ev("self_intro", "TARO", "C1", "C1")):
+    assert resolve_names([{"page": "1", "name_evidence": [*mixed, more]}])[0]["C1"] == "TARO", more
+
+# But not a name with a clear owner: the stray line that gives it to someone else was misread.
+owned = [ev("addressed", "TARO", "C1", "C2"), ev("mentioned", "MORI", "C1", "C2"), *[ev("addressed", "MORI", "C3", "C2")] * 3]
+assert resolve_names([{"page": "1", "name_evidence": owned}])[0] == {"C1": "TARO", "C3": "MORI"}
+
+# Nor a name the person says: it is someone else's, and the reader took the speaker for the listener.
+said = [ev("addressed", "TARO", "C1", "C2"), ev("addressed", "MORI", "C1", "C1"), ev("mentioned", "MORI", "C2", None)]
+assigned, report = resolve_names([{"page": "1", "name_evidence": said}])
+assert assigned.get("C1") == "TARO" and not report["held"], (assigned, report["held"])
+
 # Resolved names are display-cased, but the original dialogue and evidence remain verbatim.
 old_pages = [{"panels": [{"characters": ["AKIRA", "C2 (short hair)"],
                           "description": "AKIRA greets C2.",

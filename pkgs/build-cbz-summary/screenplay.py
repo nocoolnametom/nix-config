@@ -628,6 +628,7 @@ def window_messages(cast, story, last_panel, batch, compact=False, prior_cast_bl
 # How much one piece of evidence says "this ID has this name".
 WEIGHTS = {"name_card": 5.0, "self_intro": 4.0, "introduced": 3.0, "addressed": 2.0,
            "swapped": 1.0, "mentioned": 0.5}
+STRONG_KINDS = ("name_card", "self_intro", "introduced")
 # Saying a name (to someone, or about someone) is evidence the SPEAKER is not it.
 SPEAKER_PENALTY = 1.5
 MIN_SCORE = 1.5
@@ -644,6 +645,12 @@ def base_id(x):
 _JOB_WORDS = {"ULTIMATE", "EDITOR", "CHIEF", "NEWBIE", "VETERAN", "NEWLYWED", "COMIC"}
 _COURTESY_WORDS = {"MISS", "MISTER", "MR", "MRS", "MS"}
 _TITLE_WORDS = _JOB_WORDS | _COURTESY_WORDS
+# Whatever the reader calls these, they do not name anyone.
+TITLES = {"SENSEI", "SENPAI", "SEMPAI", "KOHAI", "KOUHAI", "BOSS", "CHIEF", "MASTER", "MISTRESS", "EDITOR", "MANAGER",
+          "DIRECTOR", "PRESIDENT", "TEACHER", "PROFESSOR", "DOCTOR", "CAPTAIN", "SIR", "MADAM", "MAAM", "MISS", "MISTER",
+          "MR", "MRS", "MS", "SENIOR", "JUNIOR", "ROOKIE", "NEWBIE", "MOM", "MOTHER", "DAD", "FATHER", "BROTHER", "SISTER",
+          "HUSBAND", "WIFE", "UNCLE", "AUNT", "AUNTIE"}
+PETS = {"BABE", "BABY", "HONEY", "DARLING", "DEAR", "SWEETIE", "SWEETHEART", "LOVE", "CUTIE", "SUGAR", "BUDDY", "PAL"}
 
 
 def _drop_through_last_job(words):
@@ -856,10 +863,37 @@ def introduces(quote, key):
         (quote or "").replace("\u2019", "'"), re.I))
 
 
+def is_title(key):
+    """True for a name key that is only a title or a pet name ("MOM"): anybody can be called that."""
+    return bool(key) and set(key.split()) <= _COURTESY_WORDS | TITLES | PETS
+
+
+_SPOKEN = {"speech", "thought", "shout", "whisper"}
+
+
+def _only_spoken(row, pages, at):
+    """True when the text of a name card is a line someone says or thinks. The reader sometimes files
+    a cry of "Hanako!" as the card of the one who cries it. The line can be on the page before or
+    after, because pages are read a few at a time. A card whose text is nowhere stays a card."""
+    def flat(text):
+        return re.sub(r"[^A-Z0-9]", "", _plain(text).upper())
+    name = flat(row.get("name"))
+    text = flat(row.get("quote"))
+    text = text if name in text else name
+    for near in ([at], [at - 1, at + 1]):
+        kinds = {(d.get("type") or "").lower() for i in near if 0 <= i < len(pages)
+                 for pan in pages[i].get("panels") or [] for d in pan.get("dialogue") or []
+                 if text and text in flat(d.get("text"))}
+        if kinds:
+            return kinds <= _SPOKEN
+    return False
+
+
 def name_rows(pages):
     """(evidence rows with their name keys, words of credited authors and artists)."""
     rows, credits = [], set()
-    for p in pages:
+    pages = list(pages or [])
+    for at, p in enumerate(pages):
         for e in p.get("name_evidence") or []:
             kind = e.get("kind")
             quote = e.get("quote") or ""
@@ -872,13 +906,19 @@ def name_rows(pages):
             if kind == "credit":
                 credits |= {t for t in key.split() if len(t) > 2}
                 continue
+            if is_title(key):
+                continue
             who, by = base_id(e.get("who")), base_id(e.get("speaker"))
+            not_card = None
+            if e.get("kind") == kind == "name_card" and _only_spoken(e, pages, at):
+                # Whose name it is, the line does not say.
+                kind, not_card, who = "mentioned", who, None
             if kind in ("addressed", "mentioned") and by and who in (None, by) and introduces(quote, key):
                 kind, who = "self_intro", by
             elif kind == "self_intro" and re.search(_said_name(key) + r"\W*(?:san|kun|chan|sama)\b", quote, re.I):
                 kind = "mentioned"
             rows.append({"page": p.get("page"), "kind": kind, "name": key, "who": who, "speaker": by,
-                         "quote": e.get("quote"), "raw": key})
+                         "quote": e.get("quote"), "raw": key, **({"not_card_of": not_card} if not_card else {})})
     # "HANAKOSAN" is Hanako when the line, or another one, has the name apart from the honorific.
     names = {r["name"] for r in rows}
     for r in rows:
@@ -897,6 +937,30 @@ def name_rows(pages):
         flat = re.sub(r"(.)\1", r"\1", r["name"])
         r["name"] = max((n for n in count if re.sub(r"(.)\1", r"\1", n) == flat), key=lambda n: (count[n], -len(n), n))
     return [r for r in rows if not (set(r["name"].split()) & credits)], credits
+
+
+def _mixed_up(rows, canon):
+    """{(ID, name)} that rest on one line only, while other lines call that person something else and
+    one of the two names is also given to someone else. The lines about this person are mixed up, so
+    one is not enough. A name with a clear owner (three lines, and three times as many) says nothing
+    against anyone else: a stray line with it was misread."""
+    lines, sure = {}, set()
+    for r in rows:
+        name = canon.get(r["name"])
+        if not name or not r["who"] or r["kind"] == "swapped":
+            continue
+        if r["kind"] not in STRONG_KINDS and r["who"] == r["speaker"]:
+            continue  # they say it, so it is someone else's: the listener was misread
+        if r["kind"] in STRONG_KINDS:
+            sure.add((r["who"], name))
+        lines.setdefault(name, {}).setdefault(r["who"], []).append(r)
+    for ids in lines.values():
+        most = max(map(len, ids.values()))
+        for cid in [c for c, own in ids.items() if most >= 3 and len(own) * 3 <= most]:
+            del ids[cid]
+    return {(cid, name) for name, by_id in lines.items() for cid, own in by_id.items()
+            if len(own) == 1 and (cid, name) not in sure
+            and any(other != name and cid in ids and max(len(ids), len(by_id)) > 1 for other, ids in lines.items())}
 
 
 def resolve_names(pages, spell=None, fits=None):
@@ -925,6 +989,7 @@ def resolve_names(pages, spell=None, fits=None):
         if r["speaker"] and r["kind"] == "self_intro" and not r["who"]:
             r["kind"], r["speaker"] = "mentioned", None  # the line has the wrong speaker
     canon = cluster_names(r["name"] for r in rows)
+    held = _mixed_up(rows, canon)
     score = {}
     for r in rows:
         n = canon[r["name"]]
@@ -946,7 +1011,7 @@ def resolve_names(pages, spell=None, fits=None):
     strong = {}
     for r in rows:
         n = canon.get(r["name"]) if not r.get("dropped") else None
-        if n and r.get("who") and r["kind"] in ("name_card", "self_intro", "introduced"):
+        if n and r.get("who") and r["kind"] in STRONG_KINDS:
             strong.setdefault(n, set()).add(r["who"])
     for (cid, n) in list(score):
         holders = strong.get(n)
@@ -971,7 +1036,7 @@ def resolve_names(pages, spell=None, fits=None):
             if n != locked[cid]:
                 aliases.setdefault(cid, []).append(n)
             continue
-        if s < MIN_SCORE or cid in assigned or n in used or (fits and not fits(cid, n)):
+        if s < MIN_SCORE or cid in assigned or n in used or (cid, n) in held or (fits and not fits(cid, n)):
             continue
         assigned[cid] = n
         used.add(n)
@@ -1012,6 +1077,7 @@ def resolve_names(pages, spell=None, fits=None):
                for cid, names in aliases.items()}
     report = {"assigned": assigned, "locked": locked, "aliases": aliases, "suggestions": suggestions,
               "scores": {f"{c} = {n}": round(s, 2) for (c, n), s in sorted(score.items(), key=lambda kv: -kv[1])},
+              "held": [f"{c} = {n}" for c, n in sorted(held)],
               "credits_excluded": sorted(credits), "evidence": rows}
     return assigned, report
 
@@ -1762,6 +1828,10 @@ def main(argv=None):
     order = {page_label(n): k for k, n in enumerate(names)}
     pages.sort(key=lambda p: order.get(str(p.get("page")), len(order)))
 
+    if magi:
+        changed = people.look_at_hair(args.cbz, magi, pages, cast)
+        if changed:
+            print(f"hair color put right from the pictures: {', '.join(changed)}", file=sys.stderr)
     remap, merge_log = find_merges(args, pages, cast) if not args.no_merge else ({}, [])
     if remap:
         print(f"merged IDs: {remap}", file=sys.stderr)

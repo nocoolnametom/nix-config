@@ -3,7 +3,8 @@
 A page reader often swaps who speaks and who is spoken to, or misreads a letter. One short
 chapter cannot show that: its only line with a name gives the name to the wrong person. The
 other chapters can. This module reads the saved screenplays (never a page, and no model) and
-  1. learns for each name, from all chapters, the sex and the hair of the person who has it;
+  1. learns for each name, from all chapters, the sex and the hair of the person who has it (the
+     hair as described, and as the pictures show it: people.hair_tone);
   2. joins a one-letter misreading in one chapter to the name the other chapters have;
   3. votes again in each chapter: a line that gives a name to someone who cannot have it (the
      other sex, other hair) counts for the one who says it, if that person fits;
@@ -22,7 +23,7 @@ import series_cast
 MIN_LINES = 5      # an unnamed person with fewer lines is not looked for
 KNOWN = 4.0        # what a name needs in the other chapters before it is looked for in this one
 ROUNDS = 4
-STRONG = ("name_card", "self_intro", "introduced")
+STRONG = screenplay.STRONG_KINDS
 _HONORIFIC = {"male": r"kun", "female": r"chan"}
 
 
@@ -40,7 +41,9 @@ class Chapter:
         self.lines = screenplay.line_counts(self.pages)
         self.rows, _ = screenplay.name_rows(self.pages)
         self.sex = {cid: c.get("sex") for cid, c in self.cast.items() if c.get("sex_shown_by") and c.get("sex")}
-        self.hair = {cid: _hair(c.get("look")) for cid, c in self.cast.items()}
+        tone = {cid: people.hair_tone(c) for cid, c in self.cast.items()}
+        self.ink = {cid: t for cid, t in tone.items() if t in ("dark", "light")}
+        self.hair = {cid: _hair(people.look_to_compare(c)) for cid, c in self.cast.items()}
         self.words = {w for p in self.pages for pan in p.get("panels") or [] for d in pan.get("dialogue") or []
                       for w in re.findall(r"[A-Z]+", str(d.get("text") or "").upper())}
         self.names, self.report = {}, {}
@@ -87,7 +90,7 @@ class Names:
         for ch in chapters:
             for cid, name in ch.names.items():
                 score = min(6.0, ch.report["scores"].get(f"{cid} = {name}", 0))
-                for what, value in (("sex", ch.sex.get(cid)), ("hair", ch.hair.get(cid))):
+                for what, value in (("sex", ch.sex.get(cid)), ("hair", ch.hair.get(cid)), ("ink", ch.ink.get(cid))):
                     if value and score > 0:
                         self._add(name, ch.source, what, value, score)
                 if score > 0:
@@ -127,7 +130,7 @@ def _fits(ch, names):
         if ch.sex.get(cid) == "male" and people.name_is_hers(name) \
                 and names.known(name, "sex", without=ch.source) != "male":
             return None  # but whose name it is is not known
-        for what, mine in (("sex", ch.sex.get(cid)), ("hair", ch.hair.get(cid))):
+        for what, mine in (("sex", ch.sex.get(cid)), ("hair", ch.hair.get(cid)), ("ink", ch.ink.get(cid))):
             # The other chapters must say so, and still do with this one counted: of two chapters
             # that contradict each other, neither corrects the other.
             known = names.known(name, what)
@@ -149,7 +152,10 @@ def _by_elimination(ch, names, spell, fits):
                 and not any(names.whole.get(t, t) == whole for t in taken):
             loose.add(whole)
     # Only people who are really in the chapter; one whose sex was not shown could be anyone.
-    unnamed = [cid for cid, n in ch.lines.items() if cid in ch.cast and n >= MIN_LINES and cid not in ch.names]
+    # Nor one who is spoken to by a name that cannot be theirs: several people may share that ID.
+    muddled = {r["not_theirs"] for r in ch.report["evidence"] if r.get("not_theirs") and r["kind"] == "addressed"}
+    unnamed = [cid for cid, n in ch.lines.items() if cid in ch.cast and n >= MIN_LINES and cid not in ch.names
+               and cid not in muddled]
     could = {name: [cid for cid in unnamed if fits(cid, name)] for name in loose}
     out = {}
     for name, ids in could.items():
@@ -222,9 +228,15 @@ def changes(chapters):
             misread = {r["read_as"] for r in rows if r.get("read_as")}
             right = {r["name"] for r in rows}
             unclean = {r["raw"] for r in rows if r["raw"] != r["name"]} - right
-            # A new vote on the same lines is no reason to give up a name: only what the other
+            # What an older version named someone by, and no longer counts: a title, a card that was
+            # only spoken, one line among mixed-up ones.
+            gone = {(r["not_card_of"], names_of(r["name"])) for r in rows if r.get("not_card_of")}
+            gone |= {tuple(row.split(" = ", 1)) for row in ch.report["held"]}
+            gone = {(cid, key) for cid, key in gone if names_of(found.get(cid)) != key}
+            # Otherwise a new vote on the same lines is no reason to give up a name: only what the other
             # chapters show, or a spelling that is known to be wrong.
-            stays = {cid for cid, key in saved.items() if key and fits(cid, key) and key not in misread | unclean}
+            stays = {cid for cid, key in saved.items() if key and fits(cid, key) and key not in misread | unclean
+                     and not screenplay.is_title(key) and (cid, names_of(key)) not in gone}
             held = {names_of(key) for cid, key in saved.items() if cid in stays}
             for cid, person in ch.cast.items():
                 old, new = person.get("name"), found.get(cid)
@@ -235,7 +247,8 @@ def changes(chapters):
                     new = None
                 if not new and not saved[cid]:
                     continue
-                why = how[cid] if new else "does not fit the other chapters"
+                why = how[cid] if new else (
+                    "does not fit the other chapters" if not fits(cid, saved[cid]) else "not enough shows that name")
                 evidence = [{k: r.get(k) for k in ("kind", "name", "quote")} for r in rows
                             if r.get("who") == cid and new and series_cast._names_compatible(r["name"], new)]
                 out.setdefault(source, {})[cid] = (old, screenplay.reader_name(new) if new else None, why, evidence)

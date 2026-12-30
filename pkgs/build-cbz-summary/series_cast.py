@@ -895,6 +895,8 @@ def update(doc, chapter_cast, lines=None, source="", links=None, plot="", tool="
                 "lines": int(lines.get(cid, 0)),
                 "evidence": (evidence or {}).get(cid) or [],
             }
+            if c.get("hair_seen"):
+                chapter_people[cid]["hair_seen"] = c["hair_seen"]
         doc.setdefault("books", []).append({
             "source": source,
             "date": datetime.date.today().isoformat(),

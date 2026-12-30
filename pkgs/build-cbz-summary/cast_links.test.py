@@ -7,10 +7,14 @@ import os
 import re
 import sys
 import tempfile
+import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from PIL import Image, ImageDraw  # noqa: E402
+
 import cast_links  # noqa: E402
 import series_cast  # noqa: E402
+import sidecar  # noqa: E402
 
 LOOK = "short dark hair, glasses"
 
@@ -228,10 +232,61 @@ def test_short_and_long_names(tmp):
         assert joined == [] and n == len(chapters), (i, joined, n)
 
 
+def with_pictures(folder, n, hair):
+    """Give a saved chapter its book: six pages with one head of C1, and the Magiv3 marks for them."""
+    path = os.path.join(folder, f"c{n:02d}.cbz")
+    im = Image.new("RGB", (200, 200), "white")
+    ImageDraw.Draw(im).rectangle((20, 20, 120, 60), fill=hair)
+    labels = [f"{k:03d}" for k in range(1, 7)]
+    with zipfile.ZipFile(path, "w") as z:
+        for label in labels:
+            with z.open(label + ".png", "w") as f:
+                im.save(f, "PNG")
+    marks = {"format": sidecar.MAGIV_FORMAT, "book_key": f"key{n}", "pages": [
+        {"page": p, "detections": {"characters": [[20, 20, 120, 130]], "character_cluster_labels": [0]}} for p in labels]}
+    files = sidecar.paths(path)
+    os.makedirs(os.path.dirname(files["magiv"]), exist_ok=True)
+    with open(files["magiv"], "w") as f:
+        json.dump(marks, f)
+    doc = load(folder, n)
+    doc["book_key"] = f"key{n}"
+    doc["pages"] = [dict(doc["pages"][0], page=labels[0], people={"A": "C1"})] + [
+        {"page": p, "people": {"A": "C1"}, "panels": []} for p in labels[1:]]
+    with open(files["screenplay"], "w") as f:
+        json.dump(doc, f)
+
+
+def test_hair_in_the_pictures(tmp):
+    """Chapters saved before hair was looked at get it from the book beside them. The same tone is as
+    good as a shared mark for a short and a long name; the opposite tone keeps them apart."""
+    def run(name, *hair, look="dark hair"):
+        d = os.path.join(tmp, name)
+        chapter(d, 1, {"C1": ("Hana", look)}, [("C1", "Tea?")], [("addressed", "Hana", "C1", "C2")])
+        chapter(d, 2, {"C1": ("Yamada Hana", look)}, [("C1", "Tea?")],
+                [("addressed", e, "C1", "C2") for e in ("Yamada Hana", "Hana")])
+        for n, color in enumerate(hair, 1):
+            with_pictures(d, n, color)
+        doc = first_pass(d)
+        return cast_links.second_pass(d, doc, Model({}))[1], doc, d
+    assert run("none")[0] == []
+    joined, doc, d = run("same", "black", "black")
+    assert joined == [("HANA", "YAMADA HANA")], joined
+    assert load(d, 1)["cast"]["C1"]["hair_seen"] == {"dark": 6, "light": 0}
+    assert doc["books"][0]["people"]["C1"]["hair_seen"] == {"dark": 6, "light": 0}, doc["books"][0]
+    assert run("other", "black", "white")[0] == []
+    assert len(run("mark", look=LOOK)[0]) == 1 and run("mark-other", "black", "white", look=LOOK)[0] == []
+    # Marks made for other pages are not used.
+    marks = sidecar.paths(os.path.join(d, "c01.cbz"))["magiv"]
+    saved = {"c01.cbz": dict(load(d, 1), book_key="else")}
+    saved["c01.cbz"]["raw_cast"] = {"C1": {"look": "dark hair"}}
+    assert os.path.isfile(marks) and cast_links.look_at_pictures(d, {"books": []}, saved) == 0
+
+
 with tempfile.TemporaryDirectory(prefix="cast-links-test-") as tmp:
     test_a_later_name_reaches_an_unnamed_person(tmp)
     test_answers_that_are_refused(tmp)
     test_a_second_name_of_someone_named(tmp)
     test_new_names_and_anthologies(tmp)
     test_short_and_long_names(tmp)
+    test_hair_in_the_pictures(tmp)
 print("ok")

@@ -2,18 +2,22 @@
 #
 #  cbz-summary-batch - build-cbz-summary over the whole CBZ library, politely
 #
-#  Two services that take the library's books one at a time from the host
+#  Services that take the library's books one at a time from the host
 #  that holds them (over SSH, as the account cbz-summary-batch-target.nix
 #  makes there). See pkgs/cbz-summary-batch.
 #   - cbz-summary-batch-magiv: Magiv3 only (on `magivDevice`), keeping its
 #     marks for every page beside the book (.magiv/BOOK.json), and adds the
-#     Magiv tag in write mode. Fast; it runs ahead.
+#     Magiv tag in write mode. Fast; it runs ahead, by `magivMaxAhead` books
+#     at most: then it ends, and its daily timer starts it again.
 #   - cbz-summary-batch: books Magiv3 is done for: normalizes their tags,
 #     summarizes them with build-cbz-summary (the vision model on
 #     `programs.build-cbz-summary.llmHost`), keeps the screenplay beside the
 #     book (.screenplay/BOOK.json and .md), writes ComicInfo.xml and tags
 #     (including AI Summary when complete), and
 #     copies each book back only if nobody changed it meanwhile.
+#   - cbz-summary-batch-2 and on, with `workers` above 1: the same beside it,
+#     never in the same folder. They start, stop and restart with
+#     cbz-summary-batch, so that is the only name to use.
 #  They keep the sidecars in a mirror under `stateDir` too; `sidecars` says
 #  whether they also go up to the library ("dry-run" lists what would, in
 #  stateDir/sidecars-dry-run.jsonl).
@@ -32,8 +36,9 @@
 #  or uncertain result adds Flagged in write mode and retains the summary and
 #  sidecars for review. `cbz-summary-batch-status` lists them (see flagged.README).
 #  Each stage holds a persistent per-book reservation on the source host through
-#  its queue update. A reserved book waits without using an attempt; recovery of
-#  an abandoned reservation is documented in cbz-summary-batch-target.nix.
+#  its queue update, or until it is stopped. A reserved book and the rest of its
+#  folder wait without using an attempt; recovery of an abandoned reservation is
+#  documented in cbz-summary-batch-target.nix.
 #
 #  mode "report" (the default) writes no book back: start the stages by hand
 #  (`systemctl start cbz-summary-batch-magiv`, then `cbz-summary-batch`),
@@ -129,6 +134,7 @@ let
       min_free_memory_gib = cfg.minFreeMemoryGiB;
       min_free_gpu_gib = cfg.minFreeGpuGiB;
       rediscover_hours = 24;
+      max_ahead = cfg.magivMaxAhead;
     };
     tools = {
       build_cbz_summary = lib.getExe pkgs.build-cbz-summary;
@@ -178,6 +184,9 @@ let
       StateDirectory = lib.removePrefix "/var/lib/" cfg.stateDir;
       # Exit 75 (low memory) and failures: try again later.
       Restart = "on-failure";
+      # Only the batch itself is told to stop: it ends the book's tool, lets a
+      # copy to the library that has begun finish, and releases the book.
+      KillMode = "mixed";
       RestartSec = cfg.restartAfter;
       # Last in line for CPU, disk and memory.
       Nice = 19;
@@ -195,6 +204,11 @@ let
       ReadWritePaths = [ cfg.stateDir ];
     };
   };
+
+  # The names of the screenplay stage's further processes.
+  helpers = lib.genAttrs' (lib.range 2 cfg.workers) (
+    n: lib.nameValuePair "cbz-summary-batch-${toString n}" n
+  );
 
   timer = lib.mkIf (cfg.mode == "write") {
     wantedBy = [ "timers.target" ];
@@ -345,6 +359,26 @@ in
       default = 8;
       description = "CPU threads for Magiv3.";
     };
+    workers = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 1;
+      description = ''
+        Books the screenplay stage reads at once, each in a process of its own
+        and from different folders. Worth it when the model server answers
+        several requests together faster than one after the other; leave it
+        room for its other users.
+      '';
+    };
+    magivMaxAhead = lib.mkOption {
+      type = lib.types.ints.unsigned;
+      default = 0;
+      description = ''
+        End the Magiv3 stage once this many books wait for the screenplay stage,
+        to leave the GPU to others; its daily timer (mode "write") starts it
+        again. More than the screenplay stage reads in a day, so that it never
+        runs out. 0: no limit.
+      '';
+    };
     minFreeMemoryGiB = lib.mkOption {
       type = lib.types.ints.unsigned;
       default = 8;
@@ -426,8 +460,20 @@ in
 
     systemd.tmpfiles.rules = [ "L+ ${cfg.stateDir}/flagged.README - - - - ${flaggedReadme}" ];
 
-    systemd.services.cbz-summary-batch-magiv = stage "build-cbz-summary over the CBZ library: Magiv3" "--stage magiv";
-    systemd.services.cbz-summary-batch = stage "build-cbz-summary over the CBZ library: screenplays" "--stage screenplay";
+    systemd.services = {
+      cbz-summary-batch-magiv = stage "build-cbz-summary over the CBZ library: Magiv3" "--stage magiv";
+      cbz-summary-batch = lib.mkMerge [
+        (stage "build-cbz-summary over the CBZ library: screenplays" "--stage screenplay")
+        { wants = map (name: "${name}.service") (lib.attrNames helpers); }
+      ];
+    }
+    // lib.mapAttrs (
+      _: n:
+      lib.mkMerge [
+        (stage "build-cbz-summary over the CBZ library: screenplays, process ${toString n}" "--stage screenplay --worker ${toString n}")
+        { partOf = [ "cbz-summary-batch.service" ]; }
+      ]
+    ) helpers;
     systemd.timers.cbz-summary-batch-magiv = timer;
     systemd.timers.cbz-summary-batch = timer;
   };

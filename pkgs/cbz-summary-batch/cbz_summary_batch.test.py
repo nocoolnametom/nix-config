@@ -870,8 +870,142 @@ def test_stage_reservations():
             os.environ.update(saved)
 
 
+def test_processes_side_by_side():
+    """Two processes share the queue without working in one folder at once; a stop releases the book; a
+    reservation left behind holds up only its own folder; the magiv stage ends far enough ahead."""
+    import book_lock
+    import signal
+    import subprocess
+    import time
+    with tempfile.TemporaryDirectory(prefix="cbz-side-") as tmp:
+        library, bin_dir, locks = (os.path.join(tmp, n) for n in ("library", "bin", "locks"))
+        for folder in (library, bin_dir, locks):
+            os.mkdir(folder)
+        ran, slow = os.path.join(tmp, "ran"), os.path.join(tmp, "slow")
+        tool = os.path.join(tmp, "tool")
+        for path, text in ((os.path.join(bin_dir, "ssh"), FAKE_SSH.replace("BASH", shutil.which("bash"))),
+                           (tool, f"""#!{sys.executable}
+import json, os, sys, time
+book = sys.argv[sys.argv.index("-i") + 1]
+def note(what):
+    fd = os.open({ran!r}, os.O_WRONLY | os.O_APPEND | os.O_CREAT)
+    os.write(fd, (json.dumps([what, os.path.relpath(book, sys.argv[0] + "/..").split("/library/")[1], time.monotonic(),
+                              sys.argv[sys.argv.index("-o") + 1] if "-o" in sys.argv else ""]) + "\\n").encode())
+note("start")
+time.sleep(30 if os.path.exists({slow!r}) else 0.4)
+note("end")
+""")):
+            with open(path, "w") as f:
+                f.write(text)
+            os.chmod(path, 0o755)
+        env = dict(os.environ, PATH=bin_dir + os.pathsep + os.environ["PATH"], LIBRARY=library)
+
+        def setup(name, books, magiv="done", extra=""):
+            state = os.path.join(tmp, name)
+            os.mkdir(state)
+            db = batch.open_db(state)
+            for book in books:
+                path = os.path.join(library, book)
+                os.makedirs(os.path.dirname(path), exist_ok=True)
+                make_book(path)
+                db.execute("INSERT INTO books (path, magiv) VALUES (?, ?)", (path, magiv))
+            db.execute("INSERT INTO meta VALUES ('discovered', ?)", (str(time.time()),))
+            db.commit()
+            config = os.path.join(state, "config.toml")
+            with open(config, "w") as f:
+                f.write(f'[source]\nssh = "batch@library"\nroots = []\nlock_dir = "{locks}"\n[batch]\n'
+                        f'state_dir = "{state}"\nmode = "write"\n{extra}\n[tools]\nbuild_cbz_summary = "{tool}"\n'
+                        'normalize_cbz_tags = ""\n')
+            if os.path.exists(ran):
+                os.remove(ran)
+            return db, config
+
+        def start(config, *args):
+            return subprocess.Popen([sys.executable, "-B", "-I", batch.__file__, "--config", config, *args], env=env,
+                                    stderr=subprocess.PIPE, text=True)
+
+        def log():
+            if not os.path.exists(ran):
+                return []
+            with open(ran) as f:
+                return [json.loads(line) for line in f if line.endswith("\n")]
+
+        def wait(done, what):
+            end = time.monotonic() + 20
+            while not done():
+                assert time.monotonic() < end, what
+                time.sleep(0.05)
+
+        books = [f"{folder}/c0{n}.cbz" for folder in ("Tea Shop", "Rice Shop") for n in (1, 2, 3)]
+        db, config = setup("two", books)
+        both = [start(config), start(config, "--worker", "2")]
+        errors = [p.communicate(timeout=60)[1] for p in both]
+        assert [p.returncode for p in both] == [0, 0], errors
+        assert db.execute("SELECT status, count(*) FROM books GROUP BY 1").fetchall() == [("done", 6)], errors
+        spans = {}
+        for what, book, at, out in log():
+            spans.setdefault(book, {})[what] = at
+            spans[book]["out"] = out
+        assert sorted(spans) == sorted(books) and len(log()) == 12, log()  # each book once
+        for folder in ("Tea Shop", "Rice Shop"):  # one after the other, in order
+            a, b, c = (spans[f"{folder}/c0{n}.cbz"] for n in (1, 2, 3))
+            assert a["end"] < b["start"] and b["end"] < c["start"], spans
+        x, y = spans["Tea Shop/c01.cbz"], spans["Rice Shop/c01.cbz"]
+        assert x["start"] < y["end"] and y["start"] < x["end"], spans  # side by side
+        assert x["out"] != y["out"], spans
+        assert os.listdir(locks) == []
+
+        # The folder lock by itself: another process cannot take the folder until this one gives it back.
+        mine = batch.Folders(tmp, "screenplay")
+        other = [sys.executable, "-B", "-I", "-c", f"import sys; sys.path.insert(0, {os.path.dirname(batch.__file__)!r}); "
+                 f"import cbz_summary_batch as b; f = b.Folders({tmp!r}, 'screenplay'); print(f.take('/a'), f.take('/b'))"]
+        assert mine.take("/a")
+        assert subprocess.run(other, capture_output=True, text=True).stdout == "False True\n"
+        mine.give("/a")  # and the other process's lock on /b ended with it
+        assert mine.take("/b") and subprocess.run(other, capture_output=True, text=True).stdout == "True False\n"
+        mine.file.close()
+
+        # Stopped halfway: the book is released and stays queued, without using an attempt.
+        db, config = setup("stop", ["Tea Shop/c01.cbz"])
+        open(slow, "w").close()
+        p = start(config)
+        wait(log, "the tool did not start")
+        assert len(os.listdir(locks)) == 1
+        t0 = time.monotonic()
+        p.send_signal(signal.SIGTERM)
+        error = p.communicate(timeout=20)[1]
+        assert p.returncode == 0 and time.monotonic() - t0 < 10 and "stopping as asked" in error, (p.returncode, error)
+        assert os.listdir(locks) == [] and [r[0] for r in log()] == ["start"]
+        assert db.execute("SELECT status, attempts FROM books").fetchall() == [("pending", 0)]
+        os.remove(slow)
+
+        # A reservation nobody releases: its folder waits, the others are read.
+        db, config = setup("held", ["A Shop/c01.cbz", "A Shop/c02.cbz", "Tea Shop/c01.cbz"])
+        held = book_lock.acquire_local(locks, os.path.join(library, "A Shop/c01.cbz"), "screenplay")
+        p = start(config)
+        wait(lambda: db.execute("SELECT count(*) FROM books WHERE status = 'done'").fetchone()[0], "it waited for one book")
+        assert {r[1] for r in log()} == {"Tea Shop/c01.cbz"}, log()
+        p.send_signal(signal.SIGTERM)
+        assert p.wait(timeout=20) == 0
+        p.stderr.close()
+        book_lock.release_local(held)
+
+        # Two books wait for the other stage already.
+        db, config = setup("ahead", ["Tea Shop/c01.cbz", "Tea Shop/c02.cbz"], extra="max_ahead = 2")
+        db.execute("INSERT INTO books (path) VALUES (?)", (os.path.join(library, "Tea Shop/c03.cbz"),))
+        db.commit()
+        p = start(config, "--stage", "magiv")
+        assert "far enough ahead" in p.communicate(timeout=20)[1] and p.returncode == 0 and log() == []
+        db.execute("UPDATE books SET status = 'done' WHERE path LIKE '%c01.cbz'")
+        db.commit()
+        p = start(config, "--stage", "magiv", "--limit", "1")
+        p.communicate(timeout=20)
+        assert [r[1] for r in log()] == ["Tea Shop/c03.cbz"] * 2, log()
+
+
 test_book_reservations()
 test_stage_reservations()
+test_processes_side_by_side()
 test_nested_series_cast_upload()
 test_chapter_order()
 test_linking_files_travel()

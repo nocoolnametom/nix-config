@@ -1,4 +1,4 @@
-"""cbz-summary-batch: run build-cbz-summary over a remote CBZ library, one book at a time.
+"""cbz-summary-batch: run build-cbz-summary over a remote CBZ library.
 
   cbz-summary-batch --config CONFIG.toml [--stage magiv|screenplay] [--limit N]
   cbz-summary-batch --config CONFIG.toml --status | --discover | --sync | --move-root OLD NEW
@@ -17,7 +17,17 @@ Two stages, each its own process (they share the queue, state_dir/state.db):
               edited it meanwhile), keeping its mode, then moves it over the original in one step.
 Both stages reserve each book on the library host until its queue status is committed. A
 reservation survives disconnects and crashes: an abandoned one needs manual investigation
-and removal. A busy book stays queued without using an attempt.
+and removal. A busy book stays queued without using an attempt, and the run goes on with other
+folders. Being stopped (SIGTERM) is not a crash: the book's tool is ended, the reservation
+released and the book stays queued; its finished pages are kept. The service manager must
+signal this process alone (systemd's KillMode=mixed), so that a copy to the library that has
+begun can finish first.
+
+Several processes may run the screenplay stage on one state_dir, to use a model server that
+answers two requests faster than one after the other: the first as above, each further one
+with --worker 2, 3, ... (these only read books; looking for new ones, uploading what is left
+and queuing what is out of date is the first one's). They never work in one folder at once,
+because its chapters share .series-cast and are read in order.
 
 The screenplay stage does not pass --series-cast unless [tools] series_cast = true, and picks the
 next book in chapter order within each folder (c02 before c10) so the shared .series-cast
@@ -59,6 +69,8 @@ Config (TOML):
   limit = 0                               # books per run; 0: no limit
   min_free_memory_gib = 0                 # don't start a book below this
   min_free_gpu_gib = 0                    # magiv stage: nor below this much free GPU memory
+  max_ahead = 0                           # magiv stage: end once this many books wait for the
+                                          # screenplay stage (a timer starts it again); 0: no limit
   rediscover_hours = 24
   [tools]
   build_cbz_summary = "build-cbz-summary"
@@ -77,7 +89,9 @@ Config (TOML):
   rules = "..."
 """
 import argparse
+import contextlib
 import datetime
+import fcntl
 import glob
 import hashlib
 import io
@@ -86,6 +100,7 @@ import os
 import re
 import shlex
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -107,6 +122,66 @@ LOCK_RETRY_S = 30
 STAGES = ("magiv", "screenplay")
 # The sidecar files of a book, relative to its folder (as build-cbz-summary's sidecar.paths).
 SIDECARS = ((".magiv", ".json"), (".screenplay", ".json"), (".screenplay", ".md"))
+
+
+class Stopping(SystemExit):
+    """Asked to stop (SIGTERM). Code 0, so that the service does not count as failed."""
+
+    def __init__(self):
+        super().__init__(0)
+
+
+STOP = {"asked": False, "holds": 0}
+
+
+def ask_to_stop(*_):
+    STOP["asked"] = True
+    if not STOP["holds"]:
+        raise Stopping()
+
+
+@contextlib.contextmanager
+def finish_first():
+    """Put off a stop until the block is done."""
+    STOP["holds"] += 1
+    try:
+        yield
+    finally:
+        STOP["holds"] -= 1
+    if STOP["asked"] and not STOP["holds"]:
+        raise Stopping()
+
+
+class Folders:
+    """Which library folder each process works in: a lock on one byte of one file for each, which the
+    kernel drops when the process ends, however it ends."""
+
+    def __init__(self, state, stage):
+        self.file = open(os.path.join(state, f"folders-{stage}.lock"), "a")
+
+    def _lock(self, how, folder):
+        at = int(hashlib.sha256(os.fsencode(folder)).hexdigest()[:12], 16)
+        fcntl.lockf(self.file, how, 1, at, os.SEEK_SET)
+
+    def take(self, folder):
+        try:
+            self._lock(fcntl.LOCK_EX | fcntl.LOCK_NB, folder)
+        except (BlockingIOError, PermissionError):
+            return False
+        return True
+
+    def give(self, folder):
+        self._lock(fcntl.LOCK_UN, folder)
+
+
+def append_line(path, record):
+    """One line of JSON in one write: several processes add to these files."""
+    data = (json.dumps(record, ensure_ascii=False) + "\n").encode("utf-8", "surrogateescape")
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
 
 
 def log(msg):
@@ -155,10 +230,12 @@ def chapter_sort_key(path):
     return [(int(p) if p.isdigit() else p) for p in parts]
 
 
-def next_book(rows):
-    """The next of the pending rows of (path, attempts, stale parts): finished books that only need
-    their text judged again (quick), then those to be read again, then new ones; each in
-    chapter order."""
+def next_book(rows, skip=()):
+    """The next of the pending rows of (path, attempts, stale parts) outside the folders in skip:
+    finished books that only need their text judged again (quick), then those to be read again,
+    then new ones; each in chapter order."""
+    rows = [row for row in rows if os.path.dirname(row[0]) not in skip]
+
     def turn(row):
         stale = set((row[2] or "").split(",")) - {""} if len(row) > 2 else set()
         return 2 if not stale else 1 if stale & {"magiv", "pages"} else 0
@@ -202,7 +279,12 @@ class Remote:
     def run(self, script, stdin=None, stdout=None, check=True, input=None):
         """Run script on the library's host. While the host cannot be reached, wait and try
         again (from the start of stdin and stdout, which are files); after OFFLINE_MAX_S stop
-        as for low memory, so that no book is blamed for it."""
+        as for low memory, so that no book is blamed for it. A script that has begun is not
+        interrupted by a stop, so the host is never left working on a book that was released."""
+        with finish_first():
+            return self._run(script, stdin, stdout, check, input)
+
+    def _run(self, script, stdin, stdout, check, input):
         start = time.monotonic()
         waiting = False
         while True:
@@ -211,6 +293,8 @@ class Remote:
             if r.returncode != SSH_FAILED:
                 break
             why = r.stderr.decode(errors="replace").strip()
+            if STOP["asked"]:
+                raise Stopping()
             if time.monotonic() - start >= OFFLINE_MAX_S:
                 log(f"library host still unreachable: {why}")
                 raise SystemExit(EXIT_LOW_MEMORY)
@@ -548,13 +632,21 @@ class Mirror:
         self.db.commit()
         return changes
 
-    def sync(self):
-        """Upload what earlier runs left unsynced (only with sidecars = "write")."""
+    def sync(self, folders=None):
+        """Upload what earlier runs left unsynced (only with sidecars = "write"), except in folders
+        another process works in."""
         if not self.upload:
             return 0
         paths = [r[0] for r in self.db.execute("SELECT path FROM books WHERE unsynced = 1 AND redo = 0 ORDER BY path")]
         for path in paths:
-            changes = self.push(path)
+            folder = os.path.dirname(path)
+            if folders and not folders.take(folder):
+                continue
+            try:
+                changes = self.push(path)
+            finally:
+                if folders:
+                    folders.give(folder)
             log(f"synced {path}: {', '.join(f'{a} {n}' for a, n, _ in changes) or 'already the same'}")
         return len(paths)
 
@@ -608,11 +700,11 @@ def process_magiv(db, remote, mirror, cfg, path):
                 return "error", "changed on the source while being processed"
             written = True
         changes = mirror.push(path, theirs)
-        with open(os.path.join(state, "report.jsonl"), "a") as f:
-            f.write(json.dumps({"path": path, "time": now(), "stage": "magiv",
-                                "mode": cfg["batch"].get("mode", "report"), "written": written,
-                                "changes": info_changes, "sidecars": [f"{a} {n}" for a, n, _ in changes],
-                                "sidecars_uploaded": mirror.upload}, ensure_ascii=False) + "\n")
+        append_line(os.path.join(state, "report.jsonl"),
+                    {"path": path, "time": now(), "stage": "magiv",
+                     "mode": cfg["batch"].get("mode", "report"), "written": written,
+                     "changes": info_changes, "sidecars": [f"{a} {n}" for a, n, _ in changes],
+                     "sidecars_uploaded": mirror.upload})
         return "done", "sidecar " + ("unchanged" if not changes else "uploaded" if mirror.upload else "not uploaded (dry run)")
     finally:
         if os.path.exists(local):
@@ -623,6 +715,8 @@ def process(db, remote, mirror, cfg, path):
     """The screenplay stage for one book. Returns its new status and a note."""
     state, tools, mode = cfg["batch"]["state_dir"], cfg["tools"], cfg["batch"].get("mode", "report")
     books = os.path.join(state, "books")
+    own = f"-{cfg['worker']}" if cfg.get("worker", 1) > 1 else ""  # this process's temporary files
+    readable = os.path.join(books, f"screenplay{own}.md")
     os.makedirs(books, exist_ok=True)
     stat = remote.stat(path)
     if stat is None:
@@ -649,7 +743,7 @@ def process(db, remote, mirror, cfg, path):
             db.commit()
         before = comicinfo(local)
         if tools.get("normalize_cbz_tags"):
-            report = os.path.join(state, "normalize-report.tmp.jsonl")
+            report = os.path.join(state, f"normalize-report{own}.tmp.jsonl")
             if os.path.exists(report):
                 os.remove(report)
             r = subprocess.run([tools["normalize_cbz_tags"], "--vocabulary", tools["vocabulary"],
@@ -658,7 +752,7 @@ def process(db, remote, mirror, cfg, path):
             if r.returncode:
                 return "error", f"normalize-cbz-tags: {r.stderr.strip()[-500:]}"
         cmd = [tools.get("build_cbz_summary", "build-cbz-summary"), "-i", local, "--sidecars",
-               "-o", os.path.join(books, "screenplay.md"), "--json", jpath]
+               "-o", readable, "--json", jpath]
         cmd += list(tools.get("build_args") or [])
         if tools.get("series_cast", False) and "--series-cast" not in cmd:
             cmd.append("--series-cast")
@@ -689,15 +783,14 @@ def process(db, remote, mirror, cfg, path):
             db.commit()
             return "error", "changed on the source while being processed"
         sidecars = mirror.push(path, theirs)
-        with open(os.path.join(state, "report.jsonl"), "a") as f:
-            f.write(json.dumps({"path": path, "time": now(), "mode": mode, "written": written,
-                                **({"status": "flagged"} if flagged else {}),
-                                "changes": changes, "sidecars": [f"{a} {n}" for a, n, _ in sidecars],
-                                "sidecars_uploaded": mirror.upload}, ensure_ascii=False) + "\n")
+        append_line(os.path.join(state, "report.jsonl"),
+                    {"path": path, "time": now(), "mode": mode, "written": written,
+                     **({"status": "flagged"} if flagged else {}),
+                     "changes": changes, "sidecars": [f"{a} {n}" for a, n, _ in sidecars],
+                     "sidecars_uploaded": mirror.upload})
         if flagged:
             why = flag_reason(r)
-            with open(os.path.join(state, "flagged.jsonl"), "a") as f:
-                f.write(json.dumps({"date": now(), "path": path, "reason": why}, ensure_ascii=False) + "\n")
+            append_line(os.path.join(state, "flagged.jsonl"), {"date": now(), "path": path, "reason": why})
         made = dict(sidecar_made_with(mirror, path), **{k: v for k, v in cfg.get("now_with", {}).items() if k == "rules"})
         db.execute("UPDATE books SET redo = 0, stale = NULL, made = ? WHERE path = ?", (json.dumps(made), path))
         db.commit()
@@ -709,7 +802,7 @@ def process(db, remote, mirror, cfg, path):
         status = "done" if mode == "write" else "reported"
         return status, f"{len(changes)} fields changed" + (", written back" if written else "")
     finally:
-        for p in (local, os.path.join(books, "screenplay.md")):
+        for p in (local, readable):
             if os.path.exists(p):
                 os.remove(p)
 
@@ -780,11 +873,13 @@ def queue_stale(db, mirror, cfg, now_with):
     return count
 
 
-def second_pass_due(db, todo):
-    """A finished book of a folder that waits for its second pass and has nothing left to read,
-    or None. A book whose Magiv3 stage failed or that is missing is not waited for."""
+def second_pass_due(db, todo, skip=()):
+    """A finished book of a folder (not in skip) that waits for its second pass and has nothing left to
+    read, or None. A book whose Magiv3 stage failed or that is missing is not waited for."""
     for (key,) in db.execute("SELECT key FROM meta WHERE key LIKE 'second_pass:%' ORDER BY key").fetchall():
         folder = key.split(":", 1)[1]
+        if folder in skip:
+            continue
         rows = [r for r in db.execute("SELECT path, status, magiv FROM books WHERE substr(path, 1, ?) = ?",
                                       (len(folder) + 1, folder + "/")) if os.path.dirname(r[0]) == folder]
         if any(status in todo and magiv in ("pending", "done") for _, status, magiv in rows):
@@ -912,6 +1007,8 @@ def main(argv=None):
     ap.add_argument("--config", required=True)
     ap.add_argument("--stage", choices=STAGES, default="screenplay", help="which stage to run (default screenplay)")
     ap.add_argument("--limit", type=int, help="books this run (overrides [batch] limit)")
+    ap.add_argument("--worker", type=int, default=1, metavar="N",
+                    help="screenplay stage: 2 and up only read books, beside the process without this")
     ap.add_argument("--status", action="store_true", help="show the queue and exit")
     ap.add_argument("--discover", action="store_true", help="look for new books now, then exit")
     ap.add_argument("--sync", action="store_true", help="upload sidecars earlier runs left unsynced, then exit")
@@ -925,6 +1022,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.sync and a.no_upload:
         ap.error("--sync uploads; it cannot go with --no-upload")
+    if a.worker < 1 or (a.worker > 1 and a.stage != "screenplay"):
+        ap.error("--worker N is for the screenplay stage, N at least 1")
     with open(a.config, "rb") as f:
         cfg = tomllib.load(f)
     batch = cfg.setdefault("batch", {})
@@ -932,6 +1031,7 @@ def main(argv=None):
         batch["sidecars"] = "dry-run"
     state = batch.setdefault("state_dir", "/var/lib/cbz-summary-batch")
     cfg.setdefault("tools", {})
+    cfg["worker"] = a.worker
     os.makedirs(state, exist_ok=True)
     db = open_db(state)
     if a.status:
@@ -949,12 +1049,17 @@ def main(argv=None):
             log('sidecars = "dry-run": nothing is uploaded')
         mirror.sync()
         return 0
+    STOP.update(asked=False, holds=0)
+    signal.signal(signal.SIGTERM, ask_to_stop)
+    first = a.worker == 1
+    folders = Folders(state, a.stage)
     last = db.execute("SELECT value FROM meta WHERE key = 'discovered'").fetchone()
-    if a.discover or not last or time.time() - float(last[0]) > 3600 * float(batch.get("rediscover_hours", 24)):
+    if a.discover or first and (not last or time.time() - float(last[0]) > 3600 * float(batch.get("rediscover_hours", 24))):
         discover(db, remote, cfg["source"]["roots"])
         if a.discover:
             return 0
-    mirror.sync()
+    if first:
+        mirror.sync(folders)
     mode = batch.get("mode", "report")
     if a.stage == "magiv":
         col, attempts_col, note_col, todo = "magiv", "magiv_attempts", "magiv_note", ("pending",)
@@ -966,51 +1071,76 @@ def main(argv=None):
     limit = a.limit if a.limit is not None else int(batch.get("limit") or 0)
     min_free = float(batch.get("min_free_memory_gib") or 0)
     min_gpu = float(batch.get("min_free_gpu_gib") or 0) if a.stage == "magiv" else 0
+    max_ahead = int(batch.get("max_ahead") or 0) if a.stage == "magiv" else 0
     count = 0
     cfg["now_with"] = versions(cfg) if a.stage == "screenplay" and mode == "write" else {}
-    if cfg["now_with"]:
+    if cfg["now_with"] and first:
         queue_stale(db, mirror, cfg, cfg["now_with"])
     again = a.stage == "screenplay" and cfg["tools"].get("series_cast") and cfg["tools"].get("second_pass")
+    skip = set()  # folders that were busy the last time
     while not limit or count < limit:
-        due = second_pass_due(db, todo) if again else None
+        due = second_pass_due(db, todo, skip) if again else None
         if due:
+            folder = os.path.dirname(due)
+            if not folders.take(folder):
+                skip.add(folder)
+                continue
             try:
-                second_pass(db, mirror, cfg, due)
+                # Another process may have done it, or queued a book again, just before.
+                if second_pass_due(db, todo, skip) == due:
+                    second_pass(db, mirror, cfg, due)
             except SystemExit as e:
                 if e.code == EXIT_LOW_MEMORY:
                     log("stopping: low on memory, or the model server or the library host is unreachable; "
                         "the second pass stays queued")
                     return EXIT_LOW_MEMORY
                 raise
+            finally:
+                folders.give(folder)
             continue
+        if max_ahead:
+            ahead = db.execute("SELECT count(*) FROM books WHERE status IN ('pending', 'reported') "
+                               "AND magiv = 'done'").fetchone()[0]
+            if ahead >= max_ahead:
+                log(f"far enough ahead: {ahead} books wait for the screenplay stage (limit {max_ahead})")
+                break
         rows = db.execute(f"SELECT path, {attempts_col}, stale FROM books WHERE {col} IN ({','.join('?' * len(todo))})"
                           f"{extra}", todo).fetchall()
-        row = next_book(rows)
-        if not row:
+        if not rows:
             log("queue empty")
             break
+        row = next_book(rows, skip)
+        if not row:  # all of them in folders that are busy
+            time.sleep(LOCK_RETRY_S)
+            skip.clear()
+            continue
         if min_free and mem_available_gib() < min_free:
             log(f"stopping: less than {min_free} GiB of memory available; the queue is kept")
             return EXIT_LOW_MEMORY
         if min_gpu and gpu_free_gib() < min_gpu:
             log(f"stopping: less than {min_gpu} GiB of GPU memory free; the queue is kept")
             return EXIT_LOW_MEMORY
-        path, attempts = row[:2]
-        try:
-            reservation = remote.acquire_book(path, a.stage)
-        except SystemExit as e:
-            if e.code == EXIT_LOW_MEMORY:
-                log("cannot reach reservation host; the queue is unchanged")
-                return EXIT_LOW_MEMORY
-            raise
-        except (OSError, RuntimeError, subprocess.SubprocessError) as e:
-            log(f"cannot reserve book: {e}; the queue is unchanged")
-            return EXIT_LOW_MEMORY
-        if reservation is None:
-            log(f"book reserved, waiting: {path}")
-            time.sleep(LOCK_RETRY_S)
+        path, folder = row[0], os.path.dirname(row[0])
+        if not folders.take(folder):
+            skip.add(folder)
             continue
+        reservation = None
         try:
+            try:
+                with finish_first():  # so that a stop cannot come between reserving and remembering it
+                    reservation = remote.acquire_book(path, a.stage)
+            except SystemExit as e:
+                if e.code == EXIT_LOW_MEMORY:
+                    log("cannot reach reservation host; the queue is unchanged")
+                    return EXIT_LOW_MEMORY
+                raise
+            except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+                log(f"cannot reserve book: {e}; the queue is unchanged")
+                return EXIT_LOW_MEMORY
+            if reservation is None:
+                log(f"book reserved, its folder waits: {path}")
+                skip.add(folder)
+                continue
             current = db.execute(
                 f"SELECT {attempts_col} FROM books WHERE path = ? AND {col} IN "
                 f"({','.join('?' * len(todo))}){extra}", (path, *todo)).fetchone()
@@ -1025,6 +1155,8 @@ def main(argv=None):
                 if e.code == EXIT_LOW_MEMORY:
                     log("stopping: build-cbz-summary ran low on memory or lost the model server, or the library host is unreachable; the book stays queued")
                     return EXIT_LOW_MEMORY
+                if isinstance(e, Stopping):
+                    log("stopping as asked; the book stays queued")
                 raise
             except (OSError, RuntimeError, subprocess.SubprocessError, zipfile.BadZipFile, tarfile.TarError) as e:
                 status, note = "error", f"{type(e).__name__}: {e}"
@@ -1040,8 +1172,13 @@ def main(argv=None):
             db.commit()
             log(f"   {status} in {time.time() - t0:.0f}s: {note}")
             count += 1
+            skip.clear()
         finally:
-            remote.release_book(reservation)
+            try:
+                if reservation:
+                    remote.release_book(reservation)
+            finally:
+                folders.give(folder)
     return 0
 
 

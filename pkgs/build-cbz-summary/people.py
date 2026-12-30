@@ -9,6 +9,12 @@ IDs that may be one person are then compared by picture. A model alone accepts t
 strangers for that (3 of 24 pairs in a test), so code decides who is compared at all: never in one
 panel together, hair that does not clash, no body evidence against it. Both orders of the
 two pictures must give the same answer.
+
+Hair is also looked at without a model. The reader's words for it come from one panel, sometimes from the
+other person in it: one chapter had two women's hair the wrong way round. Black hair is solid ink, so each
+detected head says dark or not (hair_votes), and all heads of one person together outweigh the words.
+Not dark is anything from white to a gray tone: it tells two people apart, but does not say that "dark
+hair" is wrong.
 """
 import base64
 import io
@@ -100,9 +106,131 @@ def name_is_hers(name):
     return bool(re.fullmatch(r"[A-Z]+KO", word)) and len(word) > 3 and not word.endswith("HIKO") and word not in _FAMILY_KO
 
 
+INK = 70           # a pixel darker than this is ink
+DARK_HEAD = 0.12   # a head with this much ink where the hair is has black hair
+LIGHT_HEAD = 0.05  # and one with less than this has not; between them it does not count
+MIN_HEADS = 5
+PAPER = 190        # the lightest fifth of a head is brighter than this, except in a dark scene
+CLEAR = 2.5        # how many heads must say one thing for each that says the other
+
+
+def _ink(head):
+    """How much of the hair part of a head crop is solid ink, 0 to 1."""
+    from PIL import Image
+    gray = head.convert("L")
+    w, h = gray.size
+    gray = gray.crop((int(w * 0.12), int(h * 0.03), max(int(w * 0.88), 1), max(int(h * 0.45), 1)))
+    pixels = gray.resize((64, 40), Image.Resampling.BOX).tobytes()
+    return sum(v < INK for v in pixels) / len(pixels)
+
+
+def _dim(head):
+    """True in a dark scene, where even paper-white skin is shaded and any hair looks black."""
+    from PIL import Image
+    pixels = sorted(head.convert("L").resize((32, 32), Image.Resampling.BOX).tobytes())
+    return pixels[int(len(pixels) * 0.8)] < PAPER
+
+
+def hair_votes(cbz, magi, pages):
+    """{ID: {"dark": heads, "light": heads}} from the boxes the reader mapped to an ID. Small boxes and
+    those that share much of their area with someone else's do not count."""
+    import series_cast
+    from PIL import Image
+    votes = {}
+    with zipfile.ZipFile(cbz) as zf:
+        names = {screenplay.page_label(n): n for n in screenplay.list_pages(zf)}
+        for page in pages:
+            rec, name = magi.get(str(page.get("page"))), names.get(str(page.get("page")))
+            who = {letter: screenplay.base_id(cid) for letter, cid in (page.get("people") or {}).items()}
+            if not rec or not name or not any(who.values()):
+                continue
+            boxes = [screenplay._box(b) for b in rec["detections"].get("characters") or []]
+            try:
+                im = Image.open(io.BytesIO(zf.read(name))).convert("L")
+            except (OSError, ValueError):
+                continue
+            for letter, indexes in screenplay.magi_people(rec).items():
+                for j in indexes if who.get(letter) else ():
+                    if j >= len(boxes):
+                        continue
+                    x1, y1, x2, y2 = boxes[j]
+                    if (min(x2 - x1, y2 - y1) < 0.08 * im.width
+                            or _overlap(boxes[j], [o for k, o in enumerate(boxes) if k != j]) > MAX_OVERLAP):
+                        continue
+                    head = series_cast.head_image(im, boxes[j])
+                    if head is None or _dim(head):
+                        continue
+                    ink = _ink(head)
+                    row = votes.setdefault(who[letter], {"dark": 0, "light": 0})
+                    if ink >= DARK_HEAD:
+                        row["dark"] += 1
+                    elif ink <= LIGHT_HEAD:
+                        row["light"] += 1
+    return {cid: row for cid, row in votes.items() if any(row.values())}
+
+
+def hair_tone(person):
+    """"dark" or "light" (not dark) when the heads of this person clearly say so, "mixed" when they
+    disagree (several people under one ID, usually), None when there are too few."""
+    seen = (person or {}).get("hair_seen") or {}
+    dark, light = int(seen.get("dark") or 0), int(seen.get("light") or 0)
+    if dark + light < MIN_HEADS:
+        return None
+    if max(dark, light) < CLEAR * min(dark, light):
+        return "mixed"
+    return "dark" if dark > light else "light"
+
+
+_FAIR_WORDS = re.compile(r"\b(?:(?:light|fair)[- ]colou?red|light|blonde?|white|silver)\b", re.I)
+_DARK_WORDS = re.compile(r"\b(?:dark|black)(?:[- ]colou?red)?\b[ -]?", re.I)
+
+
+def look_as_seen(person):
+    """The look, with fair hair put right when the heads clearly show solid black. The other way round the
+    words stay: hair in a gray tone is rightly called dark, and heads cannot tell it from pale hair."""
+    import series_cast
+    look = person.get("look")
+    if hair_tone(person) != "dark" or series_cast._traits(look)[0] != {"fair"}:
+        return look
+    return _hair_words(look, lambda part: _FAIR_WORDS.sub("dark", part))
+
+
+def look_to_compare(person):
+    """The look without a hair color that the heads do not bear out: it may be someone else's, so it is no
+    evidence for or against anyone."""
+    import series_cast
+    look, tone = person.get("look"), hair_tone(person)
+    if tone == "mixed" or (tone == "light" and "dark" in series_cast._traits(look)[0]):
+        return _hair_words(look, lambda part: _DARK_WORDS.sub("", _FAIR_WORDS.sub("", part)))
+    return look
+
+
+def _hair_words(look, change):
+    """The look with change() applied to each part that is not about skin or eyes."""
+    return "".join(part if re.search(r"\b(?:skin|eyes?)\b", part, re.I) else change(part)
+                   for part in re.split(r"(\s*[,;]\s*)", look or ""))
+
+
+def look_at_hair(cbz, magi, pages, cast):
+    """Record what the heads show in cast ("hair_seen") and put the looks right. Returns the IDs whose
+    look changed."""
+    changed = []
+    for cid, seen in hair_votes(cbz, magi, pages).items():
+        if not isinstance(cast.get(cid), dict):
+            continue
+        cast[cid]["hair_seen"] = seen
+        look = look_as_seen(cast[cid])
+        if look != cast[cid].get("look"):
+            cast[cid]["look"] = look
+            changed.append(cid)
+    return changed
+
+
 def merge_into(cast, drop, keep):
     """Move what is known about drop to keep."""
     dropped, kept = cast.pop(drop, {}), cast.setdefault(keep, {})
+    if dropped.get("hair_seen"):
+        kept["hair_seen"] = {k: (kept.get("hair_seen") or {}).get(k, 0) + n for k, n in dropped["hair_seen"].items()}
     if dropped.get("look"):
         kept.setdefault("also_described_as", []).append(dropped["look"])
         kept.setdefault("look", dropped["look"])

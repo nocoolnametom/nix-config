@@ -22,9 +22,11 @@ import json
 import os
 import re
 import sys
+import zipfile
 
 import cast_partners
 import cast_volume
+import people
 import screenplay
 import series_cast
 import sidecar
@@ -33,12 +35,7 @@ MIN_LINES = 5
 MAX_TEXT = 60000
 REAL = ("full", "family", "given")
 KINDS = (*REAL, "nickname", "pet", "title", "insult")
-# Whatever the model calls these, they do not name anyone.
-TITLES = {"SENSEI", "SENPAI", "SEMPAI", "KOHAI", "KOUHAI", "BOSS", "CHIEF", "MASTER", "MISTRESS", "EDITOR", "MANAGER",
-          "DIRECTOR", "PRESIDENT", "TEACHER", "PROFESSOR", "DOCTOR", "CAPTAIN", "SIR", "MADAM", "MAAM", "MISS", "MISTER",
-          "MR", "MRS", "MS", "SENIOR", "JUNIOR", "ROOKIE", "NEWBIE", "MOM", "MOTHER", "DAD", "FATHER", "BROTHER", "SISTER",
-          "HUSBAND", "WIFE", "UNCLE", "AUNT", "AUNTIE"}
-PETS = {"BABE", "BABY", "HONEY", "DARLING", "DEAR", "SWEETIE", "SWEETHEART", "LOVE", "CUTIE", "SUGAR", "BUDDY", "PAL"}
+TITLES, PETS = screenplay.TITLES, screenplay.PETS
 
 SYSTEM = "You identify characters in a comic from its dialogue. You reply with JSON only."
 
@@ -132,13 +129,53 @@ def _authors(rows):
 
 
 def _conflict(a, b):
-    return any(series_cast.clear_conflict(x.get("look"), y.get("look")) for _, _, x in a for _, _, y in b)
+    return any(series_cast.clear_conflict(people.look_to_compare(x), people.look_to_compare(y))
+               or {people.hair_tone(x), people.hair_tone(y)} == {"dark", "light"}
+               for _, _, x in a for _, _, y in b)
+
+
+def _same_hair(a, b):
+    """True when the pictures clearly show the same tone of hair in both."""
+    return any(people.hair_tone(x) == people.hair_tone(y) in ("dark", "light") for _, _, x in a for _, _, y in b)
+
+
+def look_at_pictures(folder, doc, chapters):
+    """Record the hair the pictures show (people.look_at_hair) in chapters read before that was kept, when
+    the book and its Magiv3 marks are here. Returns how many files changed."""
+    n = 0
+    for source, summary in chapters.items():
+        raw = summary.get("raw_cast") or summary.get("cast") or {}
+        cbz = os.path.join(folder, os.path.basename(source))
+        if any(isinstance(c, dict) and "hair_seen" in c for c in raw.values()) or not os.path.isfile(cbz):
+            continue
+        marks = sidecar.load(sidecar.paths(cbz)["magiv"], sidecar.MAGIV_FORMAT, summary.get("book_key"))
+        if not marks:
+            continue
+        magi = {str(r["page"]): r for r in marks["pages"]}
+        try:
+            people.look_at_hair(cbz, magi, summary.get("pages") or [], raw)
+        except (OSError, zipfile.BadZipFile) as e:
+            print(f"second pass: {source}: no pictures: {e}", file=sys.stderr)
+            continue
+        found = {cid: {k: c[k] for k in ("hair_seen", "look") if k in c} for cid, c in raw.items()
+                 if isinstance(c, dict) and "hair_seen" in c}
+        if not found:
+            continue
+        books = [b.get("people") or {} for b in doc.get("books") or [] if b.get("source") == source]
+        for known in (summary.get("cast") or {}, *books):
+            for cid, row in found.items():
+                if isinstance(known.get(cid), dict):
+                    known[cid].update(row)
+        series_cast._write_saved(folder, os.path.join(
+            folder, sidecar.SCREENPLAY_DIR, os.path.splitext(os.path.basename(source))[0] + ".json"), summary)
+        n += 1
+    return n
 
 
 def join_short_names(doc, chapters):
     """Join a person known by one word to the only longer name with that word, when the short
     one's chapters print the rest of the name too, or the long one's use the short name and both
-    looks share a fixed mark. Returns [(series ID kept, short name, long name)]."""
+    looks share a fixed mark or the pictures show the same hair. Returns [(series ID kept, short name, long name)]."""
     joined = []
     while True:
         groups = _groups(doc)
@@ -158,8 +195,8 @@ def join_short_names(doc, chapters):
             full = next(k for k in keys[longer[0]] if len(k.split()) > 1 and word in k.split())
             a, b = groups[short], groups[longer[0]]
             both = (set(full.split()) <= {w for k in heard[short] for w in k.split()}
-                    or (word in heard[longer[0]] and any(
-                        series_cast.looks_agree(x.get("look"), y.get("look")) for _, _, x in a for _, _, y in b)))
+                    or (word in heard[longer[0]] and (_same_hair(a, b) or any(
+                        series_cast.looks_agree(x.get("look"), y.get("look")) for _, _, x in a for _, _, y in b))))
             if (both and _authors(a) & _authors(b) and not _conflict(a, b)
                     and not {x["source"] for x, _, _ in a} & {x["source"] for x, _, _ in b}):
                 move = (short, longer[0], word, full)
@@ -439,6 +476,9 @@ def second_pass(folder, doc, call, chat=None):
     chapters = load_chapters(folder)
     before = {b["source"]: dict(b.get("linked") or {}) for b in doc.get("books") or []}
     names_before = _saved_names(chapters)
+    looked = look_at_pictures(folder, doc, chapters)
+    if looked:
+        print(f"second pass: looked at the hair in the pictures of {looked} chapter(s)", file=sys.stderr)
     renamed = settle_names(doc, chapters)
     known = {b["source"]: b.get("called") for b in doc.get("books") or []}
     failed = ask_names(doc, chapters, call)

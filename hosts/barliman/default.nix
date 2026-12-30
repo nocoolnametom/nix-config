@@ -104,6 +104,13 @@ in
     sidecars = "write";
     mode = "write";
     limit = 0;
+    # One book at a time: two would finish the library about a quarter sooner,
+    # but with two Hermes cards running they fill bill's four sessions, and a
+    # card then writes 28 tokens/s instead of 77 (bill's log, 2026-12-30).
+    workers = 1;
+    # Magiv3 does about 470 books a day, the screenplays about 200. Stopping
+    # this far ahead leaves this GPU to Hermes's Inkling most of the time.
+    magivMaxAhead = 1000;
     seriesCast = true; # link characters between the chapters of one directory
     seriesCastSecondPass = true; # record what each is called; name more of them
     # Finished books follow changes to the prompts, vocabulary, rules and models.

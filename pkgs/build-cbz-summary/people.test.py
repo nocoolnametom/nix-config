@@ -11,7 +11,7 @@ import threading
 import zipfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from PIL import Image  # noqa: E402
+from PIL import Image, ImageDraw  # noqa: E402
 
 import people  # noqa: E402
 import screenplay  # noqa: E402
@@ -141,6 +141,69 @@ def test_reading_a_book(tmp, url):
     assert not any("Two pictures" in c for c in CALLS[before:])
 
 
+def seen(dark, light, look=None):
+    return {"look": look, "hair_seen": {"dark": dark, "light": light}}
+
+
+def head_page(hair, skin=255, paper=255):
+    """A 400x300 page: one head per (x, gray value of the hair), and its Magi box."""
+    im = Image.new("L", (400, 300), paper)
+    draw, boxes = ImageDraw.Draw(im), []
+    for x, tone in hair:
+        draw.rectangle((x, 50, x + 100, 160), fill=skin)
+        draw.rectangle((x, 50, x + 100, 85), fill=tone)
+        boxes.append([x, 50, x + 100, 160])
+    return im, boxes
+
+
+def write_book(path, pages):
+    """Returns the Magi records by page of a book of head_page() results."""
+    magi = {}
+    with zipfile.ZipFile(path, "w") as z:
+        for n, (im, boxes) in enumerate(pages, 1):
+            buf = io.BytesIO()
+            im.save(buf, "PNG")
+            z.writestr(f"{n:03d}.png", buf.getvalue())
+            magi[f"{n:03d}"] = {"page": f"{n:03d}", "detections": {
+                "characters": boxes, "character_cluster_labels": list(range(len(boxes)))}}
+    return magi
+
+
+def test_hair_in_the_pictures(tmp):
+    cbz = os.path.join(tmp, "hair.cbz")
+    two = [head_page([(20, 0), (220, 255)])] * 6
+    magi = write_book(cbz, two + [
+        head_page([(20, 0), (60, 0)]),                   # one box over the other: whose hair is it?
+        head_page([(20, 0)], skin=120, paper=90),        # a dark scene
+        head_page([(20, 150)])])                         # gray tone is not black
+    cast = {"C1": {"look": "short blonde hair, light skin"}, "C2": {"look": "long dark hair"}, "C3": {"look": "dark hair"}}
+    pages = [{"page": f"{n:03d}", "people": {"A": "C1", "B": "C2"}} for n in range(1, 9)]
+    pages.append({"page": "009", "people": {"A": "C3"}})
+    votes = people.hair_votes(cbz, magi, pages)
+    assert votes == {"C1": {"dark": 6, "light": 0}, "C2": {"dark": 0, "light": 6}, "C3": {"dark": 0, "light": 1}}, votes
+    # Solid black corrects "blonde", but not black does not correct "dark"; skin is not hair.
+    assert people.look_at_hair(cbz, magi, pages, cast) == ["C1"]
+    assert [c["look"] for c in cast.values()] == ["short dark hair, light skin", "long dark hair", "dark hair"], cast
+    assert cast["C2"]["hair_seen"] == {"dark": 0, "light": 6}
+
+
+def test_what_the_heads_say():
+    tone = people.hair_tone
+    assert [tone(seen(*v)) for v in ((5, 0), (10, 4), (0, 5), (9, 4), (4, 0))] == ["dark", "dark", "light", "mixed", None]
+    assert tone({}) is None and tone(None) is None
+    # A color that the heads do not bear out is no evidence; the rest of the look stays.
+    look = "short dark hair, light skin, glasses"
+    assert people.look_to_compare(seen(0, 9, look)) == "short hair, light skin, glasses"
+    assert people.look_to_compare(seen(5, 5, look)) == "short hair, light skin, glasses"
+    assert people.look_to_compare(seen(9, 0, look)) == people.look_to_compare({"look": look}) == look
+    # Only solid black changes the words themselves.
+    fair = "long blonde hair"
+    assert [people.look_as_seen(seen(*v, fair)) for v in ((9, 0), (5, 5), (0, 9), (3, 0))] == ["long dark hair", fair, fair, fair]
+    cast = {"C1": seen(3, 1), "C2": seen(4, 0)}
+    people.merge_into(cast, "C2", "C1")
+    assert cast["C1"]["hair_seen"] == {"dark": 7, "light": 1}, cast
+
+
 def test_one_no_is_enough():
     said = iter([True, False])
     im = [Image.new("RGB", (40, 80))]
@@ -158,9 +221,11 @@ def test_one_no_is_enough():
 test_a_sex_needs_a_reason()
 test_who_may_be_one()
 test_one_no_is_enough()
+test_what_the_heads_say()
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Fake)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 with tempfile.TemporaryDirectory(prefix="people-test-") as folder:
+    test_hair_in_the_pictures(folder)
     test_reading_a_book(folder, f"http://127.0.0.1:{server.server_port}/v1")
 server.shutdown()
 print("ok")

@@ -25,7 +25,8 @@
 #  current metadata. Reservations only coordinate participants in this protocol;
 #  other writers must be separately coordinated.
 #
-#  Reservations deliberately survive crashes and disconnects. Their owner file
+#  Stopping a stage releases its book; reservations deliberately survive crashes
+#  and disconnects, and hold up only the book's folder. Their owner file
 #  records the book, host, PID and stage. Before removing an abandoned owner file
 #  and its directory, verify the worker AND any child processes cannot still
 #  write; never clear a reservation merely because it is old. Persist lockDir

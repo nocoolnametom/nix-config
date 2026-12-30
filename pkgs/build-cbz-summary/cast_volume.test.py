@@ -51,6 +51,17 @@ def changed(*chapters):
     return {(s[:3], cid): (old, new) for s, rows in got.items() for cid, (old, new, _, _) in rows.items()}
 
 
+def test_names_no_longer_counted():
+    """A name saved by an older version goes when what it rested on no longer counts, and its real
+    owner gets it. The saved pages are enough for that."""
+    cry = chapter({"C1": ("Yamada", "male", FAIR), "C2": (None, "female", DARK)}, [
+        ("name_card", "Yamada", "C1", None, "Yamada!"), *[call("Yamada", "C2", "C1")] * 3], says=[("C1", "Yamada!")])
+    cry["pages"][0]["panels"][0]["dialogue"][-1]["type"] = "thought"
+    assert changed(cry) == {("c01", "C1"): ("Yamada", None), ("c01", "C2"): (None, "Yamada")}, changed(cry)
+    title = chapter({"C1": ("Mom", "female", DARK)}, [("addressed", "Mom", "C1", "C2", "Right, Mom?")])
+    assert changed(title) == {("c01", "C1"): ("Mom", None)}, changed(title)
+
+
 def test_lines():
     """What one line says by itself."""
     key = screenplay.name_key
@@ -120,6 +131,41 @@ def test_only_one_it_can_be():
     # One chapter with one line is not enough to know a name by.
     weak = chapter({"C1": ("Yamada", "female", DARK)}, [call("Yamada", "C1", "C2")])
     assert changed(weak, chapter({"C1": (None, "female", DARK), "C2": man}, said)) == {}
+
+
+def test_hair_in_the_pictures():
+    """What the heads show (people.hair_tone) counts beside the words for the hair."""
+    said = [("mentioned", "Yamada", None, None, "Yamada-san's desk")]
+
+    def book(maker, dark, light, look=DARK):
+        doc = maker(look)
+        for cast in (doc["cast"], doc["raw_cast"]):
+            cast["C1"]["hair_seen"] = {"dark": dark, "light": light}
+        return doc
+
+    def unnamed(look):
+        return chapter({"C1": (None, "female", look), "C2": (None, "male", FAIR)}, said)
+    known = [book(clear, 9, 0), book(clear, 9, 0)]
+    hers = {("c03", "C1"): (None, "Yamada")}
+    assert changed(*known, book(unnamed, 9, 0)) == hers
+    # The words agree, but the pictures show someone else.
+    assert changed(*known, book(unnamed, 0, 9)) == {}
+    # Words that several people under one ID, or the pictures, do not bear out count neither way.
+    assert changed(clear(FAIR), clear(FAIR), unnamed(DARK)) == {}
+    assert changed(clear(FAIR), clear(FAIR), book(unnamed, 5, 5)) == hers
+    assert changed(clear(FAIR), clear(FAIR), book(unnamed, 0, 9)) == hers
+
+
+def test_an_id_of_several_people():
+    """Someone who is spoken to by a name that cannot be theirs may be several people: being the only
+    one left is then no reason for another name."""
+    said = [("mentioned", "Yamada", None, None, "Yamada-san's desk")]
+    man = (None, "male", FAIR)
+    mori = chapter({"C1": ("Mori", "female", FAIR), "C2": man}, [call("Mori", "C1", "C2")] * 3)
+    last = {"C1": (None, "female", DARK), "C2": man}
+    assert changed(clear(), clear(), mori, mori, chapter(last, said)) == {("c05", "C1"): (None, "Yamada")}
+    got = changed(clear(), clear(), mori, mori, chapter(last, [*said, call("Mori", "C1", "C2")]))
+    assert ("c05", "C1") not in got, got
 
 
 def test_misread_names():
@@ -252,9 +298,12 @@ test_lines()
 test_names_of_women()
 test_lines_that_say_which()
 test_two_halves_of_a_name()
+test_names_no_longer_counted()
 test_several_chapters_at_once()
 test_swapped_people()
 test_only_one_it_can_be()
+test_hair_in_the_pictures()
+test_an_id_of_several_people()
 test_misread_names()
 with tempfile.TemporaryDirectory(prefix="cast-volume-test-") as tmp:
     test_second_pass(tmp)
