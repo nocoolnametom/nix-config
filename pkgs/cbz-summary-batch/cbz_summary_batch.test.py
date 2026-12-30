@@ -577,6 +577,25 @@ def test_second_pass_when_folder_is_read():
         os.remove(os.path.join(folder, "low"))
         assert batch.second_pass(db, mirror, cfg, due)
         assert open(os.path.join(lib, ".screenplay", "c02.json")).read() == "named\n"
+        # A finished book that got other names there has its summary written again, twice at most.
+        renamed, plain = f"{lib}/c07.cbz", f"{lib}/c08.cbz"
+        for p, made in ((renamed, {"pages": "p"}), (plain, {"pages": "p", "summary": "s"})):
+            db.execute("INSERT INTO books (path, status, magiv) VALUES (?, 'done', 'done')", (p,))
+            with open(os.path.join(folder, ".screenplay", os.path.basename(p)[:-3] + "json"), "w") as f:
+                json.dump({"made_with": made}, f)
+
+        def queued(names):
+            db.execute("INSERT OR REPLACE INTO meta VALUES (?, '0')", (key,))
+            assert batch.second_pass(db, mirror, dict(cfg, now_with=dict({"names": names}, **more)), due)
+            got = db.execute("SELECT path, stale FROM books WHERE status = 'pending' AND stale IS NOT NULL").fetchall()
+            db.execute("UPDATE books SET status = 'done', stale = NULL WHERE path = ?", (renamed,))
+            return got
+        more = {}
+        assert queued("n1") == []  # summaries are not refreshed here
+        more = {"summary": "s"}
+        assert [queued(n) for n in ("n1", "n1", "n1", "n2")] == [[(renamed, "summary")]] * 2 + [[], [(renamed, "summary")]]
+        db.execute("DELETE FROM books WHERE path IN (?, ?)", (renamed, plain))
+        db.execute("DELETE FROM meta WHERE key LIKE 'names:%' OR key LIKE 'second_pass:%'")
         assert batch.second_pass_due(db, ("pending",)) is None
         db.execute("INSERT INTO meta VALUES (?, '0')", (key,))
         batch.move_root(db, os.path.join(tmp, "lib"), os.path.join(tmp, "new"))
@@ -616,7 +635,7 @@ def test_second_pass_when_folder_is_read():
 
 def test_out_of_date_books_come_back():
     """Only what was made with something else is queued again, the quick ones first; nothing the
-    second time. Failed, missing and set-aside books, and folders never asked for names, stay."""
+    second time. Flagged, failed and missing books, and folders never asked for names, stay."""
     tmp = tempfile.mkdtemp(prefix="cbz-summary-batch-stale-")
     try:
         lib, state = os.path.join(tmp, "lib", "Tea"), os.path.join(tmp, "state")
@@ -671,7 +690,8 @@ json.dump({{"made_with": dict(now, inputs={{}})}}, open(os.path.join(side, name 
         db = batch.open_db(state)
         db.execute("INSERT INTO meta VALUES ('discovered', ?)", (str(__import__("time").time()),))
         for name, status, magiv in (("c01", "done", "done"), ("c02", "done", "done"), ("c03", "pending", "done"),
-                                    ("c04", "failed", "done"), ("c05", "flagged", "skipped"), ("c06", "missing", "missing")):
+                                    ("c04", "failed", "done"), ("c05", "flagged", "skipped"), ("c06", "missing", "missing"),
+                                    ("c07", "flagged", "done")):
             if name != "c06":
                 make_book(os.path.join(lib, name + ".cbz"))
             db.execute("INSERT INTO books (path, status, magiv) VALUES (?, ?, ?)", (f"{lib}/{name}.cbz", status, magiv))
@@ -683,7 +703,7 @@ json.dump({{"made_with": dict(now, inputs={{}})}}, open(os.path.join(side, name 
         assert run() == ["c02", "c01", "c03", "names"]
         assert run() == []
         assert dict(db.execute("SELECT substr(path, -7, 3), status FROM books")) == {
-            "c01": "done", "c02": "done", "c03": "done", "c04": "failed", "c05": "flagged", "c06": "missing"}
+            "c01": "done", "c02": "done", "c03": "done", "c04": "failed", "c05": "flagged", "c06": "missing", "c07": "flagged"}
         assert run(check="c2") == ["c01", "c02", "c03", "names"] and run() == []
         assert run(names="n2") == ["names"] and run() == []
         with open(rules, "w") as f:

@@ -1,14 +1,16 @@
 """The second pass of --series-cast: once a directory is read, go back over its whole cast.
 
 The first pass links a chapter to the earlier ones by name, so it cannot use a name that is
-only printed later. This pass reads the saved screenplays (never a page). For each chapter it
+only printed later. This pass reads the saved screenplays (never a page). First the names
+themselves are settled from all chapters together (cast_volume.py). Then for each chapter it
 asks the text model, twice, with the people listed both ways round, what each person is called:
 real names, nicknames, pet names, titles and insults, and by whom. An answer counts only when
 both agree on the person and a line of the chapter has the word. Then, in code,
   1. a person still without a name gets a real name or nickname found that way, if it does not
      belong to someone else there, and is linked to the person who has it in other chapters;
   2. a short name is joined to the one longer name it belongs to, when the chapters themselves
-     call that person by both ("Hana" and "Yamada Hana").
+     call that person by both ("Hana" and "Yamada Hana");
+  3. a person whose name is never printed is linked by partner and picture (cast_partners.py).
 A pet name, title or insult never names or links anyone: anybody can be called that. It is kept
 because it shows how two people stand to each other. What is not certain is left for review.
 
@@ -21,6 +23,8 @@ import os
 import re
 import sys
 
+import cast_partners
+import cast_volume
 import screenplay
 import series_cast
 import sidecar
@@ -240,7 +244,7 @@ def _called(rows, kinds):
             if r["who"] == cid and r["kind"] in kinds}
 
 
-def recover_names(doc):
+def recover_names(doc, fits=None):
     """Name the unnamed people with enough lines from what their chapter calls them, and link them.
     Changes doc's chapter records in place. Returns [(source, chapter ID)] named."""
     held = {(c.get("source"), c.get("chapter_id")): c.get("name") for c in doc.get("conflicts") or []
@@ -268,6 +272,8 @@ def recover_names(doc):
                 if any(owners - {cid} and series_cast._names_compatible(name, other)
                        for other, owners in taken.items()):
                     why = why or (name, "someone else in the chapter has that name")
+                elif fits and book["source"] in fits and not fits[book["source"]](cid, name):
+                    why = why or (name, "that name is another person's in this directory, or not a man's")
                 elif held.get((book["source"], cid)) and series_cast._names_compatible(name, held[book["source"], cid]):
                     why = why or (name, "that name is held for review")
                 elif row["by"] == [cid] and not re.search(r"\b(?:i'?m|i am|my name|call me|this is|such as i|name'?s)\b",
@@ -304,6 +310,114 @@ def recover_names(doc):
     return [(book["source"], cid) for book, cid, _ in good]
 
 
+def settle_names(doc, chapters):
+    """Correct the chapters' names by what all of them show, and the series IDs with them. Returns
+    {source: {chapter ID: new name or None}}."""
+    out = {}
+    changes = cast_volume.changes(chapters)
+    for book in doc.get("books") or []:
+        people, linked = book.get("people") or {}, book.get("linked") or {}
+        for cid, (old, name, why, rows) in changes.get(book["source"], {}).items():
+            if name != old:
+                out.setdefault(book["source"], {})[cid] = name
+            if cid not in people or cid not in linked:
+                continue
+            people[cid].update(name=name, evidence=rows, settled=why)
+            people[cid].pop("recovered", None)
+    for book in doc.get("books") or []:
+        for cid, (_, name, _, _) in changes.get(book["source"], {}).items():
+            person, linked = (book.get("people") or {}).get(cid), book.get("linked") or {}
+            if not person or cid not in linked:
+                continue
+            groups, mine, key = _groups(doc), [(book, cid, person)], screenplay.name_key(name)
+            others = [row for row in groups[linked[cid]] if row[0] is not book]
+            near = [sid for sid, rows in groups.items() if key and sid not in linked.values() and key in _keys(rows)
+                    and _authors(rows) & _authors(mine) and not _conflict(rows, mine)]
+            if key and key in _keys(others):
+                continue
+            # Other chapters may have got the name just now too: they all go to the one who had it.
+            had = [sid for sid in near if any(
+                b["source"] not in changes or c not in changes[b["source"]] for b, c, _ in groups[sid])]
+            near = had or near[:1]
+            if len(near) == 1:
+                linked[cid] = near[0]
+            elif _keys(others):  # linked by a name that was not theirs
+                sid = series_cast._next_sid(doc["characters"])
+                doc["characters"].append({"id": sid, "name": None, "look": person.get("look") or "", "also_looks": [],
+                                          "role": person.get("role") or "", "aliases": [], "seen_in": [], "lines": 0,
+                                          "series": [book["series"]] if book.get("series") else []})
+                linked[cid] = sid
+    groups = _groups(doc)
+    for person in doc.get("characters") or []:
+        if person.get("aliases"):
+            person["aliases"] = [n for n in person["aliases"] if screenplay.name_key(n) in _keys(groups.get(person["id"], []))]
+    # A review of a name that is gone is settled.
+    doc["conflicts"] = [c for c in doc.get("conflicts") or [] if c.get("chapter_id") not in out.get(c.get("source"), {})]
+    return out
+
+
+def _saved_names(chapters):
+    """{source: {chapter ID: name}} of the people a summary would mention."""
+    return {source: {cid: c.get("name") for cid, c in (s.get("cast") or {}).items() if isinstance(c, dict) and c.get("name")}
+            for source, s in chapters.items()}
+
+
+def _summary_is_old(folder, before):
+    """Mark the chapters whose names changed: their story summary was written with the old ones.
+    --refresh then writes it again, without reading a page. Returns how many."""
+    n = 0
+    for source, summary in load_chapters(folder).items():
+        names = _saved_names({source: summary})[source]
+        if names == before.get(source) or not (summary.get("made_with") or {}).get("summary"):
+            continue
+        del summary["made_with"]["summary"]
+        path = os.path.join(folder, sidecar.SCREENPLAY_DIR, os.path.splitext(os.path.basename(source))[0] + ".json")
+        sidecar.write(path, json.dumps(summary, indent=1, ensure_ascii=False))
+        n += 1
+    return n
+
+
+def join_halves(doc, chapters):
+    """Join two IDs of one chapter that are one person: one has the family name, the other the given
+    name of the same person of this directory ("Yamada" and "Hana" of Yamada Hana). They must never
+    share a panel, the pages must show the same sex, and their hair must not clash. Both get the whole name.
+    Returns {source: {chapter ID: whole name}}."""
+    groups = _groups(doc)
+    whole = {}
+    for sid, rows in groups.items():
+        for key in _keys(rows):
+            if len(key.split()) == 2:
+                whole.setdefault(key, set()).add(sid)
+    out = {}
+    for book in doc.get("books") or []:
+        summary, linked = chapters.get(book["source"]), book.get("linked") or {}
+        if not summary:
+            continue
+        cast = summary.get("raw_cast") or summary.get("cast") or {}
+        _, together = screenplay.id_stats([{"page": p.get("page"), "panels": [
+            {"characters": pan.get("character_ids"), "dialogue": [{"speaker": d.get("speaker_id")} for d in pan.get("dialogue") or []]}
+            for pan in p.get("panels") or []]} for p in summary.get("pages") or []])
+        own = {}
+        for cid, person in (book.get("people") or {}).items():
+            if screenplay.name_key(person.get("name")):
+                own.setdefault(screenplay.name_key(person["name"]), []).append(cid)
+        for key, sids in whole.items():
+            halves = [own.get(word) or [] for word in key.split()]
+            if len(sids) != 1 or key in own or any(len(h) != 1 for h in halves):
+                continue
+            a, b = halves[0][0], halves[1][0]
+            if ((min(a, b), max(a, b)) in together or not cast_partners.alike(cast.get(a) or {}, cast.get(b) or {})
+                    or any(_conflict(groups[next(iter(sids))], [(book, c, book["people"][c])]) for c in (a, b))
+                    or book.get("author") not in _authors(groups[next(iter(sids))])):
+                continue
+            for cid in (a, b):
+                linked[cid] = next(iter(sids))
+                book["people"][cid]["name"] = screenplay.reader_name(key)
+                book["people"][cid].pop("recovered", None)
+                out.setdefault(book["source"], {})[cid] = screenplay.reader_name(key)
+    return out
+
+
 def _names_by_person(doc):
     """Fill each series person's "called": [{name, kind, by: [series IDs], in: [sources]}]."""
     out = {}
@@ -319,15 +433,27 @@ def _names_by_person(doc):
         person["called"] = sorted(out.get(person["id"], {}).values(), key=lambda r: (KINDS.index(r["kind"]), r["name"]))
 
 
-def second_pass(folder, doc, call):
+def second_pass(folder, doc, call, chat=None):
     """Go back over the chapters doc knows in folder. Changes doc and the chapters' files.
     Returns (people recovered, [(short, long)] joined, files changed, chapters not asked)."""
     chapters = load_chapters(folder)
     before = {b["source"]: dict(b.get("linked") or {}) for b in doc.get("books") or []}
+    names_before = _saved_names(chapters)
+    renamed = settle_names(doc, chapters)
     known = {b["source"]: b.get("called") for b in doc.get("books") or []}
     failed = ask_names(doc, chapters, call)
-    recovered = recover_names(doc)
+    recovered = recover_names(doc, cast_volume.fitting(chapters))
     joined = join_short_names(doc, chapters)
+    halves = join_halves(doc, chapters)
+    if chat:
+        series_cast._recompute_people(doc)
+        # Those who are only ever unnamed here, once all names are in place.
+        met = cast_partners.link(folder, doc, chapters, chat)
+        if met:
+            print(f"second pass: {len(met)} person(s) without a name linked to another chapter by partner and picture",
+                  file=sys.stderr)
+    for source, names in cast_partners.share_names(doc).items():
+        halves.setdefault(source, {}).update(names)
     if joined:
         settled = {(b["source"], cid) for b in doc["books"] for cid, sid in b["linked"].items()
                    if before[b["source"]].get(cid) != sid or sid in {s for s, _, _ in joined}}
@@ -337,10 +463,13 @@ def second_pass(folder, doc, call):
     _names_by_person(doc)
     changed = 0
     for book in doc.get("books") or []:
-        new = {cid: book["people"][cid] for source, cid in recovered if source == book["source"]}
+        whole = halves.get(book["source"], {})
+        new = {cid: book["people"][cid] for source, cid in recovered if source == book["source"] and cid not in whole}
         if book["source"] in chapters and (
-                new or book["linked"] != before[book["source"]] or book.get("called") != known[book["source"]]):
-            series_cast.relink_saved(folder, book, {cid: p["name"] for cid, p in new.items()})
+                new or whole or renamed.get(book["source"]) or book["linked"] != before[book["source"]] or book.get("called") != known[book["source"]]):
+            series_cast.relink_saved(folder, book, {cid: p["name"] for cid, p in new.items()},
+                                     renamed.get(book["source"]), whole)
             changed += 1
     changed += series_cast.backfill_saved(folder, doc)
-    return len(recovered), [(short, full) for _, short, full in joined], changed, failed
+    _summary_is_old(folder, names_before)
+    return len(recovered) + sum(1 for rows in renamed.values() for name in rows.values() if name), [(short, full) for _, short, full in joined], changed, failed

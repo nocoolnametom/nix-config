@@ -735,11 +735,12 @@ def sidecar_made_with(mirror, path):
 
 def queue_stale(db, mirror, cfg, now_with):
     """Queue the finished books again whose parts were made with something else than now. Their saved
-    output stays in the library until the new one replaces it. Books that failed, are missing or
-    were set aside before they were read (magiv "skipped") are left alone. Returns how many."""
+    output stays in the library until the new one replaces it. Books that failed or are missing are
+    left alone, and so are flagged ones: only a person clears a flag, not another reading. Returns
+    how many."""
     parts = [p for p in now_with if p != "names"]
     count = 0
-    for path, in db.execute("SELECT path FROM books WHERE status IN ('done', 'flagged') AND magiv = 'done'").fetchall():
+    for path, in db.execute("SELECT path FROM books WHERE status = 'done' AND magiv = 'done'").fetchall():
         have = made_with(db, mirror, path)
         # An older sidecar does not say which detection it used, but the .magiv file does, and
         # build-cbz-summary runs the detector again by itself when that file is no longer right.
@@ -804,7 +805,30 @@ def second_pass(db, mirror, cfg, path):
         db.execute("UPDATE meta SET value = ? WHERE key = ?", (str(tries), key))
     db.commit()
     log("   done" if ok else f"   failed (try {tries})")
+    if ok and "summary" in cfg.get("now_with", {}):
+        queue_renamed(db, mirror, cfg, os.path.dirname(path))
     return ok
+
+
+def queue_renamed(db, mirror, cfg, folder):
+    """Queue the folder's finished books whose people got other names: the second pass took the note of
+    what made the story summary out of their sidecars. That summary and the names in
+    ComicInfo.xml are written again; no page is read. At most twice for a book and one way of finding names."""
+    for path, in db.execute("SELECT path FROM books WHERE status = 'done' AND magiv = 'done' AND substr(path, 1, ?) = ?",
+                            (len(folder) + 1, folder + "/")).fetchall():
+        have, now_with = sidecar_made_with(mirror, path), cfg["now_with"]
+        if os.path.dirname(path) != folder or not have.get("pages") or have.get("summary"):
+            continue
+        key, way = "renamed:" + path, now_with.get("names") or ""
+        row = db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        seen, n = (row[0].split(" ") + ["0"])[:2] if row else (way, "0")
+        n = int(n) if seen == way else 0
+        if n >= 2:
+            continue
+        db.execute("INSERT OR REPLACE INTO meta VALUES (?, ?)", (key, f"{way} {n + 1}"))
+        db.execute("UPDATE books SET status = 'pending', attempts = 0, stale = 'summary', updated = ? WHERE path = ?", (now(), path))
+        log(f"   other names in {os.path.basename(path)}: its summary is written again")
+    db.commit()
 
 
 def show_status(db, state):

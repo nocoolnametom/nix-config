@@ -1392,13 +1392,49 @@ def _name_labels(summary, id_name):
     return changed
 
 
-def relink_saved(folder, book, names):
+def rename_saved(summary, renamed, how="volume"):
+    """Give people in a saved chapter other names ({chapter ID: name, or None to take it away}): in the
+    cast, on the panels and lines, and in the descriptions. The name is marked as settled from
+    the whole volume, so it is not taken for one printed in this chapter."""
+    casts = [summary.get(key) or {} for key in ("cast", "raw_cast")]
+    was = {cid: {c[cid]["name"] for c in casts if (c.get(cid) or {}).get("name")} for cid in renamed}
+    label = {cid: name or screenplay.label_for(cid, {}, casts[1] or casts[0]) for cid, name in renamed.items()}
+    swap = {}
+    for cid, old in was.items():
+        for name in old:
+            for form in (name, name.upper(), screenplay.reader_name(name)):
+                swap[form] = renamed[cid] or cid
+    found = re.compile(r"(?<!\w)(?:" + "|".join(re.escape(n) for n in sorted(swap, key=len, reverse=True)) + r")(?!\w)"
+                       ) if swap else None
+    for page in summary.get("pages") or []:
+        for pan in page.get("panels") or []:
+            shown, ids = pan.get("characters") or [], pan.get("character_ids") or []
+            if len(shown) == len(ids):
+                pan["characters"] = [label.get(cid, text) for text, cid in zip(shown, ids)]
+            for line in pan.get("dialogue") or []:
+                cid = screenplay.base_id(line.get("speaker_id") or "")
+                if cid in label:
+                    line["speaker"] = label[cid]
+            if found and pan.get("description"):
+                pan["description"] = found.sub(lambda m: swap[m.group(0)], pan["description"])
+    for cast in casts:
+        for cid, name in renamed.items():
+            if isinstance(cast.get(cid), dict):
+                cast[cid].update(name=name, name_from=how)
+
+
+def relink_saved(folder, book, names, renamed=None, whole=None):
     """Write a chapter's series IDs again after the second pass changed them, and the names it
-    recovered ({chapter ID: name}), which stay marked as recovered."""
+    recovered ({chapter ID: name}), which stay marked as recovered. renamed: see rename_saved();
+    whole: the same, for two IDs that turned out to be one person."""
     sp = os.path.join(folder, sidecar.SCREENPLAY_DIR)
     path = os.path.join(sp, os.path.splitext(os.path.basename(book["source"]))[0] + ".json")
     with open(path) as f:
         summary = json.load(f)
+    if renamed:
+        rename_saved(summary, renamed)
+    if whole:
+        rename_saved(summary, whole, "whole name")
     for page in summary.get("pages") or []:
         for pan in page.get("panels") or []:
             pan.pop("series_ids", None)

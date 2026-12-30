@@ -321,7 +321,7 @@ def check_versions(tmp, cfg, book, magi):
 # the same book, raise that version in build_cbz_summary.py (every book is then done again
 # for that part); then put the new number and hash here.
 PROMPTS = {"PAGES": ("2", "a0c664f205ac"), "SUMMARY": ("1", "2f62218c1dab"), "CHECK": ("1", "6c97b3f0adc4"),
-           "TAGS": ("1", "3d83a2b3ceb1"), "NAMES": ("1", "9cf6d96b92f5")}
+           "TAGS": ("1", "3d83a2b3ceb1"), "NAMES": ("2", "23fa8c2ebf23")}
 
 
 def check_prompts():
@@ -331,7 +331,8 @@ def check_prompts():
              "SUMMARY": (sp.SUMMARY_SYSTEM, sp.SCENES_PROMPT, sp.INDEX_PROMPT, sp.REWRITE_PROMPT),
              "CHECK": (build_cbz_summary.CHECK_SYSTEM, build_cbz_summary.guard.CHECK_PROMPT),
              "TAGS": (build_cbz_summary.TAG_SYSTEM, build_cbz_summary.tags.TAG_PROMPT),
-             "NAMES": (build_cbz_summary.cast_links.SYSTEM, build_cbz_summary.cast_links.PROMPT)}
+             "NAMES": (build_cbz_summary.cast_links.SYSTEM, build_cbz_summary.cast_links.PROMPT,
+                       build_cbz_summary.cast_links.cast_partners.HEADS_PROMPT)}
     now = {k: (getattr(build_cbz_summary, k + "_VERSION"), hashlib.sha256("\0".join(v).encode()).hexdigest()[:12])
            for k, v in texts.items()}
     assert now == PROMPTS, f"a prompt or version changed (see the comment above PROMPTS): {now}"

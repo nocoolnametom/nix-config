@@ -15,7 +15,7 @@
 # with --write-tags it sets Tags and Genre from a tag vocabulary (tags.py).
 # On shared machines it can wait for room on the model server and stop on low memory,
 # (guard.py). --series-cast links people between a directory's chapters (series_cast.py,
-# and cast_links.py once they are all read). With --sidecars it
+# and cast_links.py, cast_volume.py and cast_partners.py once they are all read). With --sidecars it
 # keeps its output beside the book in .magiv/ and .screenplay/ (sidecar.py).
 # Tests: every *.test.py here
 # (offline; see their tops), also run at build time.
@@ -81,7 +81,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "build-cbz-summary";
-  version = "0.10.0";
+  version = "0.11.0";
 
   src = lib.fileset.toSource {
     root = ./.;
@@ -94,7 +94,7 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     mkdir -p $out/${share} $out/bin
-    cp screenplay.py people.py magi.py comicinfo.py tags.py guard.py sidecar.py series_cast.py cast_links.py score_cast.py build_cbz_summary.py $out/${share}/
+    cp screenplay.py people.py magi.py comicinfo.py tags.py guard.py sidecar.py series_cast.py cast_links.py cast_volume.py cast_partners.py score_cast.py build_cbz_summary.py $out/${share}/
     makeWrapper ${python}/bin/python3 $out/bin/build-cbz-summary \
       --add-flags "-I $out/${share}/build_cbz_summary.py"
     runHook postInstall
@@ -103,7 +103,7 @@ stdenvNoCC.mkDerivation {
   doInstallCheck = true;
   installCheckPhase = ''
     runHook preInstallCheck
-    cp screenplay.test.py people.test.py comicinfo.test.py tags.test.py guard.test.py series_cast.test.py cast_links.test.py score_cast.test.py build_cbz_summary.test.py $out/${share}/
+    cp screenplay.test.py people.test.py comicinfo.test.py tags.test.py guard.test.py series_cast.test.py cast_links.test.py cast_volume.test.py cast_partners.test.py score_cast.test.py build_cbz_summary.test.py $out/${share}/
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/screenplay.test.py
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/people.test.py
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/comicinfo.test.py
@@ -111,6 +111,8 @@ stdenvNoCC.mkDerivation {
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/guard.test.py
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/series_cast.test.py
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/cast_links.test.py
+    HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/cast_volume.test.py
+    HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/cast_partners.test.py
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/score_cast.test.py
     HOME=$TMPDIR ${python}/bin/python3 -I $out/${share}/build_cbz_summary.test.py
     rm $out/${share}/*.test.py

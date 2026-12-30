@@ -110,7 +110,7 @@ import series_cast  # noqa: E402
 import sidecar  # noqa: E402
 import tags  # noqa: E402
 
-VERSION = "0.10.0"
+VERSION = "0.11.0"
 
 # Overridable so tests never read the host's config.
 SYSTEM_CONFIG = os.environ.get("BUILD_CBZ_SUMMARY_SYSTEM_CONFIG", "/etc/build-cbz-summary/config.toml")
@@ -139,7 +139,7 @@ PAGES_VERSION = "2"     # reading the pages: prompts, names, merging IDs (screen
 SUMMARY_VERSION = "1"   # the story summary
 CHECK_VERSION = "1"     # the content check, besides its question
 TAGS_VERSION = "1"      # finding the tags, besides the vocabulary
-NAMES_VERSION = "1"     # what each person is called (cast_links.py)
+NAMES_VERSION = "2"     # settling names from the whole directory (cast_volume.py, cast_links.py, cast_partners.py)
 
 
 def versions(a, cfg):
@@ -449,7 +449,8 @@ def second_pass(a, cfg):
     set_gate(a, cfg)
     args = llm_args(a, cfg)
     args.temperature = 0
-    found, joined, changed, failed = cast_links.second_pass(folder, doc, json_caller(args, cast_links.SYSTEM))
+    found, joined, changed, failed = cast_links.second_pass(
+        folder, doc, json_caller(args, cast_links.SYSTEM), lambda messages, limit: screenplay.chat(args, messages, limit))
     series_cast.save(path, doc)
     print(f"second pass: {found} recovered name(s), {len(joined)} joined, {changed} screenplay(s) changed"
           + (f", {failed} chapter(s) not asked" if failed else ""),

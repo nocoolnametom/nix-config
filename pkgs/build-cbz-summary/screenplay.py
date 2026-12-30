@@ -29,7 +29,7 @@ Normally run through build-cbz-summary, which also runs the Magiv3 detector
   python3 -I screenplay.py BOOK.cbz --out DIR --url URL --model MODEL [--magi MAGI.json]
   API key: env LEMONADE_API_KEY, or --key-file PATH.
 """
-import argparse, base64, http.client, io, json, os, re, socket, sys, time, urllib.error, urllib.request, zipfile
+import argparse, base64, http.client, io, json, os, re, socket, sys, time, unicodedata, urllib.error, urllib.request, zipfile
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
 
@@ -626,7 +626,8 @@ def window_messages(cast, story, last_panel, batch, compact=False, prior_cast_bl
 # ---------- name resolution ----------
 
 # How much one piece of evidence says "this ID has this name".
-WEIGHTS = {"name_card": 5.0, "self_intro": 4.0, "introduced": 3.0, "addressed": 2.0, "mentioned": 0.5}
+WEIGHTS = {"name_card": 5.0, "self_intro": 4.0, "introduced": 3.0, "addressed": 2.0,
+           "swapped": 1.0, "mentioned": 0.5}
 # Saying a name (to someone, or about someone) is evidence the SPEAKER is not it.
 SPEAKER_PENALTY = 1.5
 MIN_SCORE = 1.5
@@ -660,7 +661,16 @@ def _drop_through_last_job(words):
     return words
 
 
+def _plain(text):
+    """Without accents: "José" is JOSE, not JOS."""
+    return "".join(c for c in unicodedata.normalize("NFKD", str(text or "")) if not unicodedata.combining(c))
+
+
 def name_key(n):
+    # Dots part words: "HANAKO... SAN" is a name and an honorific. A stammer ("H-Hanako")
+    # repeats only the first letters.
+    n = re.sub(r"\s*(?:\.{2,}|\u2026)\s*", " ", _plain(n))
+    n = re.sub(r"\b([A-Za-z]{1,2})-\s*(?=\1[A-Za-z])", "", n, flags=re.I)
     n = re.sub(r"[^A-Za-z' -]", "", str(n or "")).strip().upper()
     n = re.sub(r"\s+", " ", n)
     # Shouted names stretch letters (HANAKO-NEEEE): shorten runs before the honorific check.
@@ -684,7 +694,7 @@ _DISPLAY_HONORIFIC = re.compile(
 
 def display_name(n):
     """Name for a reader, still in the source's case. Job words in front are not part of it."""
-    text = re.sub(r"[^A-Za-z' -]", "", str(n or "")).strip()
+    text = re.sub(r"[^A-Za-z' -]", "", _plain(n)).strip()
     text = re.sub(r"-\s+", "-", text)
     text = re.sub(r"'s$", "", text, flags=re.I)
     text = _DISPLAY_HONORIFIC.sub("", text).strip(" -")
@@ -829,11 +839,25 @@ def _tag_denied(quote, page):
     return False
 
 
-def resolve_names(pages):
-    """Weighted vote over all name evidence, then a one-to-one assignment.
+_FUSED = re.compile(r"(?:SAN|KUN|CHAN|SAMA|SENSEI|SENPAI)$")
+_AFTER_NAME = r"(?!\W*(?:san|kun|chan|sama|sensei|senpai|'?s)\b)"
 
-    Returns (id->name, report). Deterministic, so a wrong name can be traced
-    to the evidence rows in names.json."""
+
+def _said_name(key):
+    return r"\W+".join(re.escape(w) for w in key.split())
+
+
+def introduces(quote, key):
+    """True when the line is someone giving their own name: "I'm Mori", "my name is... Mori". Nobody
+    adds an honorific to their own name, and "I'm Mori's sister" is someone else."""
+    said = _said_name(key) + r"\b" + _AFTER_NAME
+    return bool(re.search(
+        r"(?<!don't )(?<!never )\b(?:(?:my name(?:'s| is)|call me|such as (?:i|me)|the name's)\b\W*|(?:i'm|i am)\s+)" + said,
+        (quote or "").replace("\u2019", "'"), re.I))
+
+
+def name_rows(pages):
+    """(evidence rows with their name keys, words of credited authors and artists)."""
     rows, credits = [], set()
     for p in pages:
         for e in p.get("name_evidence") or []:
@@ -848,10 +872,58 @@ def resolve_names(pages):
             if kind == "credit":
                 credits |= {t for t in key.split() if len(t) > 2}
                 continue
-            rows.append({"page": p.get("page"), "kind": kind, "name": key,
-                         "who": base_id(e.get("who")), "speaker": base_id(e.get("speaker")),
-                         "quote": e.get("quote")})
-    rows = [r for r in rows if not (set(r["name"].split()) & credits)]
+            who, by = base_id(e.get("who")), base_id(e.get("speaker"))
+            if kind in ("addressed", "mentioned") and by and who in (None, by) and introduces(quote, key):
+                kind, who = "self_intro", by
+            elif kind == "self_intro" and re.search(_said_name(key) + r"\W*(?:san|kun|chan|sama)\b", quote, re.I):
+                kind = "mentioned"
+            rows.append({"page": p.get("page"), "kind": kind, "name": key, "who": who, "speaker": by,
+                         "quote": e.get("quote"), "raw": key})
+    # "HANAKOSAN" is Hanako when the line, or another one, has the name apart from the honorific.
+    names = {r["name"] for r in rows}
+    for r in rows:
+        words = [w for w in r["name"].split() if w not in ("MAIDEN", "NAME")] or r["name"].split()
+        for i, word in enumerate(words):
+            stem = _FUSED.sub("", word)
+            if stem != word and len(stem) >= 3 and (stem in names or re.search(
+                    re.escape(stem) + r"\W+" + word[len(stem):] + r"\b", r["quote"] or "", re.I)):
+                words[i] = stem
+        r["name"] = " ".join(words)
+    # A drawn-out "HANAKOO" is the spelling the other lines have.
+    count = {}
+    for r in rows:
+        count[r["name"]] = count.get(r["name"], 0) + 1
+    for r in rows:
+        flat = re.sub(r"(.)\1", r"\1", r["name"])
+        r["name"] = max((n for n in count if re.sub(r"(.)\1", r"\1", n) == flat), key=lambda n: (count[n], -len(n), n))
+    return [r for r in rows if not (set(r["name"].split()) & credits)], credits
+
+
+def resolve_names(pages, spell=None, fits=None):
+    """Weighted vote over all name evidence, then a one-to-one assignment.
+
+    Returns (id->name, report). Deterministic, so a wrong name can be traced
+    to the evidence rows in names.json.
+
+    cast_volume.py asks again with what the other chapters show: spell maps a misread
+    name to the right one, and fits(ID, name) is False for a person who cannot have that
+    name (another sex, other hair). A line that names such a person had its two people the wrong
+    way round when the one who says it does fit. None is a no that says nothing about who else it is."""
+    rows, credits = name_rows(pages)
+    for r in rows:
+        if spell and r["name"] in spell:
+            r["read_as"], r["name"] = r["name"], spell[r["name"]]
+        if not fits:
+            continue
+        by = r["speaker"] if r["speaker"] != r["who"] else None
+        if r["who"] and not fits(r["who"], r["name"]):
+            if (r["kind"] in ("addressed", "mentioned") and by and fits(r["who"], r["name"]) is False
+                    and fits(by, r["name"])):
+                r["kind"], r["who"], r["speaker"] = "swapped", by, None
+            else:
+                r["not_theirs"], r["who"] = r["who"], None
+        if r["speaker"] and r["kind"] == "self_intro" and not r["who"]:
+            r["kind"], r["speaker"] = "mentioned", None  # the line has the wrong speaker
     canon = cluster_names(r["name"] for r in rows)
     score = {}
     for r in rows:
@@ -899,7 +971,7 @@ def resolve_names(pages):
             if n != locked[cid]:
                 aliases.setdefault(cid, []).append(n)
             continue
-        if s < MIN_SCORE or cid in assigned or n in used:
+        if s < MIN_SCORE or cid in assigned or n in used or (fits and not fits(cid, n)):
             continue
         assigned[cid] = n
         used.add(n)

@@ -89,6 +89,17 @@ def described(person):
     return ", ".join(x for x in (sex, person.get("look")) if x)
 
 
+# Family names that end like a woman's given name.
+_FAMILY_KO = {"KANEKO", "MASUKO", "KAMIKO"}
+
+
+def name_is_hers(name):
+    """True for one word that is a woman's given name by its ending (Hanako; not Akihiko or Kaneko). It
+    only ever speaks against giving that name to a man."""
+    word = screenplay.name_key(name)
+    return bool(re.fullmatch(r"[A-Z]+KO", word)) and len(word) > 3 and not word.endswith("HIKO") and word not in _FAMILY_KO
+
+
 def merge_into(cast, drop, keep):
     """Move what is known about drop to keep."""
     dropped, kept = cast.pop(drop, {}), cast.setdefault(keep, {})
@@ -199,12 +210,12 @@ def _sheet(images, height=448):
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
-def compare(chat, first, second):
+def compare(chat, first, second, prompt=SAME_PROMPT):
     """(same, why): True only when the model says so with the pictures in both orders."""
     sheets, why = [_sheet(first), _sheet(second)], ""
     for pair in (sheets, sheets[::-1]):
         try:
-            text = chat([{"role": "user", "content": [{"type": "text", "text": SAME_PROMPT}] + [
+            text = chat([{"role": "user", "content": [{"type": "text", "text": prompt}] + [
                 {"type": "image_url", "image_url": {"url": url}} for url in pair]}], 400)[0]
             answer = screenplay.parse_json(text)
         except (OSError, ValueError, KeyError) as e:
