@@ -116,6 +116,27 @@ assert name_key("Hanako-nee") == "HANAKO"
 assert name_key("HANAKO- NEE'S") == "HANAKO", name_key("HANAKO- NEE'S")
 assert name_key("Shiori's") == "SHIORI"
 
+
+def _named(*rows):
+    """Names from evidence rows (kind, name, who, speaker), all on one page."""
+    page = {"page": "1", "panels": [], "name_evidence": [
+        {"kind": k, "name": n, "who": w, "speaker": by, "quote": n} for k, n, w, by in rows]}
+    return screenplay.resolve_names([page])[0]
+
+
+# A heading with a name in it is that person, when another line calls the same person so.
+got = _named(("name_card", "Hanako Mori's Quiet Day", "C1", None), ("addressed", "Hanako", "C1", "C2"))
+assert got == {"C1": "HANAKO MORI"}, got
+# "Hanako's Mom" is someone else, and does not take Hanako's own lines.
+got = _named(("introduced", "Hanako's Mom", "C2", "C3"), ("addressed", "Hanako", "C1", "C3"),
+             ("addressed", "Hanako", "C1", "C3"))
+assert got == {"C1": "HANAKO", "C2": "HANAKO'S MOM"}, got
+got = _named(("introduced", "Hanako's mother Emi Mori", "C2", "C3"))
+assert got == {"C2": "EMI MORI"}, got
+# What someone in the family is called by names nobody; with a name after it, it does.
+got = _named(("addressed", "Daddy", "C1", "C2"), ("addressed", "Big Bro", "C3", "C2"), ("addressed", "Big Bro Kenta", "C4", "C2"))
+assert got == {"C4": "BIG BRO KENTA"}, got
+
 # An author credit filed as self_intro with no speaker must not name C1.
 ev = lambda kind, name, who, by: {"kind": kind, "name": name, "who": who, "speaker": by, "quote": ""}
 pages = [{"page": "01", "name_evidence": [ev("self_intro", "YAMAMOTO JIRO", "C1", None),

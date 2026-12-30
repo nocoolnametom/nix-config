@@ -649,7 +649,10 @@ _TITLE_WORDS = _JOB_WORDS | _COURTESY_WORDS
 TITLES = {"SENSEI", "SENPAI", "SEMPAI", "KOHAI", "KOUHAI", "BOSS", "CHIEF", "MASTER", "MISTRESS", "EDITOR", "MANAGER",
           "DIRECTOR", "PRESIDENT", "TEACHER", "PROFESSOR", "DOCTOR", "CAPTAIN", "SIR", "MADAM", "MAAM", "MISS", "MISTER",
           "MR", "MRS", "MS", "SENIOR", "JUNIOR", "ROOKIE", "NEWBIE", "MOM", "MOTHER", "DAD", "FATHER", "BROTHER", "SISTER",
-          "HUSBAND", "WIFE", "UNCLE", "AUNT", "AUNTIE"}
+          "HUSBAND", "WIFE", "UNCLE", "AUNT", "AUNTIE", "MOMMY", "MUM", "MUMMY", "MAMA", "DADDY", "PAPA", "SIS", "BRO",
+          "GRANDMA", "GRANDPA", "GRANNY", "GRANDMOTHER", "GRANDFATHER"}
+_RELATIVES = {"MOM", "MOTHER", "MUM", "MAMA", "DAD", "FATHER", "PAPA", "BROTHER", "SISTER", "HUSBAND", "WIFE", "UNCLE",
+              "AUNT", "GRANDMOTHER", "GRANDFATHER", "GRANDMA", "GRANDPA", "SON", "DAUGHTER", "COUSIN", "FRIEND"}
 PETS = {"BABE", "BABY", "HONEY", "DARLING", "DEAR", "SWEETIE", "SWEETHEART", "LOVE", "CUTIE", "SUGAR", "BUDDY", "PAL"}
 
 
@@ -722,6 +725,8 @@ def _same_word(a, b):
     """Equal, or a nickname/short form: one starts with the other (TOMO/TOMOYA)."""
     if a == b:
         return True
+    if a.endswith("'S") or b.endswith("'S"):
+        return False  # "Mori's Mom" is not Mori
     short, long_ = sorted((a, b), key=len)
     return len(short) >= 3 and long_.startswith(short)
 
@@ -864,8 +869,26 @@ def introduces(quote, key):
 
 
 def is_title(key):
-    """True for a name key that is only a title or a pet name ("MOM"): anybody can be called that."""
-    return bool(key) and set(key.split()) <= _COURTESY_WORDS | TITLES | PETS
+    """True for a name key that is only a title or a pet name ("MOM", "BIG BRO"): anybody can be called that."""
+    words = set(str(key or "").split()) - {"BIG", "LITTLE"}
+    return bool(words) and words <= _COURTESY_WORDS | TITLES | PETS
+
+
+def _owned(row, rows):
+    """The person's own name in "Hanako's ...". "Hanako's mother Emi Mori" is Emi Mori. A heading
+    ("Hanako Mori's Quiet Day") is Hanako Mori when another line calls that same person Hanako
+    (any person, when the reader did not say whose heading it is).
+    Anything else ("Hanako's Mom") stays as it is: it tells who someone is, and it is not Hanako."""
+    m = re.match(r"(.+?)'S (.+)$", row["name"])
+    if not m:
+        return row["name"]
+    owner, rest = m.group(1), m.group(2).split()
+    if rest[0] in _RELATIVES:
+        own = " ".join(rest[1:])
+        return own if own and len(rest) <= 4 and not is_title(own) else row["name"]
+    whose = {row["who"]} if row["who"] else {r["who"] for r in rows} - {None} if row["kind"] == "name_card" else set()
+    same = any(r["who"] in whose and set(r["name"].split()) <= set(owner.split()) for r in rows)
+    return owner if same else row["name"]
 
 
 _SPOKEN = {"speech", "thought", "shout", "whisper"}
@@ -929,6 +952,8 @@ def name_rows(pages):
                     re.escape(stem) + r"\W+" + word[len(stem):] + r"\b", r["quote"] or "", re.I)):
                 words[i] = stem
         r["name"] = " ".join(words)
+    for r, name in [(r, _owned(r, rows)) for r in rows]:
+        r["name"] = name
     # A drawn-out "HANAKOO" is the spelling the other lines have.
     count = {}
     for r in rows:

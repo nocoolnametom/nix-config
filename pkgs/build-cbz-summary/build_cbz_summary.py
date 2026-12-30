@@ -110,7 +110,7 @@ import series_cast  # noqa: E402
 import sidecar  # noqa: E402
 import tags  # noqa: E402
 
-VERSION = "0.12.0"
+VERSION = "0.12.1"
 
 # Overridable so tests never read the host's config.
 SYSTEM_CONFIG = os.environ.get("BUILD_CBZ_SUMMARY_SYSTEM_CONFIG", "/etc/build-cbz-summary/config.toml")
@@ -139,7 +139,7 @@ PAGES_VERSION = "2"     # reading the pages: prompts, names, merging IDs (screen
 SUMMARY_VERSION = "1"   # the story summary
 CHECK_VERSION = "1"     # the content check, besides its question
 TAGS_VERSION = "1"      # finding the tags, besides the vocabulary
-NAMES_VERSION = "3"     # settling names from the whole directory (cast_volume.py, cast_links.py, cast_partners.py)
+NAMES_VERSION = "4"     # settling names from the whole directory (cast_volume.py, cast_links.py, cast_partners.py)
 
 
 def versions(a, cfg):

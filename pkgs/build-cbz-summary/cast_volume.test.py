@@ -307,4 +307,10 @@ test_an_id_of_several_people()
 test_misread_names()
 with tempfile.TemporaryDirectory(prefix="cast-volume-test-") as tmp:
     test_second_pass(tmp)
+# A heading an older version took for a name gives way to the name in it, also when the reader did not
+# say whose heading it is.
+old = {"cast": {"C1": {"name": "Hanako Mori's Quiet Day"}}, "pages": [{"page": "1", "panels": [], "name_evidence": [
+    {"kind": "name_card", "name": "Hanako Mori's Quiet Day", "who": None, "speaker": None, "quote": "Hanako Mori's Quiet Day"},
+    {"kind": "addressed", "name": "Hanako Mori", "who": "C1", "speaker": None, "quote": "Hanako Mori!"}]}]}
+assert cast_volume.changes({"a": old})["a"]["C1"][1] == "Hanako Mori", cast_volume.changes({"a": old})
 print("ok")
