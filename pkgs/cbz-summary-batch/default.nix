@@ -38,7 +38,7 @@ stdenvNoCC.mkDerivation {
   installPhase = ''
     runHook preInstall
     mkdir -p $out/${share} $out/bin
-    cp cbz_summary_batch.py $out/${share}/
+    cp cbz_summary_batch.py book_lock.py $out/${share}/
     makeWrapper ${python3}/bin/python3 $out/bin/cbz-summary-batch \
       --prefix PATH : ${lib.makeBinPath [ openssh ]} \
       --add-flags "-I $out/${share}/cbz_summary_batch.py"

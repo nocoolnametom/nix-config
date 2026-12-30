@@ -31,6 +31,9 @@
 #  Flagged books: the configured check judges the finished summary. A positive
 #  or uncertain result adds Flagged in write mode and retains the summary and
 #  sidecars for review. `cbz-summary-batch-status` lists them (see flagged.README).
+#  Each stage holds a persistent per-book reservation on the source host through
+#  its queue update. A reserved book waits without using an attempt; recovery of
+#  an abandoned reservation is documented in cbz-summary-batch-target.nix.
 #
 #  mode "report" (the default) writes no book back: start the stages by hand
 #  (`systemctl start cbz-summary-batch-magiv`, then `cbz-summary-batch`),
@@ -117,6 +120,7 @@ let
     source = {
       ssh = source;
       identity = config.sops.secrets.${keySecret}.path;
+      lock_dir = cfg.lockDir;
       inherit (cfg) roots;
     };
     batch = {
@@ -247,6 +251,11 @@ in
       # read-only bind of its Private folder.
       default = [ "/silmaril/syncthing/Sync/Library/Private/Manga" ];
       description = "Folders on `sourceHost` searched for .cbz files; writable ones, for write mode and sidecars.";
+    };
+    lockDir = lib.mkOption {
+      type = lib.types.strMatching "/[^[:space:]]+";
+      default = "/var/lib/cbz-summary-batch-locks";
+      description = "Persistent reservation directory on the library host; must match its target module.";
     };
     stateDir = lib.mkOption {
       type = lib.types.str;

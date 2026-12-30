@@ -17,6 +17,21 @@
 #     the library's group so it can write there (the library is in the
 #     limited-access tier, so that is allowed here on purpose).
 #
+#  Both batch stages reserve each book in lockDir on this host. Maintenance can
+#  use `cbz-book-lock --book /srv/library/Example.cbz -- command args...` from
+#  normalize-cbz-tags; exit 75 means busy. Use exactly the queue's absolute path,
+#  not a symlink alias. While holding the reservation, recheck the live queue:
+#  the lock helper does not know which books are flagged. Also check the book's
+#  current metadata. Reservations only coordinate participants in this protocol;
+#  other writers must be separately coordinated.
+#
+#  Reservations deliberately survive crashes and disconnects. Their owner file
+#  records the book, host, PID and stage. Before removing an abandoned owner file
+#  and its directory, verify the worker AND any child processes cannot still
+#  write; never clear a reservation merely because it is old. Persist lockDir
+#  across reboots. Deploy this target before the batch host; wait for both old
+#  batch workers to finish naturally before starting coordinated maintenance.
+#
 ###############################################################################
 {
   config,
@@ -65,6 +80,16 @@ in
       default = [ "datadat" ];
       description = "Groups for reading and writing the library (its files' group).";
     };
+    lockDir = lib.mkOption {
+      type = lib.types.strMatching "/[^[:space:]]+";
+      default = "/var/lib/cbz-summary-batch-locks";
+      description = "Persistent per-book reservation directory; must match the batch host's lockDir.";
+    };
+    lockGroup = lib.mkOption {
+      type = lib.types.str;
+      default = "datadat";
+      description = "Group shared by the batch account and people running library maintenance.";
+    };
     kavitaIgnore = {
       folders = lib.mkOption {
         type = lib.types.listOf lib.types.str;
@@ -100,6 +125,10 @@ in
         assertion = !lib.any (g: lib.elem g rootEquivalentGroups) cfg.groups;
         message = "services.cbz-summary-batch-target.groups: ${lib.concatStringsSep ", " (lib.intersectLists rootEquivalentGroups cfg.groups)} would make the account root (or able to read what root can).";
       }
+      {
+        assertion = lib.elem cfg.lockGroup cfg.groups;
+        message = "services.cbz-summary-batch-target.lockGroup must be one of its groups.";
+      }
     ];
 
     users.groups.${user} = { };
@@ -118,7 +147,10 @@ in
     services.openssh.settings.AllowUsers = map (ip: "${user}@${ip}") cfg.allowFrom;
 
     # "f+": written (replaced) at boot and on each switch, so its content follows this file.
-    systemd.tmpfiles.rules = map (
+    systemd.tmpfiles.rules = [
+      "d ${cfg.lockDir} 2770 ${user} ${cfg.lockGroup} - -"
+    ]
+    ++ map (
       folder:
       "f+ '${folder}/.kavitaignore' 0660 ${cfg.kavitaIgnore.user} ${cfg.kavitaIgnore.group} - "
       + "# build-cbz-summary sidecars (Magiv3 detections, screenplays): not books\\n**/.magiv/**\\n**/.screenplay/**\\n"

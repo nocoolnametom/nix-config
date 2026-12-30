@@ -15,6 +15,9 @@ Two stages, each its own process (they share the queue, state_dir/state.db):
               ComicInfo.xml (state_dir/report.jsonl) and, in "write" mode, copies the book back
               only if the original is unchanged since it was fetched (another program may have
               edited it meanwhile), keeping its mode, then moves it over the original in one step.
+Both stages reserve each book on the library host until its queue status is committed. A
+reservation survives disconnects and crashes: an abandoned one needs manual investigation
+and removal. A busy book stays queued without using an attempt.
 
 The screenplay stage does not pass --series-cast unless [tools] series_cast = true, and picks the
 next book in chapter order within each folder (c02 before c10) so the shared .series-cast
@@ -48,6 +51,7 @@ Config (TOML):
   ssh = "user@host"
   identity = "/run/secrets/..."           # SSH private key
   roots = ["/srv/library/Manga"]
+  lock_dir = "/var/lib/cbz-summary-batch-locks"
   [batch]
   state_dir = "/var/lib/cbz-summary-batch"
   mode = "report"                         # or "write": copy changed books back
@@ -90,12 +94,16 @@ import time
 import tomllib
 import zipfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import book_lock  # noqa: E402
+
 EXIT_FLAGGED = 3
 EXIT_LOW_MEMORY = 75
 MAX_ATTEMPTS = 3
 SSH_FAILED = 255  # ssh's own exit code when the connection fails or drops
 OFFLINE_RETRY_S = 30
 OFFLINE_MAX_S = 3600
+LOCK_RETRY_S = 30
 STAGES = ("magiv", "screenplay")
 # The sidecar files of a book, relative to its folder (as build-cbz-summary's sidecar.paths).
 SIDECARS = ((".magiv", ".json"), (".screenplay", ".json"), (".screenplay", ".md"))
@@ -175,12 +183,21 @@ def _series_local_wins(local_path, remote_bytes):
 class Remote:
     def __init__(self, cfg, state_dir):
         self.target = cfg["ssh"]
+        self.lock_dir = cfg.get("lock_dir", book_lock.DEFAULT_DIR)
         self.base = ["ssh", "-F", "/dev/null", "-o", "BatchMode=yes", "-o", "IdentitiesOnly=yes",
                      "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=15",
                      "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
                      "-o", f"UserKnownHostsFile={os.path.join(state_dir, 'known_hosts')}"]
         if cfg.get("identity"):
             self.base += ["-i", cfg["identity"]]
+
+    def acquire_book(self, path, stage):
+        lock = book_lock.reservation(self.lock_dir, path, stage)
+        result = self.run(book_lock.acquire_script(lock), check=False)
+        return lock if book_lock.acquired(result) else None
+
+    def release_book(self, lock):
+        book_lock.released(self.run(book_lock.release_script(lock), check=False))
 
     def run(self, script, stdin=None, stdout=None, check=True, input=None):
         """Run script on the library's host. While the host cannot be reached, wait and try
@@ -941,7 +958,7 @@ def main(argv=None):
     mode = batch.get("mode", "report")
     if a.stage == "magiv":
         col, attempts_col, note_col, todo = "magiv", "magiv_attempts", "magiv_note", ("pending",)
-        extra, step = "", process_magiv
+        extra, step = " AND status != 'flagged'", process_magiv
     else:
         col, attempts_col, note_col = "status", "attempts", "note"
         todo = ("pending", "reported") if mode == "write" else ("pending",)
@@ -979,29 +996,52 @@ def main(argv=None):
             log(f"stopping: less than {min_gpu} GiB of GPU memory free; the queue is kept")
             return EXIT_LOW_MEMORY
         path, attempts = row[:2]
-        log(f"== [{a.stage}] {path}")
-        t0 = time.time()
         try:
-            status, note = step(db, remote, mirror, cfg, path)
+            reservation = remote.acquire_book(path, a.stage)
         except SystemExit as e:
             if e.code == EXIT_LOW_MEMORY:
-                log("stopping: build-cbz-summary ran low on memory or lost the model server, or the library host is unreachable; the book stays queued")
+                log("cannot reach reservation host; the queue is unchanged")
                 return EXIT_LOW_MEMORY
             raise
-        except (OSError, RuntimeError, subprocess.SubprocessError, zipfile.BadZipFile, tarfile.TarError) as e:
-            status, note = "error", f"{type(e).__name__}: {e}"
-        if status == "error":
-            attempts += 1
-            status = "failed" if attempts >= MAX_ATTEMPTS else "pending"
-        db.execute(f"UPDATE books SET {col} = ?, {attempts_col} = ?, {note_col} = ?, updated = ? WHERE path = ?",
-                   (status, attempts, note, now(), path))
-        if status == "missing":
-            db.execute("UPDATE books SET status = 'missing', magiv = 'missing' WHERE path = ?", (path,))
-        elif status == "flagged":
-            db.execute("UPDATE books SET status = 'flagged', note = ? WHERE path = ?", (note, path))
-        db.commit()
-        log(f"   {status} in {time.time() - t0:.0f}s: {note}")
-        count += 1
+        except (OSError, RuntimeError, subprocess.SubprocessError) as e:
+            log(f"cannot reserve book: {e}; the queue is unchanged")
+            return EXIT_LOW_MEMORY
+        if reservation is None:
+            log(f"book reserved, waiting: {path}")
+            time.sleep(LOCK_RETRY_S)
+            continue
+        try:
+            current = db.execute(
+                f"SELECT {attempts_col} FROM books WHERE path = ? AND {col} IN "
+                f"({','.join('?' * len(todo))}){extra}", (path, *todo)).fetchone()
+            if current is None:
+                continue
+            attempts = current[0]
+            log(f"== [{a.stage}] {path}")
+            t0 = time.time()
+            try:
+                status, note = step(db, remote, mirror, cfg, path)
+            except SystemExit as e:
+                if e.code == EXIT_LOW_MEMORY:
+                    log("stopping: build-cbz-summary ran low on memory or lost the model server, or the library host is unreachable; the book stays queued")
+                    return EXIT_LOW_MEMORY
+                raise
+            except (OSError, RuntimeError, subprocess.SubprocessError, zipfile.BadZipFile, tarfile.TarError) as e:
+                status, note = "error", f"{type(e).__name__}: {e}"
+            if status == "error":
+                attempts += 1
+                status = "failed" if attempts >= MAX_ATTEMPTS else "pending"
+            db.execute(f"UPDATE books SET {col} = ?, {attempts_col} = ?, {note_col} = ?, updated = ? WHERE path = ?",
+                       (status, attempts, note, now(), path))
+            if status == "missing":
+                db.execute("UPDATE books SET status = 'missing', magiv = 'missing' WHERE path = ?", (path,))
+            elif status == "flagged":
+                db.execute("UPDATE books SET status = 'flagged', note = ? WHERE path = ?", (note, path))
+            db.commit()
+            log(f"   {status} in {time.time() - t0:.0f}s: {note}")
+            count += 1
+        finally:
+            remote.release_book(reservation)
     return 0
 
 

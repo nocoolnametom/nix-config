@@ -2,6 +2,8 @@
   lib,
   stdenvNoCC,
   makeWrapper,
+  bash,
+  coreutils,
   python3,
 }:
 
@@ -25,6 +27,7 @@ stdenvNoCC.mkDerivation {
     fileset = lib.fileset.unions [
       ./normalize_cbz_tags.py
       ./normalize_cbz_tags.test.py
+      ../cbz-summary-batch/book_lock.py
       ../build-cbz-summary/comicinfo.py
       ../build-cbz-summary/screenplay.py
       ../build-cbz-summary/people.py
@@ -47,14 +50,24 @@ stdenvNoCC.mkDerivation {
     runHook preInstall
     mkdir -p $out/${share} $out/bin
     cp normalize-cbz-tags/normalize_cbz_tags.py build-cbz-summary/{comicinfo,screenplay,people,sidecar,tags}.py $out/${share}/
+    cp cbz-summary-batch/book_lock.py $out/${share}/
     makeWrapper ${python}/bin/python3 $out/bin/normalize-cbz-tags \
       --add-flags "-I $out/${share}/normalize_cbz_tags.py"
+    makeWrapper ${python}/bin/python3 $out/bin/cbz-book-lock \
+      --prefix PATH : ${
+        lib.makeBinPath [
+          bash
+          coreutils
+        ]
+      } \
+      --add-flags "-I $out/${share}/book_lock.py"
     runHook postInstall
   '';
 
   doInstallCheck = true;
   installCheckPhase = ''
     $out/bin/normalize-cbz-tags --help > /dev/null
+    $out/bin/cbz-book-lock --help > /dev/null
   '';
 
   meta = {

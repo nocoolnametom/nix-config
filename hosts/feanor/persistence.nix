@@ -76,7 +76,13 @@
       # this directory is what makes the eventual arion migration a matter of
       # reading files rather than exporting from a database.
       "/var/lib/komodo"
-    ];
+    ]
+    ++ lib.optional config.services.cbz-summary-batch-target.enable {
+      directory = config.services.cbz-summary-batch-target.lockDir;
+      user = "cbz-summary-batch";
+      group = config.services.cbz-summary-batch-target.lockGroup;
+      mode = "2770";
+    };
     files = [
       "/etc/machine-id"
       "/etc/machine-info"

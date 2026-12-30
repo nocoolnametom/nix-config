@@ -145,8 +145,10 @@ def info(path):
 def main():
     tmp = tempfile.mkdtemp(prefix="cbz-summary-batch-test-")
     lib, state, bin_ = (os.path.join(tmp, d) for d in ("library", "state", "bin"))
+    locks = os.path.join(lib, "locks")
     manga = os.path.join(lib, "Manga")
     os.makedirs(os.path.join(manga, "sub"))
+    os.makedirs(locks)
     os.makedirs(bin_)
     for name, text in (("ssh", FAKE_SSH), ("build-cbz-summary", FAKE_BUILD), ("normalize-cbz-tags", FAKE_NORMALIZE)):
         p = os.path.join(bin_, name)
@@ -168,7 +170,7 @@ def main():
     def config(mode, limit=0, min_free=0, sidecars="dry-run", min_gpu=0):
         path = os.path.join(tmp, f"{mode}.toml")
         with open(path, "w") as f:
-            f.write(f'[source]\nssh = "batch@library"\nroots = ["{manga}"]\n'
+            f.write(f'[source]\nssh = "batch@library"\nroots = ["{manga}"]\nlock_dir = "{locks}"\n'
                     f'[batch]\nstate_dir = "{state}"\nmode = "{mode}"\nlimit = {limit}\nmin_free_memory_gib = {min_free}\n'
                     f'sidecars = "{sidecars}"\nmin_free_gpu_gib = {min_gpu}\n'
                     f'[tools]\nbuild_cbz_summary = "build-cbz-summary"\nbuild_args = ["--write-comicinfo", "--content-check"]\n'
@@ -607,6 +609,8 @@ def test_second_pass_when_folder_is_read():
         assert batch.second_pass_due(db, ("pending",)) is None
         assert db.execute("SELECT status FROM books WHERE path = ?", (due,)).fetchone()[0] == "done"
         # The queue loop runs it after the folder's last book, and only with both settings on.
+        locks = os.path.join(tmp, "locks")
+        os.mkdir(locks)
         for on, want in (("true", ["c01.cbz", "c02.cbz", "pass"]), ("false", ["c01.cbz", "c02.cbz"])):
             state = os.path.join(tmp, "loop-" + on)
             os.makedirs(state)
@@ -618,17 +622,22 @@ def test_second_pass_when_folder_is_read():
             loop.commit()
             conf = os.path.join(state, "c.toml")
             with open(conf, "w") as f:
-                f.write(f'[source]\nssh = "batch@library"\nroots = []\n[batch]\nstate_dir = "{state}"\n'
+                f.write(f'[source]\nssh = "batch@library"\nroots = []\nlock_dir = "{locks}"\n[batch]\nstate_dir = "{state}"\n'
                         f'mode = "write"\n[tools]\nseries_cast = true\nsecond_pass = {on}\n')
             ran, real = [], (batch.process, batch.run_tool)
             batch.process = lambda db, remote, mirror, cfg, path: (ran.append(os.path.basename(path)), ("done", ""))[1]
             batch.run_tool = lambda cmd, env: (ran.append("pass"), __import__("subprocess").CompletedProcess(cmd, 0, "", ""))[1]
             push, batch.Mirror.push = batch.Mirror.push, lambda self, path, theirs=None: []
+            remote_run = batch.Remote.run
+            batch.Remote.run = lambda self, script, stdin=None, stdout=None, check=True, input=None: __import__(
+                "subprocess").run(["bash", "-c", script], input=input, stdin=stdin, check=check,
+                                  stdout=stdout or -1, stderr=-1)
             try:
                 assert batch.main(["--config", conf]) == 0 and ran == want, (on, ran)
             finally:
                 batch.process, batch.run_tool = real
                 batch.Mirror.push = push
+                batch.Remote.run = remote_run
     finally:
         shutil.rmtree(tmp)
 
@@ -639,8 +648,10 @@ def test_out_of_date_books_come_back():
     tmp = tempfile.mkdtemp(prefix="cbz-summary-batch-stale-")
     try:
         lib, state = os.path.join(tmp, "lib", "Tea"), os.path.join(tmp, "state")
+        locks = os.path.join(tmp, "locks")
         os.makedirs(lib)
         os.makedirs(state)
+        os.makedirs(locks)
         now = {"magiv": "m1", "pages": "p1", "summary": "s1", "check": "c1", "tags": "t1", "names": "n1"}
         versions, tool = os.path.join(tmp, "versions.json"), os.path.join(tmp, "tool")
         with open(tool, "w") as f:
@@ -667,7 +678,7 @@ json.dump({{"made_with": dict(now, inputs={{}})}}, open(os.path.join(side, name 
 
         def config(refresh='["magiv", "pages", "summary", "check", "tags", "names", "rules"]'):
             with open(conf, "w") as f:
-                f.write(f'[source]\nssh = "batch@library"\nroots = []\n[batch]\nstate_dir = "{state}"\nmode = "write"\n'
+                f.write(f'[source]\nssh = "batch@library"\nroots = []\nlock_dir = "{locks}"\n[batch]\nstate_dir = "{state}"\nmode = "write"\n'
                         f'sidecars = "write"\n[tools]\nbuild_cbz_summary = "{tool}"\nbuild_args = ["--content-check"]\n'
                         f'normalize_cbz_tags = "true"\nrules = "{rules}"\nvocabulary = "{vocab}"\nseries_cast = true\n'
                         f'second_pass = true\nrefresh = {refresh}\n[tools.inputs]\nrules-from = "abc"\n')
@@ -734,6 +745,133 @@ def test_chapter_order():
     assert [batch.next_book(rows)[0]] and batch.chapter_sort_key("/lib/A/c02.cbz") < batch.chapter_sort_key("/lib/A/c10.cbz")
 
 
+def test_book_reservations():
+    """Local cleanup and remote workers contend on the same durable reservation."""
+    import book_lock
+    import subprocess
+    with tempfile.TemporaryDirectory(prefix="cbz-lock-test-") as tmp:
+        library, bin_dir, locks = (os.path.join(tmp, n) for n in ("library", "bin", "locks"))
+        for folder in (library, bin_dir, locks):
+            os.mkdir(folder)
+        fake_ssh = os.path.join(bin_dir, "ssh")
+        with open(fake_ssh, "w") as f:
+            f.write(FAKE_SSH.replace("BASH", shutil.which("bash")))
+        os.chmod(fake_ssh, 0o755)
+        saved = dict(os.environ)
+        os.environ.update(PATH=bin_dir + os.pathsep + os.environ["PATH"], LIBRARY=library)
+        try:
+            remote = batch.Remote({"ssh": "batch@library", "lock_dir": locks}, tmp)
+            path = os.path.join(library, "Example Author's book.cbz")
+            first = remote.acquire_book(path, "magiv")
+            assert first is not None, os.listdir(locks)
+            assert os.stat(first.directory).st_mode & 0o777 == 0o770
+            assert os.stat(os.path.join(first.directory, "owner")).st_mode & 0o777 == 0o660
+            assert book_lock.acquired(remote.run(book_lock.acquire_script(first), check=False))
+            assert book_lock.acquire_local(locks, path, "cleanup") is None
+            assert remote.acquire_book(path, "screenplay") is None
+            try:
+                remote.release_book(book_lock.Reservation(first.directory, "{}"))
+                raise AssertionError("a different owner released the reservation")
+            except RuntimeError as e:
+                assert "owner mismatch" in str(e)
+            assert book_lock.acquire_local(locks, path, "cleanup") is None
+            marker = os.path.join(tmp, "ran")
+            command = [sys.executable, os.path.join(os.path.dirname(batch.__file__), "book_lock.py"),
+                       "--lock-dir", locks, "--book", path, "--", sys.executable, "-c",
+                       f"open({marker!r}, 'w').close()"]
+            assert subprocess.run(command, capture_output=True).returncode == 75
+            assert not os.path.exists(marker)
+            second = book_lock.acquire_local(locks, path + "2", "cleanup")
+            assert second is not None
+            book_lock.release_local(second)
+            remote.release_book(first)
+            cleanup = book_lock.acquire_local(locks, path, "cleanup")
+            assert cleanup is not None and remote.acquire_book(path, "magiv") is None
+            book_lock.release_local(cleanup)
+            last = remote.acquire_book(path, "screenplay")
+            assert last is not None
+            remote.release_book(last)
+            assert subprocess.run(command, capture_output=True).returncode == 0
+            assert os.path.exists(marker)
+            failed = command[:-1] + ["raise SystemExit(75)"]
+            error = subprocess.run(failed, capture_output=True)
+            assert error.returncode == 1 and b"not a reservation conflict" in error.stderr
+            assert not os.path.exists(first.directory)
+            crashed = path + "3"
+            child = ("import sys; sys.path.insert(0, " + repr(os.path.dirname(batch.__file__)) + "); "
+                     "import book_lock; assert book_lock.acquire_local(" + repr(locks) + ", " + repr(crashed)
+                     + ", 'cleanup')")
+            subprocess.run([sys.executable, "-I", "-c", child], check=True)
+            assert remote.acquire_book(crashed, "magiv") is None
+        finally:
+            os.environ.clear()
+            os.environ.update(saved)
+
+
+def test_stage_reservations():
+    """Busy work is not attempted; a flag reaches the queue before its reservation is released."""
+    import book_lock
+    with tempfile.TemporaryDirectory(prefix="cbz-lock-stage-") as tmp:
+        library, bin_dir, locks, state = (os.path.join(tmp, n) for n in ("library", "bin", "locks", "state"))
+        for folder in (library, bin_dir, locks, state):
+            os.mkdir(folder)
+        fake_ssh = os.path.join(bin_dir, "ssh")
+        with open(fake_ssh, "w") as f:
+            f.write(FAKE_SSH.replace("BASH", shutil.which("bash")))
+        os.chmod(fake_ssh, 0o755)
+        path, config = os.path.join(library, "Example.cbz"), os.path.join(tmp, "config.toml")
+        make_book(path)
+        db = batch.open_db(state)
+        db.execute("INSERT INTO books (path, magiv) VALUES (?, 'done')", (path,))
+        db.execute("INSERT INTO meta VALUES ('discovered', ?)", (str(batch.time.time()),))
+        db.commit()
+        with open(config, "w") as f:
+            f.write(f'[source]\nssh = "batch@library"\nroots = []\nlock_dir = "{locks}"\n'
+                    f'[batch]\nstate_dir = "{state}"\nmode = "write"\n')
+        saved = dict(os.environ)
+        os.environ.update(PATH=bin_dir + os.pathsep + os.environ["PATH"], LIBRARY=library)
+        original_sleep, original_process, original_release = batch.time.sleep, batch.process, batch.Remote.release_book
+
+        class StopWaiting(Exception):
+            pass
+
+        def stop_waiting(_):
+            raise StopWaiting()
+
+        try:
+            held = book_lock.acquire_local(locks, path, "cleanup")
+            assert held is not None
+            batch.time.sleep = stop_waiting
+            try:
+                batch.main(["--config", config])
+                raise AssertionError("a busy book was not skipped")
+            except StopWaiting:
+                pass
+            assert db.execute("SELECT status, attempts FROM books WHERE path = ?", (path,)).fetchone() == ("pending", 0)
+            book_lock.release_local(held)
+            batch.time.sleep = original_sleep
+            batch.process = lambda *args: ("flagged", "review")
+
+            def check_release(remote, lock):
+                assert db.execute("SELECT status FROM books WHERE path = ?", (path,)).fetchone() == ("flagged",)
+                assert book_lock.acquire_local(locks, path, "cleanup") is None
+                original_release(remote, lock)
+
+            batch.Remote.release_book = check_release
+            assert batch.main(["--config", config]) == 0
+            db.execute("UPDATE books SET magiv = 'pending' WHERE path = ?", (path,))
+            db.commit()
+            assert batch.main(["--config", config, "--stage", "magiv"]) == 0
+            assert db.execute("SELECT magiv, magiv_attempts FROM books WHERE path = ?", (path,)).fetchone() == ("pending", 0)
+        finally:
+            batch.time.sleep, batch.process, batch.Remote.release_book = original_sleep, original_process, original_release
+            db.close()
+            os.environ.clear()
+            os.environ.update(saved)
+
+
+test_book_reservations()
+test_stage_reservations()
 test_nested_series_cast_upload()
 test_chapter_order()
 test_linking_files_travel()
