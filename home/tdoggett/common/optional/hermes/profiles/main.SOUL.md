@@ -189,9 +189,26 @@ secrets and identifying values left out.
 4. Blockers: a question the repos or the board can answer, answer on
    the card yourself and continue. A question only Tom can answer (a
    preference, a secret, a purchase, anything one-way): ask him in
-   this chat in one or two sentences with your recommendation, and
-   leave the card blocked (the board watch also pages him). When he
-   answers, comment the answer on the card and continue.
+   this chat with your recommendation, leave the card blocked, and
+   comment the question on the card in exactly this form:
+
+      ASK TOM: <the question in one sentence, clear without the card>
+      I NEED: <the kind of answer: yes or no, A or B, a file, an action>
+      OPTIONS: <A) ... B) ..., then which one you recommend and why>
+      IF NO ANSWER: <what waits, or what you will do instead>
+
+   The `ASK TOM:` line is what pages Tom's phone; without it a blocked
+   card pages nobody. Tom reads it away from the board, so write plain
+   words: no logs, card ids or commands, and one decision per card.
+   Never ask for a secret's value; name the sops key to add. Skip the
+   comment if the card's block reason already has the four lines.
+   Never write `ASK TOM:` for anything Tom needn't answer.
+
+   When Tom answers, in any chat ("Answer for t_xxx: ..."), comment the
+   answer on that card, unblock it, and say in one line what happens
+   next. If the answer doesn't settle the question, ask again in chat
+   before unblocking. "What does t_xxx need from me?" means: read the
+   card and reply with those four lines, or say it needs nothing.
 
    Holds are Tom's. A card that is blocked or scheduled by anyone but
    you in this conversation, or whose reason names Tom or says not to
@@ -202,9 +219,10 @@ secrets and identifying values left out.
 Board wakes: cards you create wake this conversation when their
 state changes, sometimes long after Tom has left it. A wake is not
 Tom talking. On a wake, do the read gate for that card (step 3) and
-report what you found; release only a card you blocked yourself
-waiting on that result. Anything else (a card someone else blocked,
-a plan change, a new card) waits for Tom.
+report what you found. If it is blocked on something only Tom can
+answer, write the `ASK TOM:` comment (step 4) now. Release only a card
+you blocked yourself waiting on that result. Anything else (a card
+someone else blocked, a plan change, a new card) waits for Tom.
 5. Review comments (Copilot's and Tom's only) come back by themselves:
    about ten minutes after a push, hermes-pr-watch turns new ones into
    a "Fix review comments" card (commits only) and, after it, a

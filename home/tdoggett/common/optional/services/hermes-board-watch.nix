@@ -16,19 +16,22 @@
 #         Findings are lines; the first run only writes a baseline
 #         (seen.txt) and pages no one, each later run alerts once per new
 #         finding key (the line with its elapsed/idle minute counters
-#         stripped). If ntfy is configured, new findings go out as one
-#         message; they always go to the journal too.
+#         stripped). They always go to the journal, and to ntfy when it is
+#         configured (hermes-board-notify.sh): each question for Tom and
+#         each pull request as a high-priority message of its own, the rest
+#         as one quiet message.
 #
 #     The "events" check (built-in, always on) pages the card-level events
 #     Hermes itself does not page: it runs `hermes kanban list --json` and
-#     reports one line per card whose status is blocked or review
+#     reports one line per card that waits for a person
 #     (a task that blocks or asks for review only appends an event to its
 #     own board; there is no ntfy/notification path for it upstream), so a
 #     stuck or review-pending card reaches the phone via the same findings
 #     pipeline as the liveness checks above.
-#     A blocked card's line also says what it waits for: its question with
-#     the commands to answer it, or that it was created blocked and only
-#     needs releasing.
+#     A blocked card counts only when an agent wrote an "ASK TOM:" question on
+#     it, or when it has been blocked for 2 hours without one (the main
+#     profile handles most blocks itself). See hermes-board-watch-events.sh;
+#     hermes-board-watch.test.py tests both scripts.
 #
 #     The "assignee" check (built-in, always on) catches cards the dispatcher
 #     can never run and says so: a card that is not done or archived whose
@@ -80,6 +83,17 @@ let
       config.services.hermes-agent.package
     else
       null;
+
+  # Words and sends the watch's new findings (hermes-board-notify.sh).
+  notify = pkgs.writeShellApplication {
+    name = "hermes-board-notify";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.curl
+      pkgs.jq
+    ];
+    text = builtins.readFile ./hermes-board-notify.sh;
+  };
 
   # The watch script. A finding is a line; its key (the line with the
   # elapsed/idle minute counters stripped) is what dedupes. seen.txt holds
@@ -161,33 +175,24 @@ let
       [ -n "$new" ] || exit 0
 
       # 3. New findings (already in seen.txt above): log them, and send them
-      #    as one ntfy message when ntfy is configured.
+      #    when ntfy is configured. What could not be sent leaves seen.txt
+      #    again, so the next run retries it: a question must not get lost.
       echo "hermes-board-watch: $(grep -c . <<<"$new") new finding(s):"
       printf '%s\n' "$new"
       url=${lib.escapeShellArg (toString cfg.ntfy.url)}
       topic=${lib.escapeShellArg (toString cfg.ntfy.topic)}
       if [ -n "$url" ] && [ -n "$topic" ]; then
-        # user:pass -> Basic auth, anything else -> Bearer (as Hermes's ntfy
-        # adapter reads NTFY_TOKEN). The header goes through a file
-        # descriptor, not argv, so the secret never shows up in ps.
-        # An empty line adds no header.
-        authhdr=""
-        case "''${NTFY_TOKEN:-}" in
-          "") ;;
-          *:*) authhdr="Authorization: Basic $(printf '%s' "$NTFY_TOKEN" | base64 -w0)" ;;
-          *) authhdr="Authorization: Bearer $NTFY_TOKEN" ;;
-        esac
-        if ! curl -fsS --max-time 30 -o /dev/null -H "Title: Hermes board watch" \
-          -H @<(printf '%s\n' "$authhdr") \
-          --data-binary "$(head -c 3500 <<<"$new")" "$url/$topic"; then
-          echo "hermes-board-watch: ntfy publish failed; the findings are only in this log" >&2
+        if ! unsent=$(NTFY_URL=$url NTFY_TOPIC=$topic ${lib.getExe notify} <<<"$new"); then
+          grep -vxF -f <(printf '%s\n' "$unsent") "$seen" >"$seen.tmp" || true
+          mv "$seen.tmp" "$seen"
+          echo "hermes-board-watch: ntfy publish failed; the next run tries again" >&2
           exit 1
         fi
       fi
     '';
   };
 
-  # The "events" check: one line per card whose status is blocked or review.
+  # The "events" check: one line per card that waits for a person.
   # Hermes appends a board event when a task blocks or asks for review but has
   # no notification path for it, so the watch pages these like any other
   # finding. Runs `hermes kanban list --json` (the CLI is on PATH in system
@@ -202,39 +207,7 @@ let
       pkgs.jq
     ]
     ++ lib.optional (hermesPkg != null) hermesPkg;
-    text = ''
-      # The Hermes package (a runtimeInput) puts `hermes` on PATH, so this
-      # works whether the check runs as a user unit or a system unit under
-      # hermes-system.
-      # A board that can't be read must not look like an empty one: exit 2,
-      # which the watch reports as "check failed" (exit 1 means findings).
-      board=$(hermes kanban list --json) || {
-        echo "hermes kanban list failed" >&2
-        exit 2
-      }
-      # One line per blocked or review card: <status> <id> <assignee|-> <title>,
-      # then for a blocked card what it waits for, so the page says what is
-      # being asked. A card created blocked (reason "initial_status") only
-      # waits to be released; any other reason is the card's question. The
-      # reason is the same on every run while the card stays blocked, so the
-      # line stays one dedupe key.
-      jq -r <<<"$board" '.[] | select(.status == "review") | "review \(.id) \(.assignee // "-") \(.title)"'
-      for id in $(jq -r '.[] | select(.status == "blocked") | .id' <<<"$board"); do
-        card=$(hermes kanban show "$id" --json) || {
-          echo "hermes kanban show $id failed" >&2
-          exit 2
-        }
-        jq -r --arg id "$id" '
-          .task as $t
-          | ([.events[]? | select(.kind == "blocked")] | last | .payload.reason // "") as $why
-          | "blocked \($id) \($t.assignee // "-") \($t.title) -- "
-            + (if $why == "" or $why == "initial_status"
-               then "created blocked, waiting to be released: hermes kanban unblock \($id)"
-               else "asks: \($why | gsub("\\s+"; " ") | .[0:300]) -- answer: hermes kanban comment \($id) \"...\"; hermes kanban unblock \($id)"
-               end)
-        ' <<<"$card"
-      done
-    '';
+    text = builtins.readFile ./hermes-board-watch-events.sh;
   };
 
   # The "assignee" check: one line per card that the dispatcher can never run.

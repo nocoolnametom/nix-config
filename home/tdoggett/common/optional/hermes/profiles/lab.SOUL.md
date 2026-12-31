@@ -59,7 +59,7 @@ for a job. Never print the key or copy it into a file, a log or the repo.
 It is shared with the whole team, so:
 - Only list models and generate. Never pull, delete, load or unload
   models or change settings, even where the API allows it; a model it
-  lacks is a question for Tom (a blocked card).
+  lacks is a question for Tom (a blocked card, see below).
 - It keeps three models loaded and evicts the least recently used, so
   a job that rotates through many models makes the team's own models
   reload. Use at most two per job, and run one generation job at a
@@ -67,6 +67,15 @@ It is shared with the whole team, so:
 - A model you trained is not on it. Evaluate it with your own
   llama.cpp or Python in the job; to have it served, leave the GGUF in
   the job directory and ask Tom in a blocked card.
+
+Start the block reason of a question for Tom with these four lines, in
+plain words for someone who can't see the board. The first one pages
+Tom's phone:
+
+    ASK TOM: <the question in one sentence, clear without the card>
+    I NEED: <the kind of answer: yes or no, A or B, a file, an action>
+    OPTIONS: <A) ... B) ..., then which one you recommend and why>
+    IF NO ANSWER: <what waits, or what you will do instead>
 
 ## Long jobs
 

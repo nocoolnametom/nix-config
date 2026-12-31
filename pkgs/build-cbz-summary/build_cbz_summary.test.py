@@ -35,6 +35,9 @@ CHECK = {"verdict": "no", "reason": "no match"}
 BAD_CHECKS = [0]  # how many of the next content-check answers are not JSON
 
 
+NO_STORY = [False]  # the model finds nothing to tell in the pages
+
+
 def page_answer(labels):
     out = []
     for lab in labels:
@@ -71,6 +74,9 @@ class Fake(http.server.BaseHTTPRequestHandler):
                                  {"tag": "Flagged", "pages": "002", "evidence": "guessed"}]})
         elif "Which of these pairs are the SAME person" in c:
             text = json.dumps({"merges": []})
+        elif NO_STORY[0] and c.startswith(("Screenplay (", "Scene-by-scene")):
+            text = json.dumps({"scenes": []} if c.startswith("Screenplay (") else
+                              {"synopsis": "", "chapters": [], "themes": [], "keywords": []})
         elif c.startswith("Screenplay ("):
             text = json.dumps({"scenes": [{"pages": "1-3", "setting": "a kitchen",
                                            "summary": 'ANN serves BOB tea, three times. "THANKS, ANN!"'}]})
@@ -305,6 +311,25 @@ def check_versions(tmp, cfg, book, magi):
         json.dump(old, f)
     shutil.rmtree(os.path.join(tmp, "cache"))
     assert run()[0] == everything and run() == (set(), 0)
+    # A book with no story (a volume's cover and front matter): the check judges the pages, the book is
+    # finished, and it is not marked as summarized. The check can still flag it.
+    NO_STORY[0] = True
+    build_cbz_summary.SUMMARY_VERSION += "x"
+    n = len(CALLS)
+    assert run() == ({"summary", "check", "tags"}, 0) and run() == (set(), 0)
+    asked = [c["messages"][-1]["content"] for c in CALLS[n:]]
+    assert any("Check it" in c and "[page 001]" in c for c in asked if isinstance(c, str)), asked
+    settings(question="Check it once more.", tag="Green Tea", rules="Only when drunk.")
+    CHECK["verdict"] = "yes"
+    assert run() == ({"check"}, 3) and saved()["content_check"]["flagged"]
+    CHECK["verdict"] = "no"
+    # A longer book without a story was summarized badly: nothing is written.
+    real, build_cbz_summary.MAX_FRONT_MATTER = build_cbz_summary.MAX_FRONT_MATTER, 2
+    settings(question="Check it a last time.", tag="Green Tea", rules="Only when drunk.")
+    assert "needs the story summary" in str(run()[1])
+    build_cbz_summary.MAX_FRONT_MATTER, NO_STORY[0] = real, False
+    build_cbz_summary.SUMMARY_VERSION += "x"
+    assert run()[1] == 0
     # Without --refresh a finished book is left as it is.
     settings(question="Check it more loosely.", tag="Green Tea", rules="Only when drunk.", sfx="Fwoosh")
     shutil.rmtree(os.path.join(tmp, "cache"))

@@ -110,7 +110,7 @@ import series_cast  # noqa: E402
 import sidecar  # noqa: E402
 import tags  # noqa: E402
 
-VERSION = "0.12.1"
+VERSION = "0.12.2"
 
 # Overridable so tests never read the host's config.
 SYSTEM_CONFIG = os.environ.get("BUILD_CBZ_SUMMARY_SYSTEM_CONFIG", "/etc/build-cbz-summary/config.toml")
@@ -674,9 +674,20 @@ def set_gate(a, cfg):
     return gate
 
 
-def check_content(a, cfg, work, summary):
-    """Run the content check (cached in WORK/content-check.json)."""
-    sha = text_sha(summary)
+MAX_FRONT_MATTER = 20   # pages; a longer book without a story was summarized badly
+
+
+def no_story(summary, named):
+    """True for a short book whose pages were all read and which has no scene to tell: often the "first
+    chapter" of a volume, with only its cover, color pages and contents."""
+    index = summary.get("index") or {}
+    return bool(index and not summary.get("index_error") and not index.get("scenes") and not index.get("synopsis")
+                and 0 < len(named) <= MAX_FRONT_MATTER and not any(p.get("error") for p in named))
+
+
+def check_content(a, cfg, work, summary, pages=()):
+    """Run the content check (cached in WORK/content-check.json). pages: see guard.content_check."""
+    sha = text_sha(summary, pages)
     path = os.path.join(work, "content-check.json")
     result = None
     if os.path.exists(path):
@@ -700,7 +711,7 @@ def check_content(a, cfg, work, summary):
         try:
             result = guard.content_check(
                 summary, screenplay.cast_line(screenplay.named_cast(summary.get("cast") or {})),
-                json_caller(args, CHECK_SYSTEM), question)
+                json_caller(args, CHECK_SYSTEM), question, pages)
         finally:
             if gate is not None:
                 gate.model = model
@@ -1026,11 +1037,13 @@ def main(argv=None):
         summary = json.load(f)
     with open(os.path.join(work, "pages.jsonl")) as f:
         named = [json.loads(line) for line in f]
-    check = None
+    check, storyless = None, no_story(summary, named)
     if a.content_check or cfg["check"].get("content"):
-        if not (summary.get("index") or {}).get("synopsis"):
+        if not storyless and not (summary.get("index") or {}).get("synopsis"):
             raise SystemExit("the content check needs the story summary: run with --summary-only first")
-        check = check_content(a, cfg, work, summary)
+        if storyless:
+            print("no story in this book: the content check judges its pages", file=sys.stderr)
+        check = check_content(a, cfg, work, summary, named if storyless else ())
     if a.series_cast and not a.limit and check and check.get("flagged"):
         path, _, _ = series_registry(a)
         if series_cast.drop_book(path, os.path.basename(a.input)):
@@ -1054,7 +1067,7 @@ def main(argv=None):
     a.write_tags = a.write_tags or a.remove_tags
     change = None
     if a.suggest_tags or a.write_tags or a.tags_only:
-        if not (summary.get("index") or {}).get("synopsis"):
+        if not storyless and not (summary.get("index") or {}).get("synopsis"):
             raise SystemExit("tags need the story summary: run with --summary-only first")
         change, _ = run_tags(a, cfg, work, summary, named)
     write_info = a.write_comicinfo or a.comicinfo_only

@@ -104,7 +104,7 @@ else
 		# timer's week window is the weekly cadence.
 		now_week=$(TZ=America/New_York date -d "$NOW" +%G-W%V)
 		mtime_week=$(TZ=America/New_York date -d "@$mtime" +%G-W%V)
-		if [[ "$mtime_week" < "$now_week" ]]; then
+		if [[ $mtime_week < $now_week ]]; then
 			due=yes
 			reason="covered.jsonl last written $(TZ=America/New_York date -d "@$mtime" '+%F %T') (a previous America/New_York week)"
 		elif [ "$mtime_week" = "$now_week" ]; then

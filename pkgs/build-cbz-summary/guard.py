@@ -121,13 +121,26 @@ Reply with this JSON only:
 {{"verdict": "no" or "yes" or "unclear", "reason": "<one sentence; for yes or unclear, what in the summary suggests it>", "pages": "<pages concerned, or empty>"}}"""
 
 
-def content_check(summary, cast_line, call, question):
+def _page_text(page):
+    """What one page shows and says, on one line."""
+    parts = []
+    for pan in page.get("panels") or []:
+        parts += [str(pan.get("setting") or ""), str(pan.get("description") or "")]
+        parts += [f'"{d.get("text")}"' for d in pan.get("dialogue") or [] if d.get("text")]
+    return " ".join(p for p in parts if p) or "(nothing described)"
+
+
+def content_check(summary, cast_line, call, question, pages=()):
     """{"verdict": "no"|"yes"|"unclear", "reason", "pages", "flagged": bool}.
-    question: the check's instructions (the config's [check] prompt); required."""
+    question: the check's instructions (the config's [check] prompt); required.
+    pages: the screenplay's pages, judged instead of the scenes when the book tells no story
+    (a volume's cover and front matter)."""
     if not (question or "").strip():
         raise ValueError("the content check has no question: set [check] prompt in the config")
     index = summary.get("index") or {}
     scenes = "\n".join(f"[pages {s.get('pages')}] {s.get('summary', '')}" for s in index.get("scenes") or [])
+    if not scenes:
+        scenes = "\n".join(f"[page {p.get('page')}] {_page_text(p)}" for p in pages)
     answer = call(CHECK_PROMPT.format(question=question.strip(), synopsis=index.get("synopsis") or "(none)",
                                       cast=cast_line or "unknown", scenes=scenes or "(none)"), "content check")
     verdict = str(answer.get("verdict") or "unclear").strip().lower()

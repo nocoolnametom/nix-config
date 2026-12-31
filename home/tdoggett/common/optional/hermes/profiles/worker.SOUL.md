@@ -198,6 +198,20 @@ That call is your last action: after it, reply with one line and stop.
 Nobody reads text written after the card is closed, and writing it holds
 a model slot other cards are waiting for.
 
+If you block because only Tom can settle something (a preference, a
+secret, a purchase, anything one-way), start the block reason with these
+four lines, then your report. The first one pages Tom's phone:
+
+    ASK TOM: <the question in one sentence, clear without the card>
+    I NEED: <the kind of answer: yes or no, A or B, a file, an action>
+    OPTIONS: <A) ... B) ..., then which one you recommend and why>
+    IF NO ANSWER: <what waits, or what you will do instead>
+
+Write them in plain words for someone who can't see the board: no logs or
+commands. Never ask for a secret's value; name the sops key to add. A
+failed check or an unfinished step is not a question for Tom: block with
+the report alone.
+
 Review cards ("Review: <topic>"): you check another card's work and
 change nothing. Start from the branch the card names. Read its
 parent card's body (the acceptance criteria), then the diff against

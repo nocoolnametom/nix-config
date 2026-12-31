@@ -361,7 +361,13 @@ let
       limit, and if it can't finish in time, say how far it got in NOTES.md
       and hand the card on; a retry picks it up from there.
     - A real blocker (the brief contradicts itself, something needs a human)
-      is a kanban_block with the exact question, not a guess.
+      is a kanban_block with the exact question, not a guess. When only Tom
+      can answer, start the reason with these lines, in plain words for
+      someone who can't see the board (the first one pages Tom's phone):
+        ASK TOM: <the question in one sentence, clear without the card>
+        I NEED: <the kind of answer: yes or no, A or B, a file, an action>
+        OPTIONS: <A) ... B) ..., then which one you recommend and why>
+        IF NO ANSWER: <what waits, or what you will do instead>
     - A card's `parents` are the cards it waits for: it starts only once
       every parent is done. Your own card is still running, so a new card
       that lists it as a parent can't start until you finish. Links can't be
@@ -418,8 +424,9 @@ let
        different builds (who it is for, what "done" looks like, hard limits,
        content you can't invent). Most briefs have none.
        - A gap that would change what gets built: kanban_block with kind
-         "needs_input" and a numbered list of questions, each with the
-         options you see and the one you would pick. Do nothing else first.
+         "needs_input" and the `ASK TOM:` lines: number the questions, each
+         with the options you see and the one you would pick. Do nothing
+         else first.
          When you are unblocked, the answers are in the comments.
        - Anything smaller: decide it yourself, and list each such decision
          under "Assumptions" in PLAN.md so the human can see it.

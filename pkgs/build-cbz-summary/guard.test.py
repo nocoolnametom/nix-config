@@ -138,6 +138,14 @@ for reply in ({"verdict": "yes", "reason": "x", "pages": "4"}, {"verdict": "Uncl
     r = guard.content_check(summary, "", answer(reply), "Check whether review is needed.")
     assert r["flagged"] and r["verdict"] in ("yes", "unclear"), (reply, r)
 assert "Check whether review is needed." in seen[0]
+# A book with no story is judged by what its pages show; one with scenes, by the scenes.
+page = {"page": "2", "panels": [{"setting": "a shop", "description": "A tea set.", "dialogue": [{"text": "Contents"}]}]}
+seen.clear()
+r = guard.content_check({"index": {"scenes": []}}, "", answer({"verdict": "yes"}), "Check whether review is needed.", [page])
+assert r["flagged"] and '[page 2] a shop A tea set. "Contents"' in seen[0], seen
+seen.clear()
+guard.content_check(summary, "", answer({"verdict": "no"}), "Check whether review is needed.", [page])
+assert "A tea set." not in seen[0], seen
 # Without its question (the config's [check] prompt) the check refuses to run, never passes.
 for q in ("", "  ", None):
     try:
