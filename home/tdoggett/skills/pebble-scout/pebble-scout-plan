@@ -1,12 +1,24 @@
 #!/usr/bin/env bash
-# pebble-scout-plan: read the pebble-scout state, decide, and (non-dry-run)
+# pebble-scout-plan: read the pebble-scout kit state, decide, and (non-dry-run)
 # create at most one lab card "Start pebble-scout weekly run". Dry-run prints
-# the plan and starts nothing. No kit code, no secrets, no edits to the
-# state dir.
+# the plan and starts nothing. No kit code, no secrets, no edits to the kit.
+#
+# State (the kit's scout dir, next to GUIDE.md — the live kit lives on the
+# scout host at /persist/agent-jobs/pebble-scout; the repo clone is
+# /var/lib/hermes-projects/pebble-vids/tools/video/scout):
+#   covered.jsonl — one JSON line per covered video: {"title","id","status","where"}
+#                   (`where` is the video/outbox id, e.g. hermes-2)
+#   reviews.md    — Tom's reviews, one line each, keyed by the outbox id:
+#                   " - hermes-2: ..."
+#   reviews-chat/ — hers-N.md files written by the "Record chat review" card
+#
+# The real covered.jsonl carries no delivery date, so the weekly due check is
+# keyed off covered.jsonl's mtime (the last card-4 write to the live record).
+# Anything missing or unidentifiable fails closed: "not starting", exit 1,
+# never "reviewed: yes".
 set -euo pipefail
 
-STATE_DIR="${PEBBLE_SCOUT_DIR:-/persist/agent-jobs/pebble-scout}"
-OUTBOX_DIR="${PEBBLE_SCOUT_OUTBOX:-/persist/agent-outbox}"
+STATE_DIR="${PEBBLE_SCOUT_DIR:-/var/lib/hermes-projects/pebble-vids/tools/video/scout}"
 DRY_RUN=0
 NOW="$(date -Is)"
 
@@ -20,16 +32,12 @@ while [ $# -gt 0 ]; do
 		STATE_DIR="$2"
 		shift 2
 		;;
-	--outbox)
-		OUTBOX_DIR="$2"
-		shift 2
-		;;
 	--now)
 		NOW="$2"
 		shift 2
 		;;
 	--help | -h)
-		echo "usage: pebble-scout-plan [--dry-run] [--state-dir DIR] [--outbox DIR] [--now ISO8601]"
+		echo "usage: pebble-scout-plan [--dry-run] [--state-dir DIR] [--now ISO8601]"
 		exit 0
 		;;
 	*)
@@ -41,93 +49,67 @@ done
 
 now_epoch=$(date -d "$NOW" +%s)
 
-# --- config -----------------------------------------------------------------
-cadence=weekly
-budget=""
-if [ -f "$STATE_DIR/config" ]; then
-	while IFS='=' read -r k v; do
-		case "$k" in
-		cadence) cadence="$v" ;;
-		budget_min) budget="$v" ;;
-		esac
-	done <"$STATE_DIR/config"
-fi
-# Daily cadence only on Tom's explicit go, recorded by hand in the state dir.
-# The script never writes config or tom-go.
-tolgo=""
-if [ -f "$STATE_DIR/tom-go" ]; then
-	tolgo="tom-go"
-fi
-if [ "$cadence" = "daily" ] && [ -z "$tolgo" ]; then
-	echo "cadence: config says daily but no tom-go marker — not honored; using weekly default"
-	cadence=weekly
-fi
-
-# --- picks --------------------------------------------------------------------
-covered=0
-last_video=""
-last_delivered=""
+# --- covered record ───────────────────────────────────────────────────────────
 covered_file="$STATE_DIR/covered.jsonl"
+covered_count=0
+last_video=""
+last_status=""
+identifiable=yes
+
 if [ -f "$covered_file" ]; then
-	covered=$(grep -c . "$covered_file" 2>/dev/null || true)
-	last_line=$(grep -v '^$' "$covered_file" | tail -1 || true)
-	if [ -n "$last_line" ]; then
-		last_video=$(jq -r '.video // empty' <<<"$last_line" 2>/dev/null || true)
-		last_delivered=$(jq -r '.delivered // empty' <<<"$last_line" 2>/dev/null || true)
+	covered=$(grep -v '^$' "$covered_file" || true)
+	if [ -n "$covered" ]; then
+		covered_count=$(grep -c . "$covered_file" 2>/dev/null || true)
+		last_line=$(grep -v '^$' "$covered_file" | tail -1 || true)
+		if [ -n "$last_line" ]; then
+			last_video=$(jq -r '.where // empty' <<<"$last_line" 2>/dev/null || true)
+			last_status=$(jq -r '.status // empty' <<<"$last_line" 2>/dev/null || true)
+		fi
 	fi
 fi
 
-picks=()
-if [ -f "$STATE_DIR/topics" ]; then
-	while IFS= read -r line; do
-		[ -n "$line" ] && picks+=("$line")
-	done <"$STATE_DIR/topics"
+if [ -z "$last_video" ]; then
+	identifiable=no
 fi
-covered_count_in_topics=0
-for p in "${picks[@]}"; do
-	if [ -f "$covered_file" ] && grep -qF "\"$p\"" "$covered_file" 2>/dev/null; then
-		covered_count_in_topics=$((covered_count_in_topics + 1))
-	fi
-done
 
-# --- due check -----------------------------------------------------------------
+# --- due check (weekly; the record carries no date) ──────────────────────────
 due=no
 reason=""
-if [ -z "$last_delivered" ]; then
-	# No delivered video yet: due (first run).
-	due=yes
-	reason="no delivered video yet"
-elif [ "$cadence" = "daily" ]; then
-	age=$((now_epoch - $(date -d "$last_delivered" +%s)))
-	if [ "$age" -ge 86400 ]; then
-		due=yes
-		reason="last delivered $(date -d "$last_delivered" '+%F') (daily)"
-	else reason="last delivered $(date -d "$last_delivered" '+%F'), not yet due"; fi
+if [ "$identifiable" = no ]; then
+	reason="cannot identify the last delivered video in $covered_file"
+elif [ ! -f "$covered_file" ]; then
+	reason="covered.jsonl not found"
 else
-	age=$((now_epoch - $(date -d "$last_delivered" +%s)))
-	if [ "$age" -ge $((7 * 86400)) ]; then
-		due=yes
-		reason="last delivered $(date -d "$last_delivered" '+%F') (weekly)"
-	else reason="last delivered $(date -d "$last_delivered" '+%F'), not yet due"; fi
-fi
-
-# --- review gate ---------------------------------------------------------------
-reviewed=yes
-review_note=""
-if [ -n "$last_video" ]; then
-	if [ -f "$STATE_DIR/reviews.md" ] && grep -qF "$last_video" "$STATE_DIR/reviews.md"; then
-		reviewed=yes
-		review_note="reviews.md"
-	elif [ -d "$STATE_DIR/reviews-chat" ] && grep -rqF "$last_video" "$STATE_DIR/reviews-chat"; then
-		reviewed=yes
-		review_note="reviews-chat/"
+	mtime=$(date -r "$covered_file" +%s 2>/dev/null || true)
+	if [ -z "$mtime" ]; then
+		reason="cannot read covered.jsonl's mtime"
 	else
-		reviewed=no
-		review_note="no Tom review found for \"$last_video\" in reviews.md or reviews-chat/"
+		age=$((now_epoch - mtime))
+		if [ "$age" -ge $((7 * 86400)) ]; then
+			due=yes
+			reason="covered.jsonl last written $(date -d "@$mtime" '+%F') (weekly)"
+		else
+			reason="covered.jsonl last written $(date -d "@$mtime" '+%F'), not yet due"
+		fi
 	fi
 fi
 
-# --- capacity ------------------------------------------------------------------
+# --- review gate (fail closed) ────────────────────────────────────────────────
+reviewed=no
+review_note=""
+if [ "$identifiable" = no ]; then
+	review_note="last delivered video cannot be identified — treating as not reviewed"
+elif [ -f "$STATE_DIR/reviews.md" ] && grep -qF "$last_video" "$STATE_DIR/reviews.md"; then
+	reviewed=yes
+	review_note="reviews.md"
+elif [ -d "$STATE_DIR/reviews-chat" ] && grep -rqF "$last_video" "$STATE_DIR/reviews-chat"; then
+	reviewed=yes
+	review_note="reviews-chat/"
+else
+	review_note="no Tom review found for \"$last_video\" in reviews.md or reviews-chat/"
+fi
+
+# --- capacity ─────────────────────────────────────────────────────────────────
 capacity=free
 capacity_note=""
 board=$(hermes kanban list --json 2>/dev/null || true)
@@ -135,44 +117,58 @@ if [ -z "$board" ]; then
 	capacity=busy
 	capacity_note="cannot read the board — skip and report (fail safe)"
 else
-	n=$(jq -r '[.[] | select(.title | test("pebble-scout"))] | length' <<<"$board" 2>/dev/null || echo 1)
+	n=$(jq -r '[.[]
+		| select((.title // "") | test("^(Start pebble-scout weekly run|Pilot hermes-)"))
+		| select((.title // "") | startswith("Record chat review:") | not)
+		] | length' <<<"$board" 2>/dev/null || echo 1)
 	if [ "$n" != "0" ] && [ "$n" != "null" ]; then
 		capacity=busy
-		capacity_note="$n open pebble-scout card(s) — one video at a time"
+		capacity_note="$n open chain card(s) (Start pebble-scout weekly run / Pilot hermes-*)"
 	fi
 fi
 
-# --- print / act ---------------------------------------------------------------
+# --- print / act ──────────────────────────────────────────────────────────────
 echo "== pebble-scout-plan =="
-echo "state dir : $STATE_DIR"
-echo "outbox    : $OUTBOX_DIR"
-echo "cadence   : $cadence${budget:+ (budget ${budget} min)}${tolgo:+ (tom-go honored)}"
-echo "picks     : ${#picks[@]} total, $covered_count_in_topics covered ($covered covered total)"
-[ "${#picks[@]}" -gt 0 ] && printf '  pick: %s\n' "${picks[@]}" | head -3
-echo "due       : $due — $reason"
-echo "reviewed  : $reviewed${review_note:+ — $review_note}"
-echo "capacity  : $capacity${capacity_note:+ — $capacity_note}"
+echo "kit        : $STATE_DIR"
+echo "cadence    : weekly (the only cadence; no daily default)"
+if [ "$identifiable" = yes ]; then
+	echo "last video : $last_video (covered.jsonl, status ${last_status:-unknown})"
+else
+	echo "last video : NOT IDENTIFIABLE — $reason"
+fi
+echo "covered    : $covered_count line(s)"
+echo "due        : $due — $reason"
+echo "reviewed   : $reviewed${review_note:+ — $review_note}"
+echo "capacity   : $capacity${capacity_note:+ — $capacity_note}"
+
+echo "4-card plan (pilot chain, one in flight at a time):"
+echo "  1. Pilot hermes-N, card 1 of 4: choose and record"
+echo "  2. Pilot hermes-N, card 2 of 4: write the scripts (depends on card 1)"
+echo "  3. Pilot hermes-N, card 3 of 4: build the video (depends on card 2)"
+echo "  4. Pilot hermes-N, card 4 of 4: check and report (depends on card 3)"
 
 plan_ok=yes
+[ "$identifiable" = yes ] || plan_ok=no
 [ "$due" = yes ] || plan_ok=no
 [ "$reviewed" = yes ] || plan_ok=no
 [ "$capacity" = free ] || plan_ok=no
 
-echo "4-card plan:"
-echo "  1. Pick pebble-scout video (lab)"
-echo "  2. Build pebble-scout video (lab) — depends on 1, one model step at a time"
-echo "  3. Check pebble-scout video (lab) — depends on 2"
-echo "  4. Deliver pebble-scout video (lab) — depends on 3; asks Tom to reply in the Hermes chat naming the video"
-
 if [ "$DRY_RUN" -eq 1 ]; then
-	echo "dry-run: nothing created"
+	if [ "$plan_ok" = yes ]; then
+		echo "decision   : ok — nothing created in this dry-run"
+	else
+		echo "decision   : not starting — see the lines above"
+	fi
 	exit 0
 fi
 
 if [ "$plan_ok" != yes ]; then
-	echo "decision: not starting — see the lines above"
-	exit 0
+	echo "decision   : not starting — see the lines above"
+	exit 1
 fi
 
-body="Weekly pebble-scout run. Invoke the pebble-scout skill: state checks, 4-card chain (pick -> build -> check -> deliver), delivery to /persist/agent-outbox/hermes-N/, no publish, no kit code edits."
-exec hermes kanban create "Start pebble-scout weekly run" --assignee lab --body "$body"
+body="Weekly pebble-scout run. Invoke the pebble-scout skill: state checks, the 4-card chain (pilot hermes-N: choose and record -> write the scripts -> build the video -> check and report), delivery to /persist/agent-outbox/hermes-N/ on the scout host, no publish, no kit code edits."
+if ! hermes kanban create "Start pebble-scout weekly run" --assignee lab --body "$body"; then
+	echo "decision   : not starting — could not create the start card"
+	exit 1
+fi

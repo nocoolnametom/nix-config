@@ -6,67 +6,73 @@ default profile's weekly cron creates at most one lab card,
 `Start pebble-scout weekly run`, which invokes the skill. Nothing here starts
 a second video while one is in progress.
 
+## State layout (the kit's scout dir)
+
+The scout dir is the directory next to `GUIDE.md`. It holds:
+
+- `covered.jsonl` — one JSON line per covered video:
+  `{"title","id","status","where"}`. `where` is the video/outbox id (e.g.
+  `hermes-2`). No delivery date: the weekly due check keys off the file's mtime
+  (the last card-4 write to the live record).
+- `reviews.md` — Tom's reviews, one line each, keyed by the outbox id
+  (` - hermes-2: ...`). Only Tom adds lines here.
+- `reviews-chat/hers-N.md` — Tom's chat replies, recorded verbatim by the
+  `Record chat review: <video>` card (new; created on demand).
+- `GUIDE.md`, `viewer.md`, `cards/` — the kit's instructions.
+- `home/videos/`, `home/clips/`, `home/apps/`, `home/looks/`, `home/tmp/` —
+  delivery outputs and working state.
+
+Two copies exist: the live kit on the scout host
+(`/persist/agent-jobs/pebble-scout/`), and the repo clone on barliman
+(`/var/lib/hermes-projects/pebble-vids/tools/video/scout/`). The plan script
+reads the repo clone by default and takes `--state-dir <dir>` /
+`PEBBLE_SCOUT_DIR=<dir>` to read the live kit (or any explicit copy) instead.
+It never writes to the state dir — the only write it can make is the one lab
+`Start pebble-scout weekly run` card.
+
 ## State checks
 
 `pebble-scout-plan --dry-run` reads (all read-only):
-- `$PEBBLE_SCOUT_DIR/config` — `cadence=weekly` (default), optional `budget_min`.
-- `$PEBBLE_SCOUT_DIR/topics` (optional) — one candidate topic per line.
-- `$PEBBLE_SCOUT_DIR/covered.jsonl` — one JSON line per covered video
-  (`{"video": "...", "outbox": "hermes-N", "delivered": "YYYY-MM-DD"}`).
-- Outbox entries `/persist/agent-outbox/hermes-N` — the last one holds the
-  last delivered video.
-- Reviews: `reviews.md` and `reviews-chat/*.md` for the last delivered video.
-- Capacity: an open card titled `Start pebble-scout weekly run` or any open
-  card with the `pebble-scout` label/prefix (card title `Start pebble-scout weekly run`
-  counts as in-progress). A regular job is busy when the board shows a running
-  card or the scout host reports load/others — skip and report, never queue.
+- `$STATE_DIR/covered.jsonl` — last line, matched by its `where` value.
+- `$STATE_DIR/reviews.md` and `$STATE_DIR/reviews-chat/*.md` — Tom's review
+  for the last video.
+- The board (`hermes kanban list --json`) — open cards titled
+  `Start pebble-scout weekly run` or `Pilot hermes-*`, with
+  `Record chat review: <video>` explicitly excluded.
 
-Decisions printed (never acted on by the dry-run): due/not due, cadence,
-capacity (free/busy), and the exact 4-card plan:
-1. `Pick pebble-scout video` — choose the next topic from `topics` (or the kit's
-   own list), one at a time, local model only; write the pick to `notes/`.
-2. `Build pebble-scout video` — run the pebble-vids kit on the pick (local
-   models only, one model step at a time). No kit code edits: faults go to
-   `notes/` and the report.
-3. `Check pebble-scout video` — verify the video (duration, audio, report
-   against expectations) with the local model; write `report.md`.
-4. `Deliver pebble-scout video` — copy to `/persist/agent-outbox/hermes-N/`
-   (video, srt, report.md, covered.jsonl entry, script, notes, stills, clips
-   as applicable, and the scout's used output); the delivery card asks Tom to
-   reply in the Hermes chat naming the video.
+Decisions printed (never acted on by the dry-run): due/not due (weekly), the
+review gate, capacity (free/busy), and the exact 4-card plan.
 
-Chain order pick -> build -> check -> deliver, one in flight at a time.
-
-## Cadence / review gate
-
-Weekly default (the weekly cron fires Monday 06:00 America/New_York). The
-review gate: if the last delivered video has no Tom review in `reviews.md` or
-`reviews-chat/`, the run exits and reports — it does not start. Tom's direct
-edits to `reviews.md` still work; the lead never paraphrases or edits it.
-
-Daily is allowed ONLY with Tom's explicit go and a measured budget that leaves
-regular work uninterrupted. Set `cadence=daily` and `tom-go` (a file in the
-state dir naming the day Tom gave the go) by hand. The skill and command never
-switch cadence on their own. Without `tom-go`, `daily` is not honored.
+Due check (weekly): the record carries no delivery date, so due is keyed off
+`covered.jsonl`'s mtime — 7+ days since the last card-4 write to the live
+record means due. Known limitation: `covered.jsonl` is rewritten by
+`scout mark` during card 4, so its mtime tracks the delivery, not a card-3
+stamp; a delivery whose record was touched by an unrelated write reads as
+fresh. If the last video cannot be identified (missing/unparseable
+`covered.jsonl`, no `where`), the plan fails closed: "not starting", and
+non-dry exits 1 — never "reviewed: yes".
 
 ## Capacity
 
-One video at a time. Before the pick card starts:
+One video at a time.
 - No open `Start pebble-scout weekly run` card (the cron is idempotent: a
   second trigger finds it and exits).
-- No other `pebble-scout` card open.
-- The scout host is not in a busy window (a regular job or a starting run);
-  on doubt, skip and report, do not queue.
+- No other open `Pilot hermes-*` card (the whole pilot chain carries that
+  prefix).
+- `Record chat review: <video>` is explicitly excluded — it is a temporary
+  card, not a chain.
+- The board unreadable → busy (fail safe).
 
 ## 4-card lab handoff
 
 The lead creates the 4-card chain after the gates pass, one card at a time,
-as `lab` profile cards:
-1. `Pick pebble-scout video` — depends on nothing (in-charter only).
-2. `Build pebble-scout video` — depends on card 1.
-3. `Check pebble-scout video` — depends on card 2.
-4. `Deliver pebble-scout video` — depends on card 3; asks Tom to reply in the
-   Hermes chat naming the video.
+as `lab` profile cards. Exact titles and dependencies:
+
+1. `Pilot hermes-N, card 1 of 4: choose and record` — depends on nothing.
+2. `Pilot hermes-N, card 2 of 4: write the scripts` — depends on card 1.
+3. `Pilot hermes-N, card 3 of 4: build the video` — depends on card 2.
+4. `Pilot hermes-N, card 4 of 4: check and report` — depends on card 3; asks
+   Tom to reply in the Hermes chat naming the video.
 
 Each card carries the full local spec (kit paths, the pick, the note files)
 in its body; children share no context. Never run two cards in parallel.
@@ -74,30 +80,32 @@ in its body; children share no context. Never run two cards in parallel.
 ## Delivery
 
 `/persist/agent-outbox/hermes-N/` (N = next free number) on the scout host:
-video, srt, report.md, covered.jsonl entry, script, notes, stills, clips as
-applicable, and the scout's used output (the raw tool outputs the scout ran).
-No `/tmp` as a durable home. No publish, no git commit of videos.
+video, srt, report (verdict table, corrections, whether Tom's reviews.md
+lines are honoured), the `scout used` output (an upper limit, never a
+measurement), store links, a copy of covered.jsonl, the episode JSON. No
+`/tmp` as a durable home. No publish, no git commit of videos.
 
 ## Chat reviews
 
-After delivery, the delivery card asks Tom to reply in the Hermes chat, naming
-the video. If Tom replies naming the video, the lead creates a lab card
-`Record chat review: <video>` with Tom's reply verbatim. That card writes
-`reviews-chat/hers-N.md` (N = next free number) on the scout host. The next
-chain reads `reviews.md` and `reviews-chat/` in full. Reviews are never
+After delivery, the delivery card asks Tom to reply in the Hermes chat,
+naming the video. If Tom replies naming the video, the lead creates a lab
+card `Record chat review: <video>` with Tom's reply verbatim. That card
+writes `reviews-chat/hers-N.md` (N = next free number) on the scout host. The
+next chain reads `reviews.md` and `reviews-chat/` in full. Reviews are never
 paraphrased or edited by the lead; Tom's direct edits to `reviews.md` still
 work.
+
+## Cadence
+
+Weekly is the only cadence wired here: Monday 06:00 America/New_York, as a
+timer on the user and the system service. No daily mode is wired in the plan
+command or the skill. If a daily cadence is wanted, the weekly timer, the
+plan script and this runbook change deliberately (with Tom's go) — never
+quietly.
 
 ## Triage
 
 Anything odd (a kit fault, a failed check, a missing review, a capacity
-skip) goes in `notes/<run>.md` and into the report; nothing is silently
-dropped. Faults in the kit itself are reported in `report.md`, never fixed by
-editing kit code.
-
-## Cadence changes
-
-Cadence, the `tom-go` marker and the measured daily budget are changed only
-by Tom, by hand, in the state dir (`config`, `tom-go`). The skill never edits
-them. If a regular job needs the machine, Tom can set `cadence=weekly` and the
-change takes effect on the next run.
+skip) goes in notes.md and into the report; nothing is silently dropped.
+Faults in the kit itself are reported in report.md, never fixed by editing
+kit code.
