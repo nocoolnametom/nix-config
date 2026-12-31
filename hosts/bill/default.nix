@@ -78,7 +78,7 @@
   # The installer uses a separate LUKS partition for swap. Both volumes retain
   # their passphrases as a fallback for TPM unlock.
   boot.initrd.luks.devices.cryptswap.device =
-    "/dev/disk/by-uuid/e2b288b1-4658-420f-9635-111b01dc57d7";
+    "/dev/disk/by-uuid/d1f947a0-1e00-4144-84b1-7bf68e9735c7";
 
   boot.lanzaboote.configurationLimit = 4;
   # This firmware's event log causes pcrlock to drop PCRs 4 and 7.

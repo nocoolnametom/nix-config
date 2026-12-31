@@ -28,11 +28,8 @@
 
   boot.initrd.systemd.tpm2.enable = true;
   boot.initrd.luks.devices."cryptroot".device =
-    "/dev/disk/by-uuid/ced1c254-c6b9-4efc-b0d7-1e5b740f146d";
+    "/dev/disk/by-uuid/e2475f9f-ae3c-4c4f-aef2-f8db54a08339";
   boot.initrd.luks.devices."cryptroot".allowDiscards = true;
-  boot.initrd.luks.devices."cryptdata".device =
-    "/dev/disk/by-uuid/fb36ed82-d00f-444c-b891-f91304ccce34";
-  boot.initrd.luks.devices."cryptdata".allowDiscards = true;
 
   fileSystems."/" = {
     device = "/dev/mapper/cryptroot";
@@ -117,7 +114,7 @@
   };
 
   fileSystems."/boot" = {
-    device = "/dev/disk/by-uuid/21B7-222F";
+    device = "/dev/disk/by-uuid/000F-8DEA";
     fsType = "vfat";
     options = [
       "fmask=0022"
