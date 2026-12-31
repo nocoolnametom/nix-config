@@ -100,6 +100,15 @@ let
     ];
     text = builtins.readFile ./hermes-board-resume.sh;
   };
+  # Releases ready cards Hermes wrongly holds over a pull request link.
+  boardRelease = pkgs.writeShellApplication {
+    name = "hermes-board-release";
+    runtimeInputs = [
+      pkgs.jq
+      svc.package
+    ];
+    text = builtins.readFile ./hermes-board-release.sh;
+  };
   # Pauses board-advance's dispatch with a file deploys can't undo
   # (hermes-board-pause.sh). On the system PATH for Tom and Claude:
   # `sudo hermes-board-pause 5h "reason"`, `... off`, `... status`.
@@ -1007,6 +1016,11 @@ in
             # dispatch below can start them. Its failure must not stop dispatch.
             ${lib.getExe boardResume} ${lib.escapeShellArgs cfg.autoDispatch.resumeOnCommentFrom} \
               || echo "board-advance: resuming answered cards failed" >&2
+
+            # Ready cards held over a pull request they didn't open: released
+            # here, started by the dispatch below.
+            ${lib.getExe boardRelease} \
+              || echo "board-advance: releasing held cards failed" >&2
 
             # Every time, even with the board full or nothing ready: dispatch is
             # also what notices a "running" card whose worker died (crashed,
