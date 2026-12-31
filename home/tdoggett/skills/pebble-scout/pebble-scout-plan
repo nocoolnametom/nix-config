@@ -12,8 +12,9 @@
 #                   " - hermes-2: ..."
 #   reviews-chat/ — hers-N.md files written by the "Record chat review" card
 #
-# The real covered.jsonl carries no delivery date, so the weekly due check is
-# keyed off covered.jsonl's mtime (the last card-4 write to the live record).
+# The real covered.jsonl carries no delivery date, so the weekly due check
+# compares the America/New_York week of covered.jsonl's mtime (the last
+# card-4 write to the live record) with the trigger's week.
 # Anything missing or unidentifiable fails closed: "not starting", exit 1,
 # never "reviewed: yes".
 set -euo pipefail
@@ -52,8 +53,6 @@ while [ $# -gt 0 ]; do
 	esac
 done
 
-now_epoch=$(date -d "$NOW" +%s)
-
 # --- covered record ───────────────────────────────────────────────────────────
 covered_file="$STATE_DIR/covered.jsonl"
 covered_count=0
@@ -67,8 +66,16 @@ if [ -f "$covered_file" ]; then
 		covered_count=$(grep -c . "$covered_file" 2>/dev/null || true)
 		last_line=$(grep -v '^$' "$covered_file" | tail -1 || true)
 		if [ -n "$last_line" ]; then
-			last_video=$(jq -r '.where // empty' <<<"$last_line" 2>/dev/null || true)
-			last_status=$(jq -r '.status // empty' <<<"$last_line" 2>/dev/null || true)
+			# A final line with a valid object followed by malformed data is
+			# parsed by jq up to the error: it prints the object's fields and
+			# then exits non-zero. Any jq failure clears the values — the
+			# plan fails closed, never on a partial record.
+			if ! last_video=$(jq -r '.where // empty' <<<"$last_line" 2>/dev/null); then
+				last_video=""
+			fi
+			if ! last_status=$(jq -r '.status // empty' <<<"$last_line" 2>/dev/null); then
+				last_status=""
+			fi
 		fi
 	fi
 fi
@@ -89,12 +96,19 @@ else
 	if [ -z "$mtime" ]; then
 		reason="cannot read covered.jsonl's mtime"
 	else
-		age=$((now_epoch - mtime))
-		if [ "$age" -ge $((7 * 86400)) ]; then
+		# Due = the last write happened in a different America/New_York week
+		# than now. A flat 7-day-after-delivery check fails the Monday pipeline:
+		# a Monday 06:00-16:00 run is only ~158 h old at the next Monday trigger,
+		# so every other week would skip. The record carries no delivery date,
+		# so its mtime (the last card-4 write) is the delivery stamp, and the
+		# timer's week window is the weekly cadence.
+		now_week=$(TZ=America/New_York date -d "$NOW" +%G-W%V)
+		mtime_week=$(TZ=America/New_York date -d "@$mtime" +%G-W%V)
+		if [ "$mtime_week" != "$now_week" ]; then
 			due=yes
-			reason="covered.jsonl last written $(date -d "@$mtime" '+%F') (weekly)"
+			reason="covered.jsonl last written $(TZ=America/New_York date -d "@$mtime" '+%F %T') (a previous America/New_York week)"
 		else
-			reason="covered.jsonl last written $(date -d "@$mtime" '+%F'), not yet due"
+			reason="covered.jsonl last written $(TZ=America/New_York date -d "@$mtime" '+%F %T') (this America/New_York week), not yet due"
 		fi
 	fi
 fi

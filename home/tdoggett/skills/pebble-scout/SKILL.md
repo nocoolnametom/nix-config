@@ -30,7 +30,8 @@ fictional `config/topics` state dir:
 - `covered.jsonl` — one JSON line per covered video:
   `{"title","id","status","where"}`, where `where` is the video/outbox id
   (e.g. `hermes-2`). No delivery date: the weekly due check keys off the file's
-  mtime (the last card-4 write to the live record).
+  mtime (the last card-4 write to the live record) against the America/New_York
+  week window.
 - `reviews.md` — Tom's reviews, one line each, keyed by the outbox id
   (` - hermes-2: ...`). Only Tom adds lines here.
 - `reviews-chat/hers-N.md` — Tom's chat replies, recorded verbatim by the

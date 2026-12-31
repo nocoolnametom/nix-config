@@ -13,7 +13,8 @@ The scout dir is the directory next to `GUIDE.md`. It holds:
 - `covered.jsonl` — one JSON line per covered video:
   `{"title","id","status","where"}`. `where` is the video/outbox id (e.g.
   `hermes-2`). No delivery date: the weekly due check keys off the file's mtime
-  (the last card-4 write to the live record).
+  (the last card-4 write to the live record) against the America/New_York
+  week window.
 - `reviews.md` — Tom's reviews, one line each, keyed by the outbox id
   (` - hermes-2: ...`). Only Tom adds lines here.
 - `reviews-chat/hers-N.md` — Tom's chat replies, recorded verbatim by the
@@ -51,14 +52,16 @@ It never writes to the state dir — the only write it can make is the one lab
 Decisions printed (never acted on by the dry-run): due/not due (weekly), the
 review gate, capacity (free/busy), and the exact 4-card plan.
 
-Due check (weekly): the record carries no delivery date, so due is keyed off
-`covered.jsonl`'s mtime — 7+ days since the last card-4 write to the live
-record means due. Known limitation: `covered.jsonl` is rewritten by
-`scout mark` during card 4, so its mtime tracks the delivery, not a card-3
-stamp; a delivery whose record was touched by an unrelated write reads as
-fresh. If the last video cannot be identified (missing/unparseable
-`covered.jsonl`, no `where`), the plan fails closed: "not starting", and
-non-dry exits 1 — never "reviewed: yes".
+Due check (weekly): the record carries no delivery date, so due means the
+last write to `covered.jsonl` (the card-4 record write) happened in a
+previous America/New_York week than the trigger — a flat 7-day-after-delivery
+check would skip every other week (a Monday 06:00-16:00 run is only ~158 h
+old at the next Monday's trigger). Known limitation: `covered.jsonl` is
+rewritten by `scout mark` during card 4, so its mtime tracks the delivery, not
+a card-3 stamp; a delivery whose record was touched by an unrelated write reads
+as fresh (its week is this week). If the last video cannot be identified
+(missing/unparseable `covered.jsonl`, no `where`), the plan fails closed:
+"not starting", and non-dry exits 1 — never "reviewed: yes".
 
 ## Capacity
 
