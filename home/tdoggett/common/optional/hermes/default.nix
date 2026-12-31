@@ -159,6 +159,9 @@ let
   # the state dir, decides due/reviewed/capacity, and prints the 4-card plan in
   # dry-run; otherwise creates at most one lab card "Start pebble-scout weekly
   # run". Needs HERMES_HOME (the board). Both the user and the system timer run it.
+  # Monday 06:00 in America/New_York; kept here and in hermes-system.nix (same
+  # default) so the user and system timers fire on the same window.
+  pebbleScoutSchedule = "Mon *-*-* 06:00:00 America/New_York";
   pebbleScoutPlan = pkgs.writeShellApplication {
     name = "pebble-scout-plan";
     runtimeInputs = [
@@ -398,23 +401,6 @@ in
     ./profiles/mail.nix
   ];
 
-  options.services.hermes-agent.pebbleScout = {
-    enable = lib.mkEnableOption "the weekly pebble-scout timer (default Monday 06:00 in America/New_York)";
-    schedule = lib.mkOption {
-      type = lib.types.str;
-      default = "Mon *-*-* 06:00:00 America/New_York";
-      description = "OnCalendar expression for the weekly pebble-scout trigger.";
-    };
-  };
-  # The command, exposed so hermes-system.nix can reuse it in system mode.
-  options.services.hermes-agent.pebbleScoutPlan = lib.mkOption {
-    type = lib.types.package;
-    internal = true;
-    readOnly = true;
-    default = pebbleScoutPlan;
-    description = "The pebble-scout-plan command, read by hermes-system.nix.";
-  };
-
   # Shared with the profile files.
   _module.args.hermes = {
     inherit
@@ -603,26 +589,14 @@ in
   # one Lab card at most per run. The command itself is idempotent — a second
   # trigger finds the open start card and exits — so the timer is not the
   # only line of defense.
-  systemd.user.services.hermes-pebble-scout =
-    lib.mkIf (!systemMode && config.services.hermes-agent.pebbleScout.enable)
-      {
-        Unit.Description = "Weekly pebble-scout: create at most one start card";
-        Service = {
-          Type = "oneshot";
-          Environment = [ "HERMES_HOME=${hermesHome}" ];
-          ExecStart = "${lib.getExe pebbleScoutPlan}";
-        };
-      };
-  systemd.user.timers.hermes-pebble-scout =
-    lib.mkIf (!systemMode && config.services.hermes-agent.pebbleScout.enable)
-      {
-        Unit.Description = "Weekly pebble-scout timer";
-        Timer = {
-          OnCalendar = config.services.hermes-agent.pebbleScout.schedule;
-          Persistent = true;
-        };
-        Install.WantedBy = [ "timers.target" ];
-      };
+  systemd.user.timers.hermes-pebble-scout = lib.mkIf (!systemMode) {
+    Unit.Description = "Weekly pebble-scout timer";
+    Timer = {
+      OnCalendar = pebbleScoutSchedule;
+      Persistent = true;
+    };
+    Install.WantedBy = [ "timers.target" ];
+  };
 
   # Only the gateway's bearer key is secret. The dashboard's Kanidm login is a
   # public OIDC client (authorization-code + PKCE), so there is deliberately no
@@ -1305,6 +1279,11 @@ in
         "TMUX_TMPDIR=/run/user/1000"
       ]
     );
+    hermes-pebble-scout.Service = {
+      Type = "oneshot";
+      Environment = [ "HERMES_HOME=${hermesHome}" ];
+      ExecStart = "${lib.getExe pebbleScoutPlan}";
+    };
   };
 
   # Interactive shells use the same tmux socket as the Hermes units (which set

@@ -105,7 +105,7 @@ elif [ "$cadence" = "daily" ]; then
 	else reason="last delivered $(date -d "$last_delivered" '+%F'), not yet due"; fi
 else
 	age=$((now_epoch - $(date -d "$last_delivered" +%s)))
-	if [ "$age" -ge 7 * 86400 ]; then
+	if [ "$age" -ge $((7 * 86400)) ]; then
 		due=yes
 		reason="last delivered $(date -d "$last_delivered" '+%F') (weekly)"
 	else reason="last delivered $(date -d "$last_delivered" '+%F'), not yet due"; fi

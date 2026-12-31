@@ -141,14 +141,22 @@ let
     else
       null;
   # The user's weekly pebble-scout timer (home/tdoggett/common/optional/hermes),
-  # run here as system units: same script, as the service user.
-  pebbleScout =
-    if hmUser.services ? hermes-agent && hmUser.services.hermes-agent.pebbleScout.enable then
-      hmUser.services.hermes-agent.pebbleScout
-    else
-      null;
-  pebbleScoutPlan =
-    if pebbleScout != null then hmUser.services.hermes-agent.pebbleScoutPlan else null;
+  # run here as system units: same script and schedule, as the service user.
+  # Keep the schedule identical to the hermes module's default.
+  pebbleScoutSchedule = "Mon *-*-* 06:00:00 America/New_York";
+  pebbleScoutPlan = pkgs.writeShellApplication {
+    name = "pebble-scout-plan";
+    runtimeInputs = [
+      pkgs.bash
+      pkgs.coreutils
+      pkgs.gnugrep
+      pkgs.gnused
+      pkgs.gawk
+      pkgs.jq
+      svc.package
+    ];
+    text = builtins.readFile ./../../../../home/tdoggett/skills/pebble-scout/pebble-scout-plan;
+  };
   # The user's git_publish PR watch (hermes-git-publish.nix), run as a system unit.
   prWatch =
     let
@@ -893,7 +901,7 @@ in
         # stateDir (persisted with it).
         # Weekly pebble-scout (replace the user timer of the hermes module):
         # one start card at most per run, as the service user.
-        systemd.services.hermes-pebble-scout = lib.mkIf (pebbleScout != null) {
+        systemd.services.hermes-pebble-scout = {
           description = "Weekly pebble-scout: create at most one start card";
           environment = {
             HOME = cfg.stateDir;
@@ -907,11 +915,11 @@ in
             UMask = "0007";
           };
         };
-        systemd.timers.hermes-pebble-scout = lib.mkIf (pebbleScout != null) {
+        systemd.timers.hermes-pebble-scout = {
           description = "Weekly pebble-scout timer";
           wantedBy = [ "timers.target" ];
           timerConfig = {
-            OnCalendar = pebbleScout.schedule;
+            OnCalendar = pebbleScoutSchedule;
             Persistent = true;
           };
         };
