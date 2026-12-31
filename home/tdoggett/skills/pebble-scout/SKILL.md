@@ -49,9 +49,13 @@ fictional `config/topics` state dir:
 - **Fail closed.** If the last delivered video cannot be identified (missing
   or unparseable `covered.jsonl`, no `where`), print "not starting" and exit
   non-zero. Never print "reviewed: yes".
-- **Capacity.** Count open cards whose title starts with `Start pebble-scout weekly run` or
-  `Pilot hermes-`; the temporary `Record chat review: <video>` card is
-  explicitly excluded. One in flight at a time.
+- **Capacity.** Count open cards whose title starts with `Start pebble-scout
+  weekly run`, `Pilot hermes-` or `Scouting video ` (the old scheduler's
+  titles, counted until they are done or archived); the temporary
+  `Record chat review: <video>` card is excluded, and `done` and `archived`
+  cards do not count. The dispatched dry-run excludes only the current card
+  (the timer's open start card); the timer's own non-dry run excludes none.
+  One in flight at a time.
 - **Cadence.** Weekly (Monday 06:00 America/New_York, the timer). There is no
   daily mode wired here; if Tom wants one, the script and runbook change
   deliberately, not on a whim.
@@ -74,15 +78,21 @@ note files). Children share no context. Never run two cards in parallel.
 
 ## Steps
 
-1. `pebble-scout-plan --dry-run` — reads the kit dir, prints the picks/due/
-   review/capacity decision and the exact 4-card plan, and starts nothing.
-   If it reports "not starting" (not due / not reviewed / busy / not
-   identifiable), report that and stop.
+1. `pebble-scout-plan --dry-run --exclude-card "$HERMES_KANBAN_TASK"` —
+   reads the kit dir, prints the picks/due/review/capacity decision and the
+   exact 4-card plan, and starts nothing. Only the current card (the start
+   card the weekly timer created, so the dry-run does not count itself as
+   busy) is excluded; every other open chain card still counts. If it reports
+   "not starting" (not due / not reviewed / busy / not identifiable), report
+   that and stop.
 2. Raise the 4-card chain above (the exact titles and dependencies are in the
    runbook).
 3. After delivery, the lead asks Tom to reply in the Hermes chat naming the
    video; Tom's reply is recorded verbatim by the `Record chat review: <video>`
-   card into `reviews-chat/hers-N.md`. Never paraphrase or edit reviews.md.
+   card into the scout host's `reviews-chat/hers-N.md`. That card also copies
+   the verbatim reply into the repo clone's `reviews-chat/` — the state the
+   planner reads — so the gate sees the review. Never paraphrase or edit
+   reviews.md.
 
 The full detail — the gate, the capacity check, delivery layout, the chat
 review flow — is in `RUNBOOK.md` beside this skill.

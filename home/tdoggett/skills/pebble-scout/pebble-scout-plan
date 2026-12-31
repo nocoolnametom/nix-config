@@ -20,6 +20,7 @@ set -euo pipefail
 
 STATE_DIR="${PEBBLE_SCOUT_DIR:-/var/lib/hermes-projects/pebble-vids/tools/video/scout}"
 DRY_RUN=0
+EXCLUDE_CARD=""
 NOW="$(date -Is)"
 
 while [ $# -gt 0 ]; do
@@ -36,8 +37,12 @@ while [ $# -gt 0 ]; do
 		NOW="$2"
 		shift 2
 		;;
+	--exclude-card)
+		EXCLUDE_CARD="$2"
+		shift 2
+		;;
 	--help | -h)
-		echo "usage: pebble-scout-plan [--dry-run] [--state-dir DIR] [--now ISO8601]"
+		echo "usage: pebble-scout-plan [--dry-run] [--state-dir DIR] [--now ISO8601] [--exclude-card ID]"
 		exit 0
 		;;
 	*)
@@ -95,18 +100,47 @@ else
 fi
 
 # --- review gate (fail closed) ────────────────────────────────────────────────
+# reviews.md lines are keyed exactly: " - hermes-2: <nonempty text>". A chat
+# reply in reviews-chat/ is any line that names the video at a word boundary
+# and carries more review text after the id. Empty placeholders (the id alone)
+# never count.
 reviewed=no
 review_note=""
 if [ "$identifiable" = no ]; then
 	review_note="last delivered video cannot be identified — treating as not reviewed"
-elif [ -f "$STATE_DIR/reviews.md" ] && grep -qF "$last_video" "$STATE_DIR/reviews.md"; then
-	reviewed=yes
-	review_note="reviews.md"
-elif [ -d "$STATE_DIR/reviews-chat" ] && grep -rqF "$last_video" "$STATE_DIR/reviews-chat"; then
-	reviewed=yes
-	review_note="reviews-chat/"
 else
-	review_note="no Tom review found for \"$last_video\" in reviews.md or reviews-chat/"
+	esc=$(printf '%s' "$last_video" | sed -e 's/[][\.^$*]/\\&/g')
+	review_in_file() {
+		# reviews.md: only the exact key form. reviews-chat/: the exact key
+		# form too, or a free-text chat reply that names the video and carries
+		# more review text after the id.
+		local mode=$1
+		[ -f "$2" ] || return 1
+		grep -qE -- "^[[:space:]]*-[[:space:]]*${esc}:[[:space:]]*[^[:space:]]" "$2" && return 0
+		if [ "$mode" = chat ]; then
+			grep -qwE -- "$esc" "$2" &&
+				[ -n "$(grep -Ew -- "$esc" "$2" | sed -e "s/${esc}//g" | tr -cd '[:alnum:]')" ] && return 0
+		fi
+		return 1
+	}
+	if review_in_file md "$STATE_DIR/reviews.md"; then
+		reviewed=yes
+		review_note="reviews.md"
+	elif [ -d "$STATE_DIR/reviews-chat" ]; then
+		for f in "$STATE_DIR"/reviews-chat/*.md; do
+			[ -f "$f" ] || continue
+			if review_in_file chat "$f"; then
+				reviewed=yes
+				review_note="reviews-chat/"
+				break
+			fi
+		done
+	fi
+fi
+if [ "$reviewed" = no ]; then
+	if [ "$identifiable" = yes ]; then
+		review_note="no Tom review found for \"$last_video\" in reviews.md or reviews-chat/"
+	fi
 fi
 
 # --- capacity ─────────────────────────────────────────────────────────────────
@@ -117,13 +151,16 @@ if [ -z "$board" ]; then
 	capacity=busy
 	capacity_note="cannot read the board — skip and report (fail safe)"
 else
-	n=$(jq -r '[.[]
-		| select((.title // "") | test("^(Start pebble-scout weekly run|Pilot hermes-)"))
+	n=$(jq -r --arg exclude "$EXCLUDE_CARD" '[.[]
+		| select((.title // "") | test("^(Start pebble-scout weekly run|Pilot hermes-|Scouting video )"))
 		| select((.title // "") | startswith("Record chat review:") | not)
+		| select((.status // "") | startswith("done") | not)
+		| select((.status // "") | startswith("archived") | not)
+		| select((.id // "") != $exclude)
 		] | length' <<<"$board" 2>/dev/null || echo 1)
 	if [ "$n" != "0" ] && [ "$n" != "null" ]; then
 		capacity=busy
-		capacity_note="$n open chain card(s) (Start pebble-scout weekly run / Pilot hermes-*)"
+		capacity_note="$n open chain card(s) (Start pebble-scout weekly run / Pilot hermes-* / Scouting video *)"
 	fi
 fi
 
@@ -168,7 +205,7 @@ if [ "$plan_ok" != yes ]; then
 fi
 
 body="Weekly pebble-scout run. Invoke the pebble-scout skill: state checks, the 4-card chain (pilot hermes-N: choose and record -> write the scripts -> build the video -> check and report), delivery to /persist/agent-outbox/hermes-N/ on the scout host, no publish, no kit code edits."
-if ! hermes kanban create "Start pebble-scout weekly run" --assignee lab --body "$body"; then
+if ! hermes kanban create "Start pebble-scout weekly run" --assignee lab --body "$body" --idempotency-key "pebble-scout-${last_video}"; then
 	echo "decision   : not starting — could not create the start card"
 	exit 1
 fi

@@ -582,7 +582,9 @@ in
   };
 
   # The plan command on PATH for interactive use, in user mode; in system
-  # mode the same package runs through the system units below.
+  # mode the same package runs through the system units below, and lab (the
+  # agent-worker SSH terminal) reaches only its dry-run through the system
+  # service's sudo-wrapped entry point, not the PATH binary.
   home.packages = lib.mkIf (!systemMode) [ pebbleScoutPlan ];
 
   # The weekly pebble-scout timer: Monday 06:00 America/New_York by default,

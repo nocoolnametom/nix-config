@@ -157,6 +157,22 @@ let
     ];
     text = builtins.readFile ./../../../../home/tdoggett/skills/pebble-scout/pebble-scout-plan;
   };
+  # Service-user dry-run entry point for the lab's SSH terminal (agent-worker):
+  # a world-executable wrapper that runs the planner as the hermes service
+  # user via sudo, restricted by the sudoers rule below to --dry-run forms.
+  # The non-dry path (card creation) stays with the system timer alone.
+  pebbleScoutPlanLab = pkgs.writeShellApplication {
+    name = "pebble-scout-plan";
+    runtimeInputs = [ ];
+    text = ''
+      if [ "$1" != "--dry-run" ]; then
+        echo "pebble-scout-plan: only the dry-run is exposed to the lab (no card creation)" >&2
+        exit 2
+      fi
+      shift
+      exec /run/wrappers/bin/sudo -u ${user} /etc/pebble-scout-plan-real "$@"
+    '';
+  };
   # The user's git_publish PR watch (hermes-git-publish.nix), run as a system unit.
   prWatch =
     let
@@ -1077,6 +1093,37 @@ in
           };
         };
 
+        # Fixed-path real planner: the wrapper above forwards --dry-run here
+        # via sudo, so sudoers can match a stable path. Root-only: nobody but
+        # sudo's granted invocation reaches it.
+        environment.etc."pebble-scout-plan-real" = {
+          text = ''
+            #!/usr/bin/env bash
+            HOME=${cfg.stateDir}
+            HERMES_HOME=${hermesHome}
+            exec ${lib.getExe pebbleScoutPlan} --dry-run "$@"
+          '';
+          mode = "0750";
+          user = "root";
+          group = "${group}";
+        };
+        # Lab (agent-worker) runs only this dry-run, as the service user.
+        security.sudo.extraRules = lib.optional hasWorker {
+          users = [ worker.user ];
+          # The fixed script always forces --dry-run; only the wrapper's
+          # arg check and sudoers gate this path.
+          commands = [
+            {
+              command = "/etc/pebble-scout-plan-real";
+              options = [ "NOPASSWD" ];
+            }
+            {
+              command = "/etc/pebble-scout-plan-real *";
+              options = [ "NOPASSWD" ];
+            }
+          ];
+          runAs = user;
+        };
         environment.systemPackages = [
           migrate
           cli
@@ -1084,6 +1131,8 @@ in
           # Read-only journal evidence tool (bill/smeagol only), on the
           # service's system PATH for the board/triage workers.
           pkgs.journal-evidence
+          # The lab's dry-run entry point (see the pebble-scout notes above).
+          pebbleScoutPlanLab
         ]
         ++ lib.optional (cfg.github.appId != null) githubToken;
       }
