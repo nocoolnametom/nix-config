@@ -107,12 +107,15 @@ def run_watch(record=None, board=None, runs=None, pr=None, inline=None,
         fakes.mkdir()
         for name, text in {"hermes": FAKE_HERMES, "curl": FAKE_CURL,
                            "git": FAKE_GIT,
+                           "copilot": '#!/usr/bin/env bash\necho "copilot ${*:2}" >>"$CALLS"\necho asked\n',
                            "token": "#!/usr/bin/env bash\necho fake\n"}.items():
             (fakes / name).write_text(text)
             (fakes / name).chmod(0o755)
         script = re.sub(r"^export PATH=.*$", "", SCRIPT, flags=re.M)
         script, tokens = re.subn(r"/nix/store/\S*/bin/github-app-token", str(fakes / "token"), script)
         assert tokens, "the token helper is not where this test expects it"
+        script, reviews_asked = re.subn(r"/nix/store/\S*/bin/hermes-copilot-review", str(fakes / "copilot"), script)
+        assert reviews_asked, "the Copilot helper is not where this test expects it"
         (tmp / "watch.sh").write_text(script)
         prs = tmp / "state/hermes-git-publish/prs"
         prs.mkdir(parents=True)
@@ -143,6 +146,8 @@ def run_watch(record=None, board=None, runs=None, pr=None, inline=None,
             capture_output=True,
             text=True,
         )
+        kept = [*prs.glob("*.json"), *prs.glob("closed/*.json")]
+        run.record = json.loads(kept[0].read_text())
         bodies = {p.name: p.read_text() for p in fixtures.glob("body_*")}
         return run, calls.read_text().splitlines(), (prs / "closed/repo__1.json").exists(), bodies
 
@@ -242,6 +247,105 @@ class PrWatch(unittest.TestCase):
         self.assertFalse(closed)
         self.assertEqual([c for c in calls if c.startswith("kanban create")], [], calls)
         self.assertIn("closed before a conflict card could open", run.stdout)
+
+
+def comment(id, body="Please fix this.", login=None):
+    return {"id": id, "user": {"login": login or REVIEWERS[0]}, "path": "a.nix", "body": body,
+            "created_at": "2026-01-01T00:00:00Z"}
+
+
+class Rounds(unittest.TestCase):
+    """Two automatic rounds, each followed by a Copilot review; then one card
+    Tom moves to Ready for each further round."""
+
+    BASE = {"repo": "owner/repo", "number": 1, "url": "https://example.invalid/1", "card": "t_old",
+            "pushed": 0, "handled": [], "rounds": 0, "repo_path": "@REPO@", "branch": "hermes/x"}
+    OUT = {**BASE, "rounds": 2, "copilot_round": 2, "followups": ["t_f", "t_r"], "handled": ["rc:1"]}
+    GATED = {**OUT, "gate": "t_gate", "gate_keys": ["rc:2"]}
+
+    def watch(self, record, board=(), **kw):
+        run, calls, _, bodies = run_watch(record=record, board=list(board), pr=kw.pop("pr", [OPEN]), **kw)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        self.assertEqual([c for c in calls if "dispatch" in c], [])
+        return run, calls, bodies
+
+    def test_copilot_is_asked_after_an_automatic_round_that_changed_something(self):
+        record = {**self.BASE, "rounds": 1, "round_head": "old", "followups": ["t_f", "t_r"]}
+        done = [{"id": "t_r", "status": "done"}]
+        run, calls, _ = self.watch(record, done)
+        self.assertIn("copilot owner/repo 1 3", calls)
+        self.assertGreater(run.record["pushed"], 0)  # the review gets a quiet spell
+        again, calls, _ = self.watch({**run.record, "repo_path": "@REPO@"}, done)
+        self.assertEqual([c for c in calls if c.startswith("copilot")], [])
+
+    def test_copilot_is_not_asked_mid_round_without_a_change_or_after_toms_rounds(self):
+        for change, status in (({}, "running"), ({"round_head": "abc123"}, "done"), ({"rounds": 3}, "done")):
+            with self.subTest(change=change, status=status):
+                record = {**self.BASE, "rounds": 1, "round_head": "old", "followups": ["t_r"], **change}
+                _, calls, _ = self.watch(record, [{"id": "t_r", "status": status}])
+                self.assertEqual([c for c in calls if c.startswith("copilot")], [])
+
+    def test_third_batch_of_comments_goes_to_one_unassigned_blocked_card(self):
+        run, calls, bodies = self.watch(self.OUT, inline=[comment(1), comment(2, "Still wrong.")])
+        creates = [c for c in calls if c.startswith("kanban create")]
+        self.assertEqual(len(creates), 1, calls)
+        self.assertIn("--initial-status blocked", creates[0])
+        self.assertNotIn("--assignee", creates[0])
+        self.assertIn("Still wrong.", bodies["body_1"])
+        self.assertEqual((run.record["gate"], run.record["gate_keys"]), ("t_new", ["rc:2"]))
+        self.assertNotIn("rc:2", run.record["handled"])  # the next round still gets it
+        self.assertTrue(any("ASK TOM:" in c for c in calls), calls)
+
+    def test_later_comments_are_added_to_the_card_once(self):
+        board = [{"id": "t_gate", "status": "blocked"}]
+        inline = [comment(1), comment(2), comment(3, "And this too.", REVIEWERS[-1])]
+        run, calls, _ = self.watch(self.GATED, board, inline=inline)
+        text = "\n".join(calls)
+        self.assertIn("kanban comment t_gate", text)
+        self.assertIn("And this too.", text)
+        self.assertNotIn("Please fix this.", text)
+        self.assertNotIn("kanban create", text)
+        _, calls, _ = self.watch({**run.record, "repo_path": "@REPO@"}, board, inline=inline)
+        self.assertEqual([c for c in calls if "comment" in c or "create" in c], [])
+
+    def test_ready_starts_one_round_with_every_open_comment(self):
+        run, calls, bodies = self.watch(self.GATED, [{"id": "t_gate", "status": "ready"}],
+                                        inline=[comment(1), comment(2, "Second."), comment(3, "Third.")])
+        creates = [c for c in calls if c.startswith("kanban create")]
+        self.assertEqual([c.split(":")[0] for c in creates],
+                         ["kanban create Fix review comments", "kanban create Review follow-up"])
+        self.assertTrue("Second." in bodies["body_1"] and "Third." in bodies["body_1"])
+        self.assertEqual((run.record["rounds"], run.record["gate_round"]), (3, 3))
+        self.assertEqual([c for c in calls if c.startswith("kanban block")], [])
+
+    def test_card_waits_during_the_round_and_is_blocked_after_it(self):
+        record = {**self.GATED, "rounds": 3, "gate_round": 3, "handled": ["rc:1", "rc:2"], "gate_kind": "needs_input"}
+        gate = {"id": "t_gate", "status": "ready"}
+        _, calls, _ = self.watch(record, [gate, {"id": "t_r", "status": "running"}])
+        self.assertEqual([c for c in calls if not c.startswith("kanban list")], [])
+        run, calls, _ = self.watch(record, [gate, {"id": "t_r", "status": "done"}])
+        blocks = [c for c in calls if c.startswith("kanban block t_gate ASK TOM:")]
+        self.assertEqual(len(blocks), 1, calls)
+        # Not the same kind twice in a row: Hermes would send it to triage.
+        self.assertEqual(run.record["gate_kind"], "capability")
+        self.assertNotIn("gate_round", run.record)
+        self.assertEqual([c for c in calls if c.startswith("copilot")], [])
+
+    def test_ready_without_a_new_comment_blocks_again_and_starts_nothing(self):
+        record = {**self.GATED, "handled": ["rc:1", "rc:2"]}
+        _, calls, _ = self.watch(record, [{"id": "t_gate", "status": "ready"}], inline=[comment(1), comment(2)])
+        self.assertTrue(any(c.startswith("kanban block t_gate") for c in calls), calls)
+        self.assertEqual([c for c in calls if c.startswith("kanban create")], [])
+
+    def test_merge_closes_the_card_and_starts_the_retro(self):
+        for status in ("blocked", "ready"):
+            with self.subTest(status):
+                run, calls, bodies = self.watch(self.GATED, [{"id": "t_gate", "status": status}], pr=[MERGED],
+                                                inline=[comment(2)])
+                self.assertIn("kanban archive t_gate", calls)
+                self.assertNotIn("retired", run.record)
+                self.assertEqual(len([c for c in calls if c.startswith("kanban create Retro:")]), 1)
+                self.assertIn("good enough", bodies["body_1"])
 
 
 if __name__ == "__main__":

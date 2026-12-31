@@ -1,0 +1,1 @@
+{"port": 8080, "needs": ["cache", "store-b"], "data": "store-b"}

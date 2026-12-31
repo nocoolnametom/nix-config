@@ -1095,6 +1095,11 @@ in
     hermesHomeFiles."skills/media/youtube-content/scripts/fetch_transcript.py" =
       ../../../skills/youtube-content/scripts/fetch_transcript.py;
 
+    # Model trials: how to ask bill or barliman to try a candidate model at
+    # night and read the results (hosts/common/optional/services/model-trials.nix).
+    # Beside pebble-scout because the lab profile loads skills/media.
+    hermesHomeFiles."skills/media/model-trials/SKILL.md" = ../../../skills/model-trials/SKILL.md;
+
     # Pebble scout: the lab profile's weekly pipeline for the pebble-vids kit
     # (home/tdoggett/skills/pebble-scout/). The default profile loads it via
     # the shared ~/.hermes/skills directory; the lab profile loads it through

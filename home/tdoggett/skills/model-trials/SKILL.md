@@ -1,0 +1,90 @@
+---
+name: model-trials
+description: Try a candidate local model on bill or barliman and compare it with the one in use. Use for "test this model", "is X better than what we run", or a research report's "worth testing" item.
+---
+
+# Model trials
+
+bill and barliman each run at most one queued trial a night, from 01:00, in a
+sandbox with a throwaway Hermes. You write a request and read the results. You
+never download a model yourself, start a server, or stop a service for this.
+
+This skill is declared in nix-config (`home/tdoggett/skills/model-trials/`);
+a correction to it is a nix-config change.
+
+## Before asking
+
+- Say what the model would replace and what gain would matter. A model that
+  replaces nothing we use is news, not a trial.
+- Check the ledger or board: a model already tried and rejected needs a new
+  version or new evidence.
+- Take claims from the model card or release notes, not from a video. Scores
+  the maker measured are "claimed" until we measure.
+- Only GGUF models that this host's Lemonade runs with its `llamacpp` recipe, or
+  on bill `gufo`. One that needs its own engine or a repo's own code is not for
+  this: report it to Tom.
+- **Look for a Hermes harness LoRA** made for the candidate's base model (a small
+  adapter trained inside the Hermes harness; harness-hub publishes most of them)
+  and add it as `lora`. It must be the adapter alone, not a merged model, and for
+  exactly that base. If there is none, say so in the report.
+- bill takes up to 120 GiB, barliman up to 36.
+
+## Asking
+
+Write `/var/lib/ai-models/trials/requests/NAME.json` on the host: over SSH on
+bill, directly in your shell on barliman. Write it elsewhere first and `mv` it
+in, so it is never read half-written.
+
+```json
+{"name": "example-q6", "recipe": "llamacpp",
+ "checkpoints": {"main": {"repo": "someone/Example-GGUF",
+   "revision": "<the full 40-digit commit>", "files": ["Example-Q6_K.gguf"]}},
+ "lora": {"repo": "someone/Example-hermes-GGUF",
+   "revision": "<the full 40-digit commit>", "files": ["Example-hermes-lora-F16.gguf"]},
+ "args": {"--temp": "1.0", "--top-p": "0.95"},
+ "why": "might replace NAME for cards; claims X on Y"}
+```
+
+It is a Lemonade recipe: `checkpoints` may also have `draft` and `mmproj`, and
+`labels` are Lemonade's (`mtp`). Leave `lora` out only when there is none.
+
+`status/NAME.json` beside it then says `downloading`, `queued` or `rejected`
+with the reason. A rejection is an answer: fix the request, don't work around it.
+
+**Also ask for the model in use**, by its Lemonade name:
+`{"name": "current", "model": "user.NAME"}`. It runs with the recipe the host
+declares, on the same engine, and with and without the LoRA that recipe names.
+Skip it only if it has a result from the same suite, Lemonade and Hermes
+versions. Without it there is nothing to compare with.
+
+## Reading the results
+
+`results/NAME/<time>/result.json` has one entry in `arms` for `plain` (no LoRA)
+and one for `lora`, each with speeds (median, min and max of 3 runs) and tasks
+passed of tasks run (4 tasks, 3 times each). The two take turns, each on a
+freshly started Lemonade, and `command` shows how the engine was started.
+
+Report all four side by side:
+
+| | without the LoRA | with it |
+|---|---|---|
+| current model | | |
+| candidate | | |
+
+Compare the best of the current model's two with the best of the candidate's,
+and say whether the LoRA helped each. A candidate that only wins without its
+rival's LoRA has not won.
+
+- Report every number with its number of runs.
+- A speed difference inside the two min-max ranges is no difference. With 12
+  task runs, a gap of one or two passes is chance; say so.
+- `error` and `skipped` tasks are not the model's failures. If any tasks are
+  missing, say how many.
+- The two models may run on different engines (bill's Qwen4 runs on Gufo). Then
+  a speed difference is partly the engine's: say so.
+- The tasks are small. Passing them all means "worth a real trial on past
+  cards", not "switch to it".
+- `failed`: give the reason and stop. Don't ask again unless the cause is gone.
+
+A winner becomes a proposal to Tom with these numbers, then a pull request to
+my-sd-models. Candidates' files are deleted after 14 days.

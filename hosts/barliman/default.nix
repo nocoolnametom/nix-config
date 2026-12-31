@@ -70,6 +70,7 @@ in
     "hosts/common/optional/bluetooth.nix"
     "hosts/common/optional/foreign-binaries.nix"
     "hosts/common/optional/llama-cpp.nix" # llama.cpp CLI tools (Vulkan)
+    "hosts/common/optional/services/model-trials.nix" # nightly trials of candidate models (options below)
     "hosts/common/optional/llmfit.nix" # LLM fit estimates, told the real GPU limit
     "hosts/common/optional/image-prompt-loop.nix" # ComfyUI/InvokeAI prompt refinement with vision models
     "hosts/common/optional/manga-photo.nix" # manga pages rebuilt as photorealistic comics on ComfyUI
@@ -326,6 +327,31 @@ in
     owner = "hermes";
     group = "hermes";
     mode = "0400";
+  };
+
+  # Candidate models small enough for this host, tried at night. The real Hermes
+  # has no model while one runs (this Lemonade also relays bill's), so the board
+  # is paused and its running cards finish first. The pause ends by itself if
+  # nothing lifts it; one somebody else set is left alone.
+  services.model-trials = {
+    requesters = [
+      config.services.agent-worker.user
+      configVars.username
+    ];
+    exclusiveUnits = [
+      "lemond"
+      "cbz-summary-batch-magiv"
+    ];
+    readyCheck = ''
+      export PATH="/run/current-system/sw/bin:$PATH"
+      hermes-board-pause --active >/dev/null || hermes-board-pause 170m "model trial" >/dev/null
+      [ "$(hermes-cards-running)" = 0 ]
+    '';
+    afterwards = ''
+      export PATH="/run/current-system/sw/bin:$PATH"
+      case $(hermes-board-pause status) in *"(model trial)") hermes-board-pause off ;; esac
+    '';
+    maxModelGiB = 36;
   };
 
   services.hermes-system = {

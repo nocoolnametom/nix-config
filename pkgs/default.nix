@@ -36,6 +36,7 @@ rec {
   build-cbz-summary = pkgs.callPackage ./build-cbz-summary { };
   amazon-orders-mcp = pkgs.callPackage ./amazon-orders-mcp { };
   image-cleanup = pkgs.callPackage ./image-cleanup { };
+  model-trial = pkgs.callPackage ./model-trial { };
   proton-mail-mcp = pkgs.callPackage ./proton-mail-mcp { };
   ynab-mcp-server = pkgs.callPackage ./ynab-mcp-server { };
   proton-wg-confgen = pkgs.callPackage ./proton-wg-confgen { };

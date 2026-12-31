@@ -121,6 +121,22 @@ let
     ''
     + builtins.readFile ./hermes-board-pause.sh;
   };
+  # Prints how many cards are running (deployHold, and model-trials on this host).
+  cardsRunning = pkgs.writeShellApplication {
+    name = "hermes-cards-running";
+    runtimeInputs = [
+      pkgs.jq
+      pkgs.util-linux
+    ];
+    # setpriv, not runuser: runuser opens a PAM session, two
+    # journal lines every minute.
+    text = ''
+      setpriv --reuid=${user} --regid=${group} --init-groups -- \
+        env HOME=${cfg.stateDir} HERMES_HOME=${hermesHome} \
+        ${lib.getExe' svc.package "hermes"} kanban list --json \
+        | jq '[.[] | select(.status == "running")] | length'
+    '';
+  };
   scratchEnvArgs = lib.concatStringsSep " " (lib.mapAttrsToList (n: v: "${n}=${v}") scratchEnv);
 
   # The user's sops templates, rendered again by the system's sops-nix for
@@ -1142,6 +1158,7 @@ in
           migrate
           cli
           boardPause
+          cardsRunning
           # Read-only journal evidence tool (bill/smeagol only), on the
           # service's system PATH for the board/triage workers.
           pkgs.journal-evidence
@@ -1167,21 +1184,7 @@ in
             pkgs.coreutils
             pkgs.jq
             config.services.comin.package
-            (pkgs.writeShellApplication {
-              name = "hermes-cards-running";
-              runtimeInputs = [
-                pkgs.jq
-                pkgs.util-linux
-              ];
-              # setpriv, not runuser: runuser opens a PAM session, two
-              # journal lines every minute.
-              text = ''
-                setpriv --reuid=${user} --regid=${group} --init-groups -- \
-                  env HOME=${cfg.stateDir} HERMES_HOME=${hermesHome} \
-                  ${lib.getExe' svc.package "hermes"} kanban list --json \
-                  | jq '[.[] | select(.status == "running")] | length'
-              '';
-            })
+            cardsRunning
           ];
           environment.HOLD_UNITS = lib.concatStringsSep " " cfg.deployHold.units;
           script = "exec ${pkgs.bash}/bin/bash ${./hermes-deploy-hold.sh}";

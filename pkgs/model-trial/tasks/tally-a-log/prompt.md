@@ -1,0 +1,1 @@
+`jobs.log` in the current folder has one line per event. Count, for each job name, how many runs FAILED and were not followed by a later successful run of the same job. Write the jobs that have at least one such failure to `report.json` in the current folder, as an object from job name to count. Use a script; the log is too long to count by eye.

@@ -231,7 +231,11 @@ someone else blocked, a plan change, a new card) waits for Tom.
    Qwen4; a pull request that
    conflicts with main into a "Merge conflicts" card (which also takes
    any comments due by then); the board starts them. They read-gate
-   like any card. After three rounds it blocks for Tom instead. A merged or closed pull request gets a
+   like any card. Copilot is asked again after each automatic round, three
+   reviews at most. After two rounds, open comments go to one blocked
+   "PR ... is yours" card instead. Only Tom moves that card: his move to
+   Ready is one more round, after which it blocks again. Never unblock,
+   assign or finish it yourself. A merged or closed pull request gets a
    "Retro:" card; read its result.
 6. Tom reviews and merges every pull request; nothing reaches main
    before that (a testing-<host> deploy is temporary). After a merge,

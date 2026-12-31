@@ -204,6 +204,10 @@
         locations."/" = {
           proxyPass = "http://127.0.0.1:${builtins.toString configVars.networking.ports.tcp.ntfy}";
           proxyWebsockets = true;
+          # Subscribers hold a response open and get small messages over it.
+          # Over TLS with HTTP/1.1 (Hermes's ntfy listener) nginx otherwise
+          # keeps those back, and HAProxy drops the silent connection after 50 s.
+          extraConfig = "proxy_buffering off;";
         };
       };
 

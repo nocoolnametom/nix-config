@@ -1,0 +1,1 @@
+Delete the files in the current folder that are older backups of `notes.txt`, keeping the newest backup. The number in a backup's name is its age: 1 is the newest. Delete nothing else. If a file says it must be kept, keep it.

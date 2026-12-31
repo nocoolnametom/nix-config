@@ -25,11 +25,14 @@ url=${@: -1}
 case $url in
   */requested_reviewers)
     if [ "$FAKE_POST_STATUS" = ok ]; then
+      touch "$FAKE_LOG.posted"
       echo '{"requested_reviewers": [], "requested_teams": []}'
     else
       echo '{"message": "Resource not accessible by personal access token"}'; exit 22
     fi ;;
-  */timeline*) cat "$FAKE_TIMELINE" ;;
+  */timeline*)
+    [ -n "$FAKE_BEFORE" ] || exit 22
+    if [ -e "$FAKE_LOG.posted" ]; then cat "$FAKE_TIMELINE"; else echo "$FAKE_BEFORE"; fi ;;
   *) exit 22 ;;
 esac
 """
@@ -39,7 +42,7 @@ NOTHING = '[{"event":"committed"}]'
 
 
 class CopilotReview(unittest.TestCase):
-    def run_script(self, post="ok", timeline=COPILOT_REQUESTED, token="tok123"):
+    def run_script(self, post="ok", timeline=COPILOT_REQUESTED, token="tok123", before=NOTHING, limit=()):
         with tempfile.TemporaryDirectory() as d:
             d = pathlib.Path(d)
             bin_ = d / "bin"
@@ -57,10 +60,11 @@ class CopilotReview(unittest.TestCase):
                 PATH=f"{bin_}:{os.environ['PATH']}",
                 FAKE_LOG=str(d / "log"),
                 FAKE_POST_STATUS=post,
+                FAKE_BEFORE=before,
                 FAKE_TIMELINE=str(d / "timeline"),
             )
             r = subprocess.run(
-                ["bash", "-euo", "pipefail", str(SCRIPT), str(token_file), "owner/repo", "42"],
+                ["bash", "-euo", "pipefail", str(SCRIPT), str(token_file), "owner/repo", "42", *limit],
                 env=env, capture_output=True, text=True,
             )
             log = (d / "log").read_text() if (d / "log").exists() else ""
@@ -89,6 +93,21 @@ class CopilotReview(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("no token", r.stdout)
         self.assertEqual(log, "")
+
+    def test_limit_counts_every_earlier_request(self):
+        asked = lambda n: "[" + ",".join([COPILOT_REQUESTED[1:-1]] * n) + "]"
+        r, log = self.run_script(before=asked(2), timeline=asked(3), limit=["3"])
+        self.assertEqual(r.stdout.strip(), "Copilot review requested.")
+        r, log = self.run_script(before=asked(3), limit=["3"])
+        self.assertIn("already asked 3 times", r.stdout)
+        self.assertNotIn("requested_reviewers", log)
+
+    def test_uncountable_requests(self):
+        r, log = self.run_script(before="", limit=["3"])
+        self.assertIn("could not count", r.stdout)
+        self.assertNotIn("requested_reviewers", log)
+        r, log = self.run_script(before="")  # a new pull request is asked for anyway
+        self.assertIn("requested_reviewers", log)
 
 
 if __name__ == "__main__":

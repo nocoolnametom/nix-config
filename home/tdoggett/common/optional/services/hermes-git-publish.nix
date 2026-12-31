@@ -29,7 +29,8 @@
 #      (configVars.github.app, key in sops), never the user's own keys;
 #    - opens a pull request, or reports the open one for that branch, and
 #      (copilotReview) asks Copilot to review a new one with the owner's
-#      token (hermes-copilot-review.sh).
+#      token (hermes-copilot-review.sh); hermes-pr-watch asks again after
+#      each automatic review round.
 #
 #  With --test-host (the `git_test_deploy` tool) it instead pushes the branch
 #  to `testing-<host>` for comin to apply with `nixos-rebuild test`: only for
@@ -509,6 +510,7 @@ let
       reviewers=${lib.escapeShellArg (builtins.toJSON cfg.prWatch.reviewers)}
       quiet=${toString (cfg.prWatch.quietMinutes * 60)}
       max_rounds=${toString cfg.prWatch.maxRounds}
+      max_conflict_rounds=${toString cfg.prWatch.maxConflictRounds}
       prio=${toString cfg.prWatch.priority}
       close_grace=${toString (cfg.prWatch.closeGraceMinutes * 60)}
       retro=${lib.escapeShellArg (toString cfg.prWatch.retroAssignee)}
@@ -596,7 +598,10 @@ let
         [ "$rc" = 0 ] || return 2
         [ "$(jq length <<<"$new")" -gt 0 ] || return 1
         keys=$(jq -c 'map(.key)' <<<"$new")
-        listing=$(jq -r '.[] | "### \(.kind) by \(.author)\(if .where != "" then " at \(.where)" else "" end)\(if .reply then " (reply_to: \(.id))" else "" end)\n\n\(.body)\n"' <<<"$new")
+        listing=$(list_comments <<<"$new")
+      }
+      list_comments() {
+        jq -r '.[] | "### \(.kind) by \(.author)\(if .where != "" then " at \(.where)" else "" end)\(if .reply then " (reply_to: \(.id))" else "" end)\n\n\(.body)\n"'
       }
 
       # Where a follow-up card should work: the worktree that has the branch
@@ -669,6 +674,21 @@ let
         printf '%s' "$s"
       }
 
+      # The gate card: one per pull request, for what is left after the
+      # automatic rounds. It has no assignee, so the dispatcher never starts
+      # it; Tom moving it to Ready is what this script takes as "one more
+      # round". It stays Ready while that round runs and is blocked again
+      # after it, so Blocked always means it is Tom's turn.
+      # Hermes sends a card blocked twice in a row for the same kind of reason
+      # to triage (its loop breaker), and going round is this card's job, so
+      # the kind alternates.
+      block_gate() { # reason; uses f, rec, gate
+        local kind=needs_input
+        [ "$(jq -r '.gate_kind // empty' <<<"$rec")" = needs_input ] && kind=capability
+        hermes kanban block "$gate" "$1" --kind "$kind" >/dev/null || return 1
+        save "$f" --arg k "$kind" '.gate_kind = $k | del(.gate_round)'
+      }
+
       for f in "''${files[@]}"; do
         rec=$(cat "$f")
         slug=$(jq -r .repo <<<"$rec") n=$(jq -r .number <<<"$rec") url=$(jq -r .url <<<"$rec")
@@ -722,6 +742,15 @@ let
               fi
             done
             rec=$(cat "$f")
+            # The gate card goes too, but not into .retired: what was still
+            # open on it, Tom merged as good enough.
+            gate=$(jq -r '.gate // empty' <<<"$rec")
+            status=$(jq -r --arg id "$gate" '.[] | select(.id == $id) | .status' <<<"$board")
+            case $status in "" | done | archived) ;; *)
+              hermes kanban comment "$gate" --author hermes-pr-watch "$url was merged. hermes-pr-watch closed this card; the retro card follows." >/dev/null || true
+              hermes kanban archive "$gate" >/dev/null || { echo "$slug#$n: could not archive $gate" >&2; rc=1; }
+              ;;
+            esac
           fi
           (( $(date +%s) - closed_at >= close_grace )) || continue
           outcome=closed
@@ -732,7 +761,7 @@ let
             # still open under the card that opened it (its descendants, and
             # this pull request's follow-ups) is archived, not left to run on.
             # Not its parents: they may hold other work.
-            ids=$(jq -r '.followups[]?' <<<"$rec") queue=""
+            ids=$(jq -r '.followups[]?, (.gate // empty)' <<<"$rec") queue=""
             [ "$origin_card" = none ] || queue=$origin_card
             seen=" "
             while [ -n "$queue" ]; do
@@ -763,6 +792,9 @@ let
             retired=$(jq -r '(.retired // []) | join(" ")' <<<"$rec")
             if [ "$outcome" = merged ] && [ -n "$retired" ]; then
               why="Merged before these follow-up cards could finish, so they were retired: $retired. A comment naming the merge is on each. Read each with kanban_show, its result and any commits it made included; for every review comment on it that is still a real defect on main, create one card for it, blocked, routed with the model-routing skill, and name it in your result (Tom decides whether to run it). Leave the comments that no longer apply."
+            fi
+            if [ "$outcome" = merged ] && [ "$(jq -r '.gate // empty' <<<"$rec")" != "" ]; then
+              why="$why This pull request used up its automatic rounds, and Tom then steered it by hand on card $(jq -r .gate <<<"$rec") (archived; kanban_show reads it). He merged it as good enough: don't make cards for comments still open there. Work out what in the plan, the first implementation or our checks would have avoided those rounds, so that similar work needs fewer."
             fi
             if [ "$outcome" = closed ]; then
               st=0
@@ -798,6 +830,40 @@ let
           continue
         fi
 
+        # The gate card, unless Tom finished or archived it himself.
+        gate=$(jq -r '.gate // empty' <<<"$rec")
+        gate_status=$(jq -r --arg id "$gate" '.[] | select(.id == $id) | .status' <<<"$board")
+        case $gate_status in "" | done | archived) gate="" ;; esac
+        # The round Tom asked for is over (nothing is running, see above).
+        if [ -n "$gate" ] && [ "$(jq -r '.gate_round // empty' <<<"$rec")" != "" ]; then
+          if [ "$gate_status" = ready ]; then
+            block_gate "ASK TOM: Review round $(jq -r .rounds <<<"$rec") on $url is finished.
+      I NEED: your review. Merge it, or comment on the pull request and move this card to Ready for one more round.
+      IF NO ANSWER: nothing happens; it waits." || { echo "$slug#$n: could not block $gate" >&2; rc=1; }
+          else
+            save "$f" 'del(.gate_round)'
+          fi
+          continue
+        fi
+
+        # An automatic round changed the pull request: ask Copilot to look
+        # again, once per round and never beyond maxReviews on one pull request
+        # (the script counts every request, Tom's own too). Not after a round
+        # that changed nothing, nor after one Tom asked for on the gate card.
+        rounds=$(jq -r '.rounds // 0' <<<"$rec")
+        head_sha=$(jq -r '.head.sha // empty' <<<"$pr")
+        ${lib.optionalString cfg.copilotReview.enable ''
+          if (( rounds > $(jq -r '.copilot_round // 0' <<<"$rec") )); then
+            if (( rounds <= max_rounds )) && [ "$(jq -r '.round_head // empty' <<<"$rec")" != "$head_sha" ]; then
+              echo "$slug#$n: after round $rounds: $(${lib.getExe copilotReview} ${lib.escapeShellArg cfg.copilotReview.tokenFile} "$slug" "$n" ${toString cfg.copilotReview.maxReviews})"
+              # A new quiet spell, so the review and other comments share a round.
+              save "$f" --argjson r "$rounds" --argjson now "$(date +%s)" '.copilot_round = $r | .pushed = $now'
+            else
+              save "$f" --argjson r "$rounds" '.copilot_round = $r'
+            fi
+            rec=$(cat "$f")
+          fi
+        ''}
         # Conflicts with the base branch (commits landed there meanwhile): a
         # card merges it in, keeping what the pull request set out to do.
         # GitHub works mergeability out in the background; until then the
@@ -825,8 +891,8 @@ let
             continue
           fi
           round=$(( $(jq -r '.conflict_rounds // 0' <<<"$rec") + 1 ))
-          if [ "$round" -gt "$max_rounds" ] || [ ! -d "$repo_path" ]; then
-            why="it conflicts with $base_ref again after $max_rounds merge rounds"
+          if [ "$round" -gt "$max_conflict_rounds" ] || [ ! -d "$repo_path" ]; then
+            why="it conflicts with $base_ref again after $max_conflict_rounds merge rounds"
             [ -d "$repo_path" ] || why="it conflicts with $base_ref and the card's clone $repo_path is gone"
             # The base-tip read above took a GitHub request, and the human
             # can merge in that window: recheck right before the card.
@@ -877,14 +943,29 @@ let
       $extra
       EOF
           ) || { rc=1; continue; }
-          save "$f" --arg tip "$tip" --arg id "$id" --argjson r "$round" --argjson k "$ckeys" --argjson cr "$crounds" \
-            '.conflict_tip = $tip | .followups += [$id] | .conflict_rounds = $r | .handled += $k | .rounds = $cr'
+          save "$f" --arg tip "$tip" --arg id "$id" --argjson r "$round" --argjson k "$ckeys" --argjson cr "$crounds" --arg head "$head_sha" \
+            '.round_head = $head | .conflict_tip = $tip | .followups += [$id] | .conflict_rounds = $r | .handled += $k | .rounds = $cr'
           echo "$slug#$n: conflicts with $base_ref, card $id (round $round)"
           continue
         fi
 
-        if comments_due; then :; else
-          [ $? -eq 2 ] && { echo "$slug#$n: could not read its review comments" >&2; rc=1; }
+        # Moved to Ready by Tom: every open comment, now, without a quiet spell.
+        go=false st=0
+        if [ -n "$gate" ] && [ "$gate_status" = ready ]; then
+          go=true
+          unhandled || st=$?
+        else
+          comments_due || st=$?
+        fi
+        if [ "$st" -ne 0 ]; then
+          if [ "$st" -eq 2 ]; then
+            echo "$slug#$n: could not read its review comments" >&2
+            rc=1
+          elif $go; then
+            block_gate "ASK TOM: This card was moved to Ready, but $url has no comment that wasn't handled yet.
+      I NEED: a comment on the pull request saying what to change; then move this card to Ready again. Or merge it.
+      IF NO ANSWER: nothing happens; it waits." || { echo "$slug#$n: could not block $gate" >&2; rc=1; }
+          fi
           continue
         fi
         # Check the state again before opening a round: the read at the top
@@ -902,17 +983,49 @@ let
         repo_path=$(jq -r .repo_path <<<"$rec") branch=$(jq -r .branch <<<"$rec")
         repo_path=$(branch_checkout "$repo_path" "$branch")
 
-        if [ "$round" -gt "$max_rounds" ] || [ ! -d "$repo_path" ]; then
-          why="after $max_rounds review rounds there are still new comments"
-          [ -d "$repo_path" ] || why="the card's clone $repo_path is gone, so no follow-up card can work in it"
-          id=$(card "PR $slug#$n needs Tom: $why" "$profile" "pr-$slug-$n-stuck-$round" --initial-status blocked <<EOF
-      Pull request $url (branch $branch, from card $origin_card): $why. Not handed to a worker; Tom decides. The new comments:
+        # Out of automatic rounds (or of a clone to work in): the gate card.
+        # Its comments are not marked handled, so the round Tom starts gets
+        # them together with whatever he adds. Until 2026-12-31 they were, and
+        # comments after the first such card were never shown to anyone.
+        if [ ! -d "$repo_path" ] || { ! $go && [ "$round" -gt "$max_rounds" ]; }; then
+          why="after $max_rounds automatic review rounds there are still open comments"
+          [ -d "$repo_path" ] || why="the clone $repo_path is gone, so no card can work on it"
+          if $go; then
+            block_gate "ASK TOM: No round was started on $url: $why.
+      I NEED: finish it by hand, or close it and ask for the work again.
+      IF NO ANSWER: nothing happens; it waits." || { echo "$slug#$n: could not block $gate" >&2; rc=1; }
+            continue
+          fi
+          fresh=$(jq -c --argjson old "$(jq -c '.gate_keys // []' <<<"$rec")" 'map(select(.key | IN($old[]) | not))' <<<"$new")
+          if [ -n "$gate" ]; then
+            [ "$fresh" != "[]" ] || continue
+            { echo "New on the pull request:"; echo; list_comments <<<"$fresh"; } >"$state/gate-comment"
+            hermes kanban comment "$gate" --author hermes-pr-watch "$(head -c 60000 "$state/gate-comment")" >/dev/null || { rc=1; continue; }
+            save "$f" --argjson k "$keys" '.gate_keys = $k'
+            echo "$slug#$n: new comments added to $gate"
+            continue
+          fi
+          gate=$(hermes kanban create "PR $slug#$n is yours: $why" --created-by hermes-pr-watch \
+            --idempotency-key "pr-$slug-$n-gate-$(cksum <<<"$keys" | cut -d' ' -f1)" \
+            --initial-status blocked --body-file - --json <<EOF | jq -r '.id // .task.id // empty'
+      Pull request $url (branch $branch, from card $origin_card): $why. Hermes does nothing more on it until Tom decides.
+
+      - One more round: comment on the pull request, then move this card to Ready. hermes-pr-watch sees that within minutes, gives every open comment to a fix card and a card that checks it, leaves this card in Ready while they work, and blocks it again when they are done.
+      - Good enough: merge the pull request. This card is closed and the retrospective starts by itself.
+      - Not wanted: close the pull request.
+
+      Don't assign this card to a profile: without one the dispatcher leaves it alone. Copilot isn't asked again by itself; request its review on GitHub if you want one.
+
+      The open comments:
 
       $listing
       EOF
-          ) || { rc=1; continue; }
-          save "$f" --argjson k "$keys" '.handled += $k'
-          echo "$slug#$n: blocked on Tom ($id): $why"
+          ) && [ -n "$gate" ] || { echo "$slug#$n: could not create its card for Tom" >&2; rc=1; continue; }
+          save "$f" --argjson k "$keys" --arg id "$gate" '.gate = $id | .gate_keys = $k | del(.gate_kind, .gate_round)'
+          hermes kanban comment "$gate" --author hermes-pr-watch "ASK TOM: $url needs you: $why.
+      I NEED: merge it, or comment on it and move this card to Ready for one more round.
+      IF NO ANSWER: nothing happens; it waits." >/dev/null || true
+          echo "$slug#$n: waiting for Tom on $gate: $why"
           continue
         fi
 
@@ -924,7 +1037,6 @@ let
         # half fixes with replies saying they were done, so pull requests got
         # worse with each round. The second card keeps the "Review follow-up"
         # title, which extra-work-budget's must-publish rule keys on.
-        head_sha=$(jq -r '.head.sha // empty' <<<"$pr")
         fix=$(card "Fix review comments: $slug#$n (round $round)" "$profile" "pr-$slug-$n-r$round-fix" --workspace "dir:$repo_path" --priority "$prio" "''${pin[@]}" <<EOF
       Review comments arrived on pull request $url, which card $origin_card opened from branch $branch in $repo_path (this card's workspace). Make the code changes they call for and commit them on $branch. A second card checks your work against the diff before anything is published, so don't publish and don't reply on the pull request.
 
@@ -950,7 +1062,11 @@ let
       $listing
       EOF
         ) || { rc=1; continue; }
-        save "$f" --argjson k "$keys" --arg fix "$fix" --arg id "$id" --argjson r "$round" '.handled += $k | .followups += [$fix, $id] | .rounds = $r'
+        save "$f" --argjson k "$keys" --arg fix "$fix" --arg id "$id" --argjson r "$round" --arg head "$head_sha" --argjson go "$go" \
+          '.handled += $k | .followups += [$fix, $id] | .rounds = $r | .round_head = $head | if $go then .gate_round = $r | .gate_keys = [] else . end'
+        if $go; then
+          hermes kanban comment "$gate" --author hermes-pr-watch "Round $round started: $fix fixes, $id checks, publishes and replies. This card is blocked again when they are done." >/dev/null || true
+        fi
         echo "$slug#$n: round $round, cards $fix (fix) then $id (check and publish)"
       done
 
@@ -1087,8 +1203,19 @@ in
       };
       maxRounds = lib.mkOption {
         type = lib.types.ints.positive;
+        default = 2;
+        description = ''
+          Automatic review rounds per pull request. Comments after that go to
+          one blocked card for the human, who comments on the pull request and
+          moves the card to Ready for each further round. With Copilot asked
+          again after each automatic round (`copilotReview.maxReviews`), two
+          rounds make three reviews.
+        '';
+      };
+      maxConflictRounds = lib.mkOption {
+        type = lib.types.ints.positive;
         default = 3;
-        description = "Follow-up cards per pull request, counted separately for review comments and for conflicts; after that, they go to a blocked card for the human.";
+        description = "Merge-conflict cards per pull request; after that, a blocked card for the human.";
       };
       retroAssignee = lib.mkOption {
         type = lib.types.nullOr lib.types.str;
@@ -1109,8 +1236,14 @@ in
       };
     };
     copilotReview = {
+      maxReviews = lib.mkOption {
+        type = lib.types.ints.positive;
+        default = 3;
+        description = "Ask for no further review once a pull request has had this many requests, the human's own included (each one is billed).";
+      };
       enable = lib.mkEnableOption ''
-        asking GitHub Copilot to review each pull request git_publish opens.
+        asking GitHub Copilot to review each pull request git_publish opens,
+        and again after each automatic review round that changed it.
         The request uses the repository owner's own token (`tokenSecret`),
         because GitHub silently ignores one from the App, and the owner's
         "request Copilot review" ruleset skips App-opened pull requests.

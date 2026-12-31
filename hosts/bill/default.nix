@@ -19,6 +19,7 @@
 ###############################################################################
 
 {
+  config,
   inputs,
   pkgs,
   lib,
@@ -67,6 +68,7 @@
     "hosts/common/optional/amdgpu_top.nix"
     "hosts/common/optional/nvtop.nix"
     "hosts/common/optional/llama-cpp.nix" # llama.cpp CLI tools (Vulkan)
+    "hosts/common/optional/services/model-trials.nix" # nightly trials of candidate models (options below)
     "hosts/common/optional/gufo.nix" # Gufo inference engine: the command, and Lemonade's gufo recipe
     "hosts/common/optional/llmfit.nix" # LLM fit estimates, told the real GPU limit
 
@@ -228,6 +230,27 @@
   # models while loaded.
   services.comfyui-rocm.enable = true;
   services.systemd-failure-alert.additional-services = [ "comfyui-rocm" ];
+
+  # Candidate models, tried at night with the GPU to themselves. Hermes asks
+  # for one over SSH (its account here writes the request). The comics batch on
+  # barliman notices that Lemonade is gone, keeps its work and goes on later;
+  # Hermes falls back to barliman's Inkling. A render is waited for.
+  services.model-trials = {
+    requesters = [
+      config.services.agent-target.user
+      configVars.username
+    ];
+    exclusiveUnits = [
+      "lemond"
+      "comfyui-rocm"
+    ];
+    readyCheck = ''
+      # A ComfyUI that isn't running renders nothing.
+      queue=$(curl -fsS --max-time 10 http://127.0.0.1:${toString configVars.networking.ports.tcp.comfyui}/queue) || exit 0
+      jq -e '(.queue_running | length) + (.queue_pending | length) == 0' <<<"$queue" >/dev/null
+    '';
+    maxModelGiB = 120;
+  };
 
   services.agent-target = {
     groups = [
