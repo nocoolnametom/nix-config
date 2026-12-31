@@ -155,6 +155,24 @@ let
     ) (builtins.attrNames hindsightProfiles)
   );
 
+  # Pebble scout: the weekly timer's script (the lab-run plan command). Reads
+  # the state dir, decides due/reviewed/capacity, and prints the 4-card plan in
+  # dry-run; otherwise creates at most one lab card "Start pebble-scout weekly
+  # run". Needs HERMES_HOME (the board). Both the user and the system timer run it.
+  pebbleScoutPlan = pkgs.writeShellApplication {
+    name = "pebble-scout-plan";
+    runtimeInputs = [
+      pkgs.bash
+      pkgs.coreutils
+      pkgs.gnugrep
+      pkgs.gnused
+      pkgs.gawk
+      pkgs.jq
+      config.services.hermes-agent.package
+    ];
+    text = builtins.readFile ../../../skills/pebble-scout/pebble-scout-plan;
+  };
+
   # true once Hermes runs as the system `hermes` service
   # (hosts/common/optional/services/hermes-system.nix). Everything below is
   # still declared here either way: that module copies these settings, files
@@ -380,6 +398,23 @@ in
     ./profiles/mail.nix
   ];
 
+  options.services.hermes-agent.pebbleScout = {
+    enable = lib.mkEnableOption "the weekly pebble-scout timer (default Monday 06:00 in America/New_York)";
+    schedule = lib.mkOption {
+      type = lib.types.str;
+      default = "Mon *-*-* 06:00:00 America/New_York";
+      description = "OnCalendar expression for the weekly pebble-scout trigger.";
+    };
+  };
+  # The command, exposed so hermes-system.nix can reuse it in system mode.
+  options.services.hermes-agent.pebbleScoutPlan = lib.mkOption {
+    type = lib.types.package;
+    internal = true;
+    readOnly = true;
+    default = pebbleScoutPlan;
+    description = "The pebble-scout-plan command, read by hermes-system.nix.";
+  };
+
   # Shared with the profile files.
   _module.args.hermes = {
     inherit
@@ -559,6 +594,35 @@ in
     # directory. (worker and researcher have Nix-owned configs that list them.)
     extraSkillDirs.default = [ config.services.hermes-build-team.skillsDir ];
   };
+
+  # The plan command on PATH for interactive use, in user mode; in system
+  # mode the same package runs through the system units below.
+  home.packages = lib.mkIf (!systemMode) [ pebbleScoutPlan ];
+
+  # The weekly pebble-scout timer: Monday 06:00 America/New_York by default,
+  # one Lab card at most per run. The command itself is idempotent — a second
+  # trigger finds the open start card and exits — so the timer is not the
+  # only line of defense.
+  systemd.user.services.hermes-pebble-scout =
+    lib.mkIf (!systemMode && config.services.hermes-agent.pebbleScout.enable)
+      {
+        Unit.Description = "Weekly pebble-scout: create at most one start card";
+        Service = {
+          Type = "oneshot";
+          Environment = [ "HERMES_HOME=${hermesHome}" ];
+          ExecStart = "${lib.getExe pebbleScoutPlan}";
+        };
+      };
+  systemd.user.timers.hermes-pebble-scout =
+    lib.mkIf (!systemMode && config.services.hermes-agent.pebbleScout.enable)
+      {
+        Unit.Description = "Weekly pebble-scout timer";
+        Timer = {
+          OnCalendar = config.services.hermes-agent.pebbleScout.schedule;
+          Persistent = true;
+        };
+        Install.WantedBy = [ "timers.target" ];
+      };
 
   # Only the gateway's bearer key is secret. The dashboard's Kanidm login is a
   # public OIDC client (authorization-code + PKCE), so there is deliberately no
@@ -1054,6 +1118,14 @@ in
       ../../../skills/nocoolnametom-deploy/SKILL.md;
     hermesHomeFiles."skills/media/youtube-content/scripts/fetch_transcript.py" =
       ../../../skills/youtube-content/scripts/fetch_transcript.py;
+
+    # Pebble scout: the lab profile's weekly pipeline for the pebble-vids kit
+    # (home/tdoggett/skills/pebble-scout/). The default profile loads it via
+    # the shared ~/.hermes/skills directory; the lab profile loads it through
+    # skills.external_dirs (profiles/lab.nix). Not read-only-by-the-lab:
+    # the lab's skill tools run inside the Hermes process, not over SSH.
+    hermesHomeFiles."skills/media/pebble-scout/SKILL.md" = ../../../skills/pebble-scout/SKILL.md;
+    hermesHomeFiles."skills/media/pebble-scout/RUNBOOK.md" = ../../../skills/pebble-scout/RUNBOOK.md;
 
     # Restyling images (an illustration as the photo it could have been) with
     # image-prompt-loop (hosts/common/optional/image-prompt-loop.nix), one

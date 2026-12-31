@@ -140,6 +140,15 @@ let
       hmUser.services.hermes-board-watch
     else
       null;
+  # The user's weekly pebble-scout timer (home/tdoggett/common/optional/hermes),
+  # run here as system units: same script, as the service user.
+  pebbleScout =
+    if hmUser.services ? hermes-agent && hmUser.services.hermes-agent.pebbleScout.enable then
+      hmUser.services.hermes-agent.pebbleScout
+    else
+      null;
+  pebbleScoutPlan =
+    if pebbleScout != null then hmUser.services.hermes-agent.pebbleScoutPlan else null;
   # The user's git_publish PR watch (hermes-git-publish.nix), run as a system unit.
   prWatch =
     let
@@ -882,6 +891,30 @@ in
         # hermes-board-watch.nix): same scripts, run as the service user
         # against the system gateway and board, with state and backups under
         # stateDir (persisted with it).
+        # Weekly pebble-scout (replace the user timer of the hermes module):
+        # one start card at most per run, as the service user.
+        systemd.services.hermes-pebble-scout = lib.mkIf (pebbleScout != null) {
+          description = "Weekly pebble-scout: create at most one start card";
+          environment = {
+            HOME = cfg.stateDir;
+            HERMES_HOME = hermesHome;
+          };
+          serviceConfig = {
+            Type = "oneshot";
+            User = user;
+            Group = group;
+            ExecStart = lib.getExe pebbleScoutPlan;
+            UMask = "0007";
+          };
+        };
+        systemd.timers.hermes-pebble-scout = lib.mkIf (pebbleScout != null) {
+          description = "Weekly pebble-scout timer";
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnCalendar = pebbleScout.schedule;
+            Persistent = true;
+          };
+        };
         systemd.services.hermes-board-watch = lib.mkIf (boardWatch != null) {
           description = "Hermes board watch: gateway liveness + board checks, alerting new findings once";
           environment = {
