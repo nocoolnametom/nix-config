@@ -13,6 +13,7 @@ let
     cardStaleTimeout
     lemonadeUrl
     hermesProjectsRoot
+    hermesHome
     limitedRepos
     agentWorkerKey
     inklingModel
@@ -61,7 +62,13 @@ in
           ];
           plugins.enabled = [ "git-publish" ];
           tools.tool_search.enabled = "off";
-          skills.external_dirs = [ config.services.hermes-build-team.skillsDir ];
+          skills.external_dirs = [
+            config.services.hermes-build-team.skillsDir
+            # Nix-owned skills in the shared ~/.hermes (e.g. the pebble-scout
+            # skill), exposed here so the lab profile loads them: skills in
+            # external_dirs are not on the lab's own discovery path.
+            "${hermesHome}/skills/media"
+          ];
           agent.local_stream_stale_timeout = cardStaleTimeout;
           agent.run_budget_seconds = 28800;
         };

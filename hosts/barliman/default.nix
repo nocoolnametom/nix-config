@@ -48,7 +48,7 @@ in
     "hosts/common/optional/gpg-agent.nix" # GPG-Agent with SSH support
     "hosts/common/optional/services/agent-worker.nix" # Low-privilege user for the coding agent's shell (PLAN.md)
     "hosts/common/optional/services/hermes-system.nix" # Hermes as a system service; off until services.hermes-system.enable
-    "hosts/common/optional/services/hermes-scouting-videos.nix" # Weekly cards for a Pebble scouting video (pebble-vids)
+    # "hosts/common/optional/services/hermes-scouting-videos.nix" # replaced by the weekly pebble-scout chain (hermes-system.nix); its outstanding cards count toward capacity until done/archived
     "hosts/common/optional/services/pebble-index-hermes-relay.nix" # Index 01 ring -> Hermes index01 webhook
     "hosts/common/optional/services/proton-bridge.nix" # Proton Mail Bridge on 127.0.0.1 for the Hermes mail profile
     "hosts/common/optional/services/hindsight.nix" # Local Hindsight memory server

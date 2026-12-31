@@ -140,6 +140,39 @@ let
       hmUser.services.hermes-board-watch
     else
       null;
+  # The user's weekly pebble-scout timer (home/tdoggett/common/optional/hermes),
+  # run here as system units: same script and schedule, as the service user.
+  # Keep the schedule identical to the hermes module's default.
+  pebbleScoutSchedule = "Mon *-*-* 06:00:00 America/New_York";
+  pebbleScoutPlan = pkgs.writeShellApplication {
+    name = "pebble-scout-plan";
+    runtimeInputs = [
+      pkgs.bash
+      pkgs.coreutils
+      pkgs.gnugrep
+      pkgs.gnused
+      pkgs.gawk
+      pkgs.jq
+      svc.package
+    ];
+    text = builtins.readFile ./../../../../home/tdoggett/skills/pebble-scout/pebble-scout-plan;
+  };
+  # Service-user dry-run entry point for the lab's SSH terminal (agent-worker):
+  # a world-executable wrapper that runs the planner as the hermes service
+  # user via sudo, restricted by the sudoers rule below to --dry-run forms.
+  # The non-dry path (card creation) stays with the system timer alone.
+  pebbleScoutPlanLab = pkgs.writeShellApplication {
+    name = "pebble-scout-plan";
+    runtimeInputs = [ ];
+    text = ''
+      if [ "$#" -eq 0 ] || [ "$1" != "--dry-run" ]; then
+        echo "pebble-scout-plan: only the dry-run is exposed to the lab (no card creation)" >&2
+        exit 2
+      fi
+      shift
+      exec /run/wrappers/bin/sudo -u ${user} /etc/pebble-scout-plan-real "$@"
+    '';
+  };
   # The user's git_publish PR watch (hermes-git-publish.nix), run as a system unit.
   prWatch =
     let
@@ -882,6 +915,30 @@ in
         # hermes-board-watch.nix): same scripts, run as the service user
         # against the system gateway and board, with state and backups under
         # stateDir (persisted with it).
+        # Weekly pebble-scout (replace the user timer of the hermes module):
+        # one start card at most per run, as the service user.
+        systemd.services.hermes-pebble-scout = {
+          description = "Weekly pebble-scout: create at most one start card";
+          environment = {
+            HOME = cfg.stateDir;
+            HERMES_HOME = hermesHome;
+          };
+          serviceConfig = {
+            Type = "oneshot";
+            User = user;
+            Group = group;
+            ExecStart = lib.getExe pebbleScoutPlan;
+            UMask = "0007";
+          };
+        };
+        systemd.timers.hermes-pebble-scout = {
+          description = "Weekly pebble-scout timer";
+          wantedBy = [ "timers.target" ];
+          timerConfig = {
+            OnCalendar = pebbleScoutSchedule;
+            Persistent = true;
+          };
+        };
         systemd.services.hermes-board-watch = lib.mkIf (boardWatch != null) {
           description = "Hermes board watch: gateway liveness + board checks, alerting new findings once";
           environment = {
@@ -1036,6 +1093,37 @@ in
           };
         };
 
+        # Fixed-path real planner: the wrapper above forwards --dry-run here
+        # via sudo, so sudoers can match a stable path. Root-only: nobody but
+        # sudo's granted invocation reaches it.
+        environment.etc."pebble-scout-plan-real" = {
+          text = ''
+            #!/usr/bin/env bash
+            HOME=${cfg.stateDir}
+            HERMES_HOME=${hermesHome}
+            exec ${lib.getExe pebbleScoutPlan} --dry-run "$@"
+          '';
+          mode = "0750";
+          user = "root";
+          group = "${group}";
+        };
+        # Lab (agent-worker) runs only this dry-run, as the service user.
+        security.sudo.extraRules = lib.optional hasWorker {
+          users = [ worker.user ];
+          # The fixed script always forces --dry-run; only the wrapper's
+          # arg check and sudoers gate this path.
+          commands = [
+            {
+              command = "/etc/pebble-scout-plan-real";
+              options = [ "NOPASSWD" ];
+            }
+            {
+              command = "/etc/pebble-scout-plan-real *";
+              options = [ "NOPASSWD" ];
+            }
+          ];
+          runAs = user;
+        };
         environment.systemPackages = [
           migrate
           cli
@@ -1043,6 +1131,8 @@ in
           # Read-only journal evidence tool (bill/smeagol only), on the
           # service's system PATH for the board/triage workers.
           pkgs.journal-evidence
+          # The lab's dry-run entry point (see the pebble-scout notes above).
+          pebbleScoutPlanLab
         ]
         ++ lib.optional (cfg.github.appId != null) githubToken;
       }

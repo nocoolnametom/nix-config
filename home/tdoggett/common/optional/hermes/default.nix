@@ -155,6 +155,27 @@ let
     ) (builtins.attrNames hindsightProfiles)
   );
 
+  # Pebble scout: the weekly timer's script (the lab-run plan command). Reads
+  # the state dir, decides due/reviewed/capacity, and prints the 4-card plan in
+  # dry-run; otherwise creates at most one lab card "Start pebble-scout weekly
+  # run". Needs HERMES_HOME (the board). Both the user and the system timer run it.
+  # Monday 06:00 in America/New_York; kept here and in hermes-system.nix (same
+  # default) so the user and system timers fire on the same window.
+  pebbleScoutSchedule = "Mon *-*-* 06:00:00 America/New_York";
+  pebbleScoutPlan = pkgs.writeShellApplication {
+    name = "pebble-scout-plan";
+    runtimeInputs = [
+      pkgs.bash
+      pkgs.coreutils
+      pkgs.gnugrep
+      pkgs.gnused
+      pkgs.gawk
+      pkgs.jq
+      config.services.hermes-agent.package
+    ];
+    text = builtins.readFile ../../../skills/pebble-scout/pebble-scout-plan;
+  };
+
   # true once Hermes runs as the system `hermes` service
   # (hosts/common/optional/services/hermes-system.nix). Everything below is
   # still declared here either way: that module copies these settings, files
@@ -558,6 +579,25 @@ in
     # reached it. Read-only: its own new skills still go to its own skills
     # directory. (worker and researcher have Nix-owned configs that list them.)
     extraSkillDirs.default = [ config.services.hermes-build-team.skillsDir ];
+  };
+
+  # The plan command on PATH for interactive use, in user mode; in system
+  # mode the same package runs through the system units below, and lab (the
+  # agent-worker SSH terminal) reaches only its dry-run through the system
+  # service's sudo-wrapped entry point, not the PATH binary.
+  home.packages = lib.mkIf (!systemMode) [ pebbleScoutPlan ];
+
+  # The weekly pebble-scout timer: Monday 06:00 America/New_York by default,
+  # one Lab card at most per run. The command itself is idempotent — a second
+  # trigger finds the open start card and exits — so the timer is not the
+  # only line of defense.
+  systemd.user.timers.hermes-pebble-scout = lib.mkIf (!systemMode) {
+    Unit.Description = "Weekly pebble-scout timer";
+    Timer = {
+      OnCalendar = pebbleScoutSchedule;
+      Persistent = true;
+    };
+    Install.WantedBy = [ "timers.target" ];
   };
 
   # Only the gateway's bearer key is secret. The dashboard's Kanidm login is a
@@ -1055,6 +1095,14 @@ in
     hermesHomeFiles."skills/media/youtube-content/scripts/fetch_transcript.py" =
       ../../../skills/youtube-content/scripts/fetch_transcript.py;
 
+    # Pebble scout: the lab profile's weekly pipeline for the pebble-vids kit
+    # (home/tdoggett/skills/pebble-scout/). The default profile loads it via
+    # the shared ~/.hermes/skills directory; the lab profile loads it through
+    # skills.external_dirs (profiles/lab.nix). Not read-only-by-the-lab:
+    # the lab's skill tools run inside the Hermes process, not over SSH.
+    hermesHomeFiles."skills/media/pebble-scout/SKILL.md" = ../../../skills/pebble-scout/SKILL.md;
+    hermesHomeFiles."skills/media/pebble-scout/RUNBOOK.md" = ../../../skills/pebble-scout/RUNBOOK.md;
+
     # Restyling images (an illustration as the photo it could have been) with
     # image-prompt-loop (hosts/common/optional/image-prompt-loop.nix), one
     # sub-agent per image for a folder. Only where the host shares a jobs
@@ -1233,6 +1281,11 @@ in
         "TMUX_TMPDIR=/run/user/1000"
       ]
     );
+    hermes-pebble-scout.Service = {
+      Type = "oneshot";
+      Environment = [ "HERMES_HOME=${hermesHome}" ];
+      ExecStart = "${lib.getExe pebbleScoutPlan}";
+    };
   };
 
   # Interactive shells use the same tmux socket as the Hermes units (which set
