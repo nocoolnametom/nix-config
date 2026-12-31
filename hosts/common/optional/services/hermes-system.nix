@@ -165,7 +165,7 @@ let
     name = "pebble-scout-plan";
     runtimeInputs = [ ];
     text = ''
-      if [ "$1" != "--dry-run" ]; then
+      if [ "$#" -eq 0 ] || [ "$1" != "--dry-run" ]; then
         echo "pebble-scout-plan: only the dry-run is exposed to the lab (no card creation)" >&2
         exit 2
       fi
