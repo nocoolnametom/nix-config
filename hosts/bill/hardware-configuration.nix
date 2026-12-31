@@ -30,6 +30,9 @@
   boot.initrd.luks.devices."cryptroot".device =
     "/dev/disk/by-uuid/e2475f9f-ae3c-4c4f-aef2-f8db54a08339";
   boot.initrd.luks.devices."cryptroot".allowDiscards = true;
+  boot.initrd.luks.devices."cryptdata".device =
+    "/dev/disk/by-uuid/c957e2fa-934c-4afc-a4dc-4177355f5825";
+  boot.initrd.luks.devices."cryptdata".allowDiscards = true;
 
   fileSystems."/" = {
     device = "/dev/mapper/cryptroot";

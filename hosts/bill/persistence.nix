@@ -33,7 +33,11 @@
     description = "Restore Bill's root from the blank snapshot";
     wantedBy = [ "initrd.target" ];
     requiredBy = [ "sysroot.mount" ];
-    after = [ "systemd-cryptsetup@cryptroot.service" ];
+    # The pool spans both drives: mounting it needs both unlocked and scanned.
+    after = [
+      "systemd-cryptsetup@cryptroot.service"
+      "systemd-cryptsetup@cryptdata.service"
+    ];
     before = [ "sysroot.mount" ];
     unitConfig.DefaultDependencies = "no";
     serviceConfig = {
@@ -52,6 +56,7 @@
 
       pool=/run/bill-root-rollback
       mkdir -p "$pool"
+      btrfs device scan
       mount -o subvolid=5 /dev/mapper/cryptroot "$pool"
       trap 'umount "$pool"; rmdir "$pool"' EXIT
 
