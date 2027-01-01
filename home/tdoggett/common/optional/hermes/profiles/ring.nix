@@ -72,6 +72,14 @@ in
           }
         );
 
+    hermesHomeFiles."profiles/ring/profile.yaml" =
+      (pkgs.formats.yaml { }).generate "hermes-ring-profile.yaml"
+        {
+          display_name = "Iris the Index Responder"; # only a label: everything else uses "ring"
+          description = "Answers the owner's Index 01 ring requests. Has no shell, files or board: never assign it a card.";
+          description_auto = false;
+        };
+
     hermesHomeFiles."profiles/ring/SOUL.md" = builtins.readFile inputs.private-ai-sources.souls.ring;
   };
 }

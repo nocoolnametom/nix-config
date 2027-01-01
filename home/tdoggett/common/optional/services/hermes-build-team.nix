@@ -775,22 +775,27 @@ let
 
   roles = {
     lead = {
+      displayName = "Lena the Lead";
       description = "Build lead: turns a brief into a plan and part cards for builders, then assembles the parts and hands the build to QA.";
       soul = leadSoul;
     };
     tester = {
+      displayName = "Tess the Tester";
       description = "Tester: writes a build's acceptance tests (tests/run.sh) from its brief and plan before the parts are built, and adds tests for bugs QA found that they missed.";
       soul = testerSoul;
     };
     builder = {
+      displayName = "Bianca the Builder";
       description = "Builder: implements one part of a web/game/animation build from a lead's card, checks it against the tests and in headless Chromium, requests QA review.";
       soul = builderSoul;
     };
     qa = {
+      displayName = "Quinn the QA Checker";
       description = "QA reviewer: runs the tests and checks builder and integration cards in headless Chromium at desktop, high-DPI and phone sizes; passes them or sends them back with a concrete list.";
       soul = qaSoul;
     };
     retro = {
+      displayName = "Greta the Retro Writer";
       description = "Retrospective: after each finished project and once a week, reviews the cards for wasted time, improves the team's shared skills, and proposes changes to the team's setup.";
       soul = retroSoul;
     };
@@ -1116,6 +1121,8 @@ in
         # Kanban's decompose/assignees read the profile description.
         "profiles/${name}/profile.yaml" = yaml.generate "hermes-${name}-profile.yaml" {
           inherit (role) description;
+          # Only a label: cards, folders and logins use the profile's own name.
+          display_name = role.displayName;
           description_auto = false;
         };
       }) roles

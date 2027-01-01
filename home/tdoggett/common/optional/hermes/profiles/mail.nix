@@ -99,6 +99,14 @@ in
       }
     );
 
+    hermesHomeFiles."profiles/mail/profile.yaml" = lib.mkIf mailEnabled (
+      (pkgs.formats.yaml { }).generate "hermes-mail-profile.yaml" {
+        display_name = "Molly the Mail Sorter"; # only a label: everything else uses "mail"
+        description = "The owner's inbox assistant, for chat. Has no shell, files or board: never assign it a card.";
+        description_auto = false;
+      }
+    );
+
     hermesHomeFiles."profiles/mail/SOUL.md" = lib.mkIf mailEnabled (
       builtins.replaceStrings [ "@mailTopic@" ] [ mailTopic ] (
         builtins.readFile inputs.private-ai-sources.souls.mail

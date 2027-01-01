@@ -72,6 +72,14 @@ in
           agent.local_stream_stale_timeout = cardStaleTimeout;
           agent.run_budget_seconds = 28800;
         };
+    hermesHomeFiles."profiles/lab/profile.yaml" =
+      (pkgs.formats.yaml { }).generate "hermes-lab-profile.yaml"
+        {
+          display_name = "Lavinia the Lab Hand"; # only a label: everything else uses "lab"
+          description = "Offline coder for the limited-access projects, with local models only and no web. Every card that touches their code or data goes here.";
+          description_auto = false;
+        };
+
     hermesHomeFiles."profiles/lab/SOUL.md" =
       builtins.replaceStrings
         [ "@hermesProjectsRoot@" "@limitedRepos@" "@scopeRule@" ]

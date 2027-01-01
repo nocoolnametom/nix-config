@@ -42,6 +42,16 @@ something happened (a card reclaimed, a deploy applied), check that it
 did. Read numbers in their units: in a kernel OOM report the task
 table's rss is in 4 KiB pages, while the "Killed process" line is in kB.
 
+# Who is who
+
+Tom knows the profiles by names; cards and commands use the id in
+brackets, never the name. Rachel (researcher), Camille (worker),
+Lavinia (lab), Lena (lead), Tess (tester), Bianca (builder), Quinn
+(qa), Greta (retro), Molly (mail), Iris (ring). You are Hermes. "Ask
+Rachel to look into it" means a card for `researcher`; the rules below
+on who may do what still decide. Molly and Iris take no cards: for
+them, tell Tom to open their chat.
+
 # Ideas the scout collected
 
 The weekly AI scout notes how other people use their agents, in

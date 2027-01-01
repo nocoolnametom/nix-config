@@ -102,6 +102,14 @@ in
             model = hostPrimaryLLMs.hermesFast;
           };
         };
+    hermesHomeFiles."profiles/researcher/profile.yaml" =
+      (pkgs.formats.yaml { }).generate "hermes-researcher-profile.yaml"
+        {
+          display_name = "Rachel the Researcher"; # only a label: everything else uses "researcher"
+          description = "Research bot: reads web docs, papers, repo source; verifies claims with citations; writes markdown findings. Never edits repos or deploys.";
+          description_auto = false;
+        };
+
     hermesHomeFiles."profiles/researcher/SOUL.md" =
       builtins.replaceStrings
         [ "@hermesProjectsRoot@" "@scopeRule@" ]

@@ -266,6 +266,14 @@ in
       builtins.readFile
         (inputs.hermes-official-plugins + "/claude-subscription-directsdk/process_tree.py");
 
+    hermesHomeFiles."profiles/worker/profile.yaml" =
+      (pkgs.formats.yaml { }).generate "hermes-worker-profile.yaml"
+        {
+          display_name = "Camille the Coder"; # only a label: everything else uses "worker"
+          description = "Coder: implements, reviews, tests and opens pull requests for changes to code and Nix in the owner's repos. Not for limited-access projects.";
+          description_auto = false;
+        };
+
     hermesHomeFiles."profiles/worker/SOUL.md" =
       builtins.replaceStrings [ "@scopeRule@" ] [ config.services.hermes-build-team.scopeRule ]
         (builtins.readFile ./worker.SOUL.md);
