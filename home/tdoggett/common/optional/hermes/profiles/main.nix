@@ -14,8 +14,58 @@ let
     hermesProjectsRoot
     limitedRepos
     ;
+
+  # Other people's plugins, pinned to a commit that was read before it went in:
+  # they run inside Hermes, so read the diff before moving a pin.
+  # hermes-memory-ui: a "Memory" tab in the dashboard with what Hindsight holds.
+  memoryUiSource = pkgs.fetchFromGitHub {
+    owner = "xraysight";
+    repo = "hermes-memory-ui";
+    rev = "e2e66b72900eb224f34ea8628f0c624444db81e8"; # 0.9.0
+    hash = "sha256-/ILzQTw7VxZXIrzGQYH5XhzLELPOQB8reNVF0gFRAl8=";
+  };
+  # inbox: `hermes inbox` and /inbox list what is stuck, running or undelivered.
+  labsPluginsSource = pkgs.fetchFromGitHub {
+    owner = "NousResearch";
+    repo = "hermes-labs-plugins";
+    rev = "114e41d364297704c6da20bb7ca611fed70fe5d2"; # inbox 0.1.1
+    hash = "sha256-RnG7c2wSN5dEICnhjN3AijwzJlgV1rJpWNCUrU0KJS4=";
+  };
+  # One hermesHomeFiles entry for each file. They are copied, not linked: the
+  # dashboard refuses plugin files that resolve to outside the plugin's folder.
+  pluginFiles =
+    name: source: files:
+    lib.listToAttrs (
+      map (
+        file:
+        lib.nameValuePair "plugins/${name}/${file}" (
+          pkgs.runCommand "${name}-${baseNameOf file}" { } "cp ${source}/${file} $out"
+        )
+      ) files
+    );
 in
 {
+  imports = [
+    {
+      services.hermes-agent.hermesHomeFiles =
+        pluginFiles "hermes-memory-ui" memoryUiSource [
+          "__init__.py"
+          "plugin.yaml"
+          "dashboard/manifest.json"
+          "dashboard/plugin_api.py"
+          "dashboard/dist/index.js"
+          "dashboard/dist/style.css"
+        ]
+        // pluginFiles "inbox" "${labsPluginsSource}/inbox" [
+          "__init__.py"
+          "plugin.yaml"
+          "cli.py"
+          "collectors.py"
+          "report.py"
+        ];
+    }
+  ];
+
   services.hermes-agent = {
     # The main profile: Tom's homelab assistant and the foreman between him
     # and the build team. The first paragraph is upstream's default SOUL.

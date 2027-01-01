@@ -55,6 +55,7 @@ in
     "hosts/common/optional/services/pebble-index-hermes-relay.nix" # Index 01 ring -> Hermes index01 webhook
     "hosts/common/optional/services/proton-bridge.nix" # Proton Mail Bridge on 127.0.0.1 for the Hermes mail profile
     "hosts/common/optional/services/hindsight.nix" # Local Hindsight memory server
+    "hosts/common/optional/services/hindsight-backup.nix" # Its database, nightly to feanor
     "hosts/common/optional/services/comin.nix" # follows this repo's main branch from GitHub and switches to it
     "hosts/common/optional/services/openssh.nix"
     "hosts/common/optional/services/lemonade.nix" # Lemonade wiring: catalog, keys, snapshots

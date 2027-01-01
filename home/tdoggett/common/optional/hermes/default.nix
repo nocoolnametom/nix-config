@@ -251,8 +251,10 @@ let
   billContextLength = 131072;
   # The window each Hermes profile is told for barliman's Inkling-2-Mini-GGUF-hermes
   # (the "hermes"/"hermesFast" role). Its my-sd-models entry serves four
-  # requests at once from one shared cache (--kv-unified) of four times this,
-  # so four sessions at this window fit together. Keep the two in step.
+  # requests at once from one shared cache (--kv-unified) of twice this, and
+  # Hermes compresses a session at half its window, so four sessions fit
+  # together. Keep the two in step. The main profile gets it through
+  # settings.providers below.
   inklingContextLength = 131072;
 
   # barliman's pinned Inkling (the "hermes" role) as a profile model. The
@@ -602,6 +604,9 @@ in
       "next-prompt"
       "herald-push"
       "ask-profile"
+      # Both read-only, on trial since 2027-01-01 (profiles/main.nix).
+      "hermes-memory-ui"
+      "inbox"
     ];
     # The build-team roles load the team skills (hermes-build-team.nix), but
     # the main profile did not, so the conventions the team writes there never
@@ -859,6 +864,12 @@ in
       lemonade-local = {
         api = lemonadeUrl;
         key_env = "LEMONADE_API_KEY";
+        # Lemonade reports the whole shared cache as this model's window, so
+        # without this one long chat could fill it and every request running
+        # at that moment failed with "Context size has been exceeded"
+        # (2027-01-01, a chat of 175K). Other models keep the window Lemonade
+        # reports for them.
+        models.${hostPrimaryLLMs.hermesFast}.context_length = inklingContextLength;
       };
       # bill's models are in lemonade-local's list as bill.<model>; there is
       # no separate bill provider any more. (These settings are merged into

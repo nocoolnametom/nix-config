@@ -33,6 +33,15 @@ let
   cli = lib.findFirst (
     p: (p.name or "") == "hermes"
   ) (throw "Hermes CLI wrapper missing") osConfig.environment.systemPackages;
+  lemonade = osConfig.hardware.amd-npu.lemonade;
+  hindsightEnv = osConfig.services.hindsight.extraEnvironment;
+  planningModel = hindsightEnv.HINDSIGHT_API_LLM_MODEL;
+  rerankerModel = hindsightEnv.HINDSIGHT_API_RERANKER_COHERE_MODEL;
+  recipeName =
+    id: if lib.hasPrefix "user." id || lib.hasPrefix "builtin." id then id else "builtin.${id}";
+  planningCtx =
+    lemonade.recipeOptions.${recipeName planningModel}.ctx_size
+    or lemonade.customModels.${lib.removePrefix "user." planningModel}.recipe_options.ctx_size;
 in
 assert cfg.settings.memory.provider == "hindsight";
 assert lib.all (
@@ -43,9 +52,11 @@ assert lib.all (
     && name != "profiles/${profile}/hindsight/config.json"
   ) (builtins.attrNames cfg.hermesHomeFiles)
 ) otherProfiles;
-assert
-  osConfig.hardware.amd-npu.lemonade.recipeOptions."builtin.${osConfig.services.hindsight.extraEnvironment.HINDSIGHT_API_LLM_MODEL}".ctx_size
-  >= 32768;
+# The planning model has room for consolidation prompts, whether the context is
+# set by hindsight.nix (a built-in model) or by the model's own catalog entry.
+assert planningCtx >= 32768;
+# One long memory must not fail a whole recall (llama-server's default is 512).
+assert lib.hasInfix "-ub 8192" lemonade.recipeOptions.${recipeName rerankerModel}.llamacpp_args;
 assert lib.all
   (
     file:
@@ -66,7 +77,9 @@ pkgs.runCommand "hermes-hindsight-check" { } ''
   cp -r ${tree}/. "$HERMES_HOME/"
   chmod -R u+w "$HERMES_HOME"
   printf 'memory:\n  provider: hindsight\n' > "$HERMES_HOME/config.yaml"
-  grep -F '${package}/bin/hermes' ${cli}/bin/hermes
+  # The command starts Hermes through a small script that sets the umask.
+  launcher=$(grep -oE '/nix/store/[^ ]+-hermes-umask' ${cli}/bin/hermes | head -n 1)
+  grep -F '${package}/bin/hermes' "$launcher"
 
   ${package.hermesVenv}/bin/python - <<'PY'
   import json
