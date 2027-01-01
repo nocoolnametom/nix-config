@@ -32,7 +32,11 @@
 #  killed). The units stay enabled, so a reboot brings them back too. A trial
 #  leaves the queue when it starts, so one that takes the host down is not
 #  tried again. If one of the units comes back during a trial (a deploy), the
-#  trial ends itself.
+#  trial ends itself and is queued once more.
+#
+#  The agent in a trial has a shell, so the trial may write only what it must:
+#  the queue, the status files and the results (finished ones are made
+#  read-only). It can't touch the requests or the downloaded models.
 #
 #  By hand: `systemctl start model-trials` (stops the units now), `systemctl
 #  stop model-trials` (puts them back).
@@ -81,7 +85,14 @@ let
       floor_gib = cfg.floorMemoryGiB;
       exclusive_units = units;
       cgroups = "/sys/fs/cgroup/system.slice";
-      tasks = "${../../../../pkgs/model-trial/tasks}";
+      tasks = "${pkgs.model-trial.tasks}";
+      # Results compare only when all of these are the same.
+      versions = {
+        lemonade = lib.head (lib.splitString " " lemond.serviceConfig.ExecStart);
+        settings = lemond.environment.LEMONADE_DEFAULTS_PATH;
+        hermes = "${cfg.hermesPackage}";
+        suite = "${pkgs.model-trial.tasks}";
+      };
       speed_runs = 3;
       speed_lines = 400; # about 8K tokens
       task_runs = 3;
@@ -91,16 +102,22 @@ let
 
   # Root's part before a trial: is there one, may it start, and make room.
   # Exit 1 means "not tonight", which systemd counts as skipped, not failed.
-  # `stopped` lists what to start again, written before anything stops.
+  # `stopped` lists what to start again, written before anything stops. It
+  # exists from the first `readyCheck` on, so `afterwards` also runs when the
+  # wait was in vain, and it keeps a unit an earlier night could not start.
   stopped = "/run/model-trials-stopped";
   takeOver = pkgs.writeShellApplication {
     name = "model-trials-take-over";
-    runtimeInputs = [ pkgs.coreutils ];
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.gnugrep
+    ];
     text = ''
       ${tool} --config ${configFile} pending || { echo "no trial is queued"; exit 1; }
       ready() {
         ${lib.getExe readyCheck}
       }
+      touch ${stopped}
       deadline=$((SECONDS + ${toString (cfg.waitMinutes * 60)}))
       until ready; do
         if [ "$SECONDS" -ge "$deadline" ]; then
@@ -109,9 +126,8 @@ let
         fi
         sleep 30
       done
-      : >${stopped}
       for unit in ${lib.escapeShellArgs units}; do
-        if ${systemctl} is-active --quiet "$unit"; then
+        if ${systemctl} is-active --quiet "$unit" && ! grep -qxF "$unit" ${stopped}; then
           echo "$unit" >>${stopped}
         fi
       done
@@ -177,8 +193,9 @@ let
       "-/run/secrets"
       "-/run/secrets.d"
     ];
-    ReadWritePaths = [ cfg.root ];
   };
+  # Each unit writes only its own part of `root`.
+  writes = dirs: { ReadWritePaths = map (d: "${cfg.root}/${d}") dirs; };
 in
 {
   options.services.model-trials = {
@@ -209,7 +226,7 @@ in
     afterwards = lib.mkOption {
       type = lib.types.lines;
       default = "";
-      description = "Shell commands run as root after a trial, once `exclusiveUnits` are back. For undoing what `readyCheck` did.";
+      description = "Shell commands run as root once `readyCheck` has run, whether or not a trial followed, after `exclusiveUnits` are back. For undoing what `readyCheck` did.";
     };
     startAt = lib.mkOption {
       type = lib.types.str;
@@ -295,26 +312,37 @@ in
         HF_HUB_DOWNLOAD_TIMEOUT = "300";
         HF_HUB_DISABLE_UPDATE_CHECK = "1";
       };
-      serviceConfig = sandbox // {
-        Type = "oneshot";
-        ExecStart = "${tool} --config ${configFile} fetch";
-        TimeoutStartSec = "6h";
-        PrivateDevices = true;
-        # Behind everything else that uses the disk and the line.
-        Nice = 19;
-        IOSchedulingClass = "idle";
-      };
+      serviceConfig =
+        sandbox
+        // writes [
+          "requests"
+          "queue"
+          "status"
+          "models"
+        ]
+        // {
+          Type = "oneshot";
+          ExecStart = "${tool} --config ${configFile} fetch";
+          TimeoutStartSec = "6h";
+          PrivateDevices = true;
+          # Behind everything else that uses the disk and the line.
+          Nice = 19;
+          IOSchedulingClass = "idle";
+        };
     };
 
     systemd.services.model-trial-expire = {
       description = "Delete old model trial files";
       startAt = "daily";
-      serviceConfig = sandbox // {
-        Type = "oneshot";
-        ExecStart = "${tool} --config ${configFile} expire";
-        PrivateDevices = true;
-        PrivateNetwork = true;
-      };
+      serviceConfig =
+        sandbox
+        // writes [ "models" ]
+        // {
+          Type = "oneshot";
+          ExecStart = "${tool} --config ${configFile} expire";
+          PrivateDevices = true;
+          PrivateNetwork = true;
+        };
     };
 
     systemd.timers.model-trials = {
@@ -345,26 +373,34 @@ in
         // {
           HOME = "/tmp";
         };
-      serviceConfig = sandbox // {
-        Type = "exec";
-        # "+": as root and outside the sandbox.
-        ExecCondition = "+${lib.getExe takeOver}";
-        ExecStart = "${tool} --config ${configFile} run";
-        ExecStopPost = "+${lib.getExe putBack}";
-        TimeoutStartSec = "${toString (cfg.waitMinutes + 15)}min";
-        RuntimeMaxSec = "${toString (cfg.runMinutes + 5)}min";
-        TimeoutStopSec = "10min";
-        # Its own loopback and nothing else, so the trial's server is
-        # unreachable from outside and the agent can't reach anything.
-        PrivateNetwork = true;
-        DevicePolicy = "closed";
-        # Vulkan, and ROCm for Gufo.
-        DeviceAllow = [
-          "char-drm rw"
-          "char-kfd rw"
-        ];
-        inherit (lemond.serviceConfig) LimitMEMLOCK;
-      };
+      serviceConfig =
+        sandbox
+        // writes [
+          "queue"
+          "status"
+          "results"
+        ]
+        // {
+          InaccessiblePaths = sandbox.InaccessiblePaths ++ [ "${cfg.root}/requests" ];
+          Type = "exec";
+          # "+": as root and outside the sandbox.
+          ExecCondition = "+${lib.getExe takeOver}";
+          ExecStart = "${tool} --config ${configFile} run";
+          ExecStopPost = "+${lib.getExe putBack}";
+          TimeoutStartSec = "${toString (cfg.waitMinutes + 15)}min";
+          RuntimeMaxSec = "${toString (cfg.runMinutes + 5)}min";
+          TimeoutStopSec = "10min";
+          # Its own loopback and nothing else, so the trial's server is
+          # unreachable from outside and the agent can't reach anything.
+          PrivateNetwork = true;
+          DevicePolicy = "closed";
+          # Vulkan, and ROCm for Gufo.
+          DeviceAllow = [
+            "char-drm rw"
+            "char-kfd rw"
+          ];
+          inherit (lemond.serviceConfig) LimitMEMLOCK;
+        };
     };
 
     services.systemd-failure-alert.additional-services = [

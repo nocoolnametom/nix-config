@@ -16,7 +16,9 @@
 #   - read the normal user's home (~/.ssh, ~/.hermes, repos): those are 0700
 #   - read group-shared data: it is in no extra groups (not wheel = no sudo,
 #     not users, not docker = not root via the socket). The one exception,
-#     with vmTests.enable, is kvm: it may run VMs, which doesn't make it root
+#     with vmTests.enable, is kvm: it may run VMs, which doesn't make it root.
+#     Another module may add it to a group of its own that shares one folder
+#     (model-trials: to write trial requests and read their results)
 #   - decrypt secrets: it holds no sops/age key
 #   - push to GitHub: it is given no credentials there (it clones the public
 #     repo over https)

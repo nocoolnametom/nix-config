@@ -332,7 +332,8 @@ in
   # Candidate models small enough for this host, tried at night. The real Hermes
   # has no model while one runs (this Lemonade also relays bill's), so the board
   # is paused and its running cards finish first. The pause ends by itself if
-  # nothing lifts it; one somebody else set is left alone.
+  # nothing lifts it (it outlasts the wait and the trial); one somebody else set
+  # is left alone.
   services.model-trials = {
     requesters = [
       config.services.agent-worker.user
@@ -344,7 +345,9 @@ in
     ];
     readyCheck = ''
       export PATH="/run/current-system/sw/bin:$PATH"
-      hermes-board-pause --active >/dev/null || hermes-board-pause 170m "model trial" >/dev/null
+      hermes-board-pause --active >/dev/null || hermes-board-pause ${
+        toString (with config.services.model-trials; waitMinutes + runMinutes + 20)
+      }m "model trial" >/dev/null
       [ "$(hermes-cards-running)" = 0 ]
     '';
     afterwards = ''

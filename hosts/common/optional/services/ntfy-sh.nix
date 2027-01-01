@@ -86,6 +86,9 @@ in
   services.ntfy-sh.settings.listen-http = "127.0.0.1:${builtins.toString configVars.networking.ports.tcp.ntfy}";
   services.ntfy-sh.settings.base-url = "https://${configVars.networking.subdomains.ntfy}.${configVars.homeDomain}";
   services.ntfy-sh.settings.behind-proxy = true;
+  # A line to every idle subscriber this often. The default, 45s, is 5s short
+  # of the 50s after which the HAProxy in front drops a silent connection.
+  services.ntfy-sh.settings.keepalive-interval = "30s";
   # When auth-file is present (set automatically by the NixOS module), ntfy denies
   # anonymous access by default. Explicit read-write allows unauthenticated fallback
   # while still enforcing credentials when provided.

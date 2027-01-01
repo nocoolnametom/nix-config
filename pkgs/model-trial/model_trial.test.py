@@ -1,6 +1,6 @@
 """Offline tests for model_trial.py, with fake `hf`, `lemond` and `hermes`.
 
-Run: nix shell nixpkgs#python3 nixpkgs#bash nixpkgs#util-linux -c python3 pkgs/model-trial/test_model_trial.py
+Run: nix shell nixpkgs#python3 nixpkgs#bash nixpkgs#util-linux -c python3 pkgs/model-trial/model_trial.test.py
 """
 
 import importlib.util
@@ -88,6 +88,8 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir)
+        # Finished results are read-only.
+        self.addCleanup(lambda: [d.chmod(0o755) for d in self.dir.rglob("*") if d.is_dir() and not d.is_symlink()])
         bin_dir = self.dir / "bin"
         bin_dir.mkdir()
         for name, text in {"lemond": LEMOND, "hermes": HERMES,
@@ -116,7 +118,7 @@ class Base(unittest.TestCase):
             "engines": ["llamacpp", "gufo"], "lemond": str(bin_dir / "lemond"),
             "lemonade_settings": str(self.dir / "settings.json"), "max_model_gib": 1, "min_free_gib": 0, "keep_days": 14,
             "run_minutes": 2, "reserve_gib": 0, "floor_gib": 0, "exclusive_units": ["engine.service"],
-            "cgroups": str(self.dir / "cgroups"), "tasks": str(HERE / "tasks"),
+            "cgroups": str(self.dir / "cgroups"), "tasks": str(HERE / "tasks"), "versions": {"suite": "test"},
             "speed_runs": 3, "speed_lines": 5, "task_runs": 1, "task_minutes": 1}
         self.trials = mt.Trials(self.config)
         self.trials.requests.mkdir(parents=True)
@@ -147,12 +149,20 @@ class Requests(Base):
         for change in (main(revision="main"), main(files=["model.pkl"]), main(files=["../x.gguf"]),
                        main(files=["--x.gguf"]), main(repo="../../etc"), main(files=["Other.gguf"]), main(command="x"),
                        {"command": "x"}, {"context": 4096}, {"args": {"--host": "0.0.0.0"}},
-                       {"args": {"--temp": "1 --lora /etc/passwd"}}, {"args": {"--sessions": "2"}}, {"labels": ["a b"]},
+                       {"args": {"--temp": "1 --lora /etc/passwd"}}, {"args": {"--override-tensor": "a b=CPU"}},
+                       {"args": {"--override-tensor": "blk\\.1=CPU"}}, {"args": {"--sessions": "2"}}, {"labels": ["a b"]},
                        {"recipe": "vllm"}, {"checkpoints": {"draft": MAIN}}, {"checkpoints": {"main": MAIN, "x": MAIN}},
                        {"lora": {**LORA, "files": ["a.gguf", "b.gguf"]}}, {"lora": "/etc/passwd"}, {"model": "user.Now"}):
             with self.subTest(change):
                 self.assertEqual(self.ask({**GOOD, **change})["state"], "rejected")
                 self.assertEqual(self.trials.queued(), [])
+
+    def test_tensor_patterns_and_odd_request_files(self):
+        self.assertEqual(self.ask({**GOOD, "args": {"--override-tensor": "blk.(1[0-9]).ffn.*=CPU"}})["state"], "queued")
+        (self.trials.requests / "folder.json").mkdir()
+        self.trials.fetch()
+        self.assertEqual(self.status("folder")["state"], "rejected")
+        self.assertEqual(list(self.trials.requests.iterdir()), [])
 
     def test_size_limit_and_truncated_download(self):
         self.size = 2 * mt.GIB
@@ -234,20 +244,39 @@ class Runs(Base):
 
     def test_broken_hermes_is_not_counted_against_the_model(self):
         os.environ["FAKE_HERMES"] = "broken"
-        self.assertEqual(self.run_trial()["arms"]["plain"]["tasks"]["ran"], 0)
+        tasks = self.run_trial()["arms"]["plain"]["tasks"]
+        self.assertEqual((tasks["ran"], tasks["errors"], tasks["planned"]), (0, 4, 4))
 
     def test_hanging_agent_is_ended(self):
         os.environ["FAKE_HERMES"] = "hang"
         self.config["task_minutes"] = 0.01
         self.assertEqual({t["outcome"] for t in self.run_trial()["arms"]["plain"]["tasks"]["results"]}, {"timeout"})
 
-    def test_stops_when_a_replaced_service_returns(self):
+    def test_a_returning_service_ends_it_and_it_runs_once_more(self):
         unit = self.dir / "cgroups/engine.service"
         unit.mkdir(parents=True)
         (unit / "cgroup.events").write_text("populated 1\nfrozen 0\n")
+        self.ask({**GOOD, "name": "later"})
+        os.utime(self.trials.queue / "later.json", (time.time() + 60,) * 2)
         r = self.run_trial()
-        self.assertEqual(r["state"], "failed")
+        self.assertEqual(r["state"], "interrupted")
         self.assertIn("engine.service was started", r["reason"])
+        # Queued again, still ahead of the one that came after it.
+        self.assertEqual(self.status("tea-q4")["state"], "queued")
+        self.assertEqual([p.stem for p in self.trials.queued()], ["tea-q4", "later"])
+        time.sleep(1.1)  # results are named by the second
+        self.trials.run()
+        self.assertEqual(self.status("tea-q4")["state"], "failed")
+        self.assertEqual([p.stem for p in self.trials.queued()], ["later"])
+
+    def test_finished_results_are_read_only_and_say_what_ran(self):
+        r = self.run_trial()
+        self.assertEqual(r["versions"], {"suite": "test"})
+        out = next((self.trials.root / "results/tea-q4").iterdir())
+        with self.assertRaises(PermissionError):
+            (out / "result.json").unlink()
+        with self.assertRaises(PermissionError):
+            shutil.rmtree(out / "tasks")
 
     def test_too_little_memory_never_starts_the_server(self):
         self.config["reserve_gib"] = 10**6

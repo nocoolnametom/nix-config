@@ -32,8 +32,9 @@ a correction to it is a nix-config change.
 ## Asking
 
 Write `/var/lib/ai-models/trials/requests/NAME.json` on the host: over SSH on
-bill, directly in your shell on barliman. Write it elsewhere first and `mv` it
-in, so it is never read half-written.
+bill, directly in your shell on barliman. Write it there as `NAME.json.tmp`
+and then `mv` it to `NAME.json`, so it is never read half-written (a `mv` from
+another folder can be a copy).
 
 ```json
 {"name": "example-q6", "recipe": "llamacpp",
@@ -54,8 +55,8 @@ with the reason. A rejection is an answer: fix the request, don't work around it
 **Also ask for the model in use**, by its Lemonade name:
 `{"name": "current", "model": "user.NAME"}`. It runs with the recipe the host
 declares, on the same engine, and with and without the LoRA that recipe names.
-Skip it only if it has a result from the same suite, Lemonade and Hermes
-versions. Without it there is nothing to compare with.
+Without it there is nothing to compare with. An older result of it counts only
+if its `versions` are exactly the candidate result's; otherwise ask again.
 
 ## Reading the results
 
@@ -78,8 +79,12 @@ rival's LoRA has not won.
 - Report every number with its number of runs.
 - A speed difference inside the two min-max ranges is no difference. With 12
   task runs, a gap of one or two passes is chance; say so.
-- `error` and `skipped` tasks are not the model's failures. If any tasks are
-  missing, say how many.
+- Give passes of tasks planned as well as of tasks run, and the `errors` count.
+  `skipped` is never the model's failure. `error` means Hermes gave up: read
+  that task's `answer.txt` under `tasks/` before you discount it, because a
+  model whose tool calls Hermes can't parse causes it too.
+- `interrupted` (a deploy restarted a service mid-trial) is no result: the
+  trial runs once more by itself the next night.
 - The two models may run on different engines (bill's Qwen4 runs on Gufo). Then
   a speed difference is partly the engine's: say so.
 - The tasks are small. Passing them all means "worth a real trial on past

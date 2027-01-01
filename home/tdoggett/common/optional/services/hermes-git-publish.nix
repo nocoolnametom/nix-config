@@ -1005,6 +1005,12 @@ let
             echo "$slug#$n: new comments added to $gate"
             continue
           fi
+          # Tom finished or archived the card himself: he has seen what it
+          # listed. Only a comment that came since makes a new one; without
+          # this the card came back, or was written to, on every pass.
+          if [ "$(jq -r '.gate // empty' <<<"$rec")" != "" ] && [ "$fresh" = "[]" ]; then
+            continue
+          fi
           gate=$(hermes kanban create "PR $slug#$n is yours: $why" --created-by hermes-pr-watch \
             --idempotency-key "pr-$slug-$n-gate-$(cksum <<<"$keys" | cut -d' ' -f1)" \
             --initial-status blocked --body-file - --json <<EOF | jq -r '.id // .task.id // empty'

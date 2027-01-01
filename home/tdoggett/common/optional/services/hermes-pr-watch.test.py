@@ -308,6 +308,18 @@ class Rounds(unittest.TestCase):
         _, calls, _ = self.watch({**run.record, "repo_path": "@REPO@"}, board, inline=inline)
         self.assertEqual([c for c in calls if "comment" in c or "create" in c], [])
 
+    def test_a_card_tom_put_away_returns_only_for_a_new_comment(self):
+        for status in ("archived", "done"):
+            with self.subTest(status):
+                board = [{"id": "t_gate", "status": status}]
+                _, calls, _ = self.watch(self.GATED, board, inline=[comment(1), comment(2)])
+                self.assertEqual([c for c in calls if "comment" in c or "create" in c], [])
+                run, calls, bodies = self.watch(self.GATED, board,
+                                                inline=[comment(1), comment(2), comment(3, "One more thing.")])
+                self.assertEqual(len([c for c in calls if c.startswith("kanban create")]), 1, calls)
+                self.assertIn("One more thing.", bodies["body_1"])
+                self.assertEqual((run.record["gate"], run.record["gate_keys"]), ("t_new", ["rc:2", "rc:3"]))
+
     def test_ready_starts_one_round_with_every_open_comment(self):
         run, calls, bodies = self.watch(self.GATED, [{"id": "t_gate", "status": "ready"}],
                                         inline=[comment(1), comment(2, "Second."), comment(3, "Third.")])

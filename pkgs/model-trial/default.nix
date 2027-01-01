@@ -2,7 +2,6 @@
   lib,
   python3,
   writeShellApplication,
-  writeText,
 }:
 
 # Fetches candidate models on request and measures them: speed, and small
@@ -14,8 +13,11 @@ writeShellApplication {
   runtimeInputs = [ python3 ];
 
   text = ''
-    exec ${python3.interpreter} -I ${writeText "model_trial.py" (builtins.readFile ./model_trial.py)} "$@"
+    exec ${python3.interpreter} -I ${./model_trial.py} "$@"
   '';
+
+  # The tasks a trial gives its agent; the module passes their path in.
+  passthru.tasks = ./tasks;
 
   meta = {
     description = "Fetch candidate GGUF models and measure them with a throwaway agent";

@@ -13,6 +13,9 @@ Tool-specific notes live in that tool's own file (e.g. `CLAUDE.md`).
 4. **Creating custom packages** - When upstream unavailable/outdated
 5. **Planning future systems** - Before hardware acquired
 
+**Asked what to work on next?** Look at the unchecked items in `PLAN.md`. Some are old, so check that one
+still applies before suggesting it.
+
 ## Configuration Philosophy
 
 - **Modular**: Features are opt-in via imports in `hosts/common/optional/` and `home/tdoggett/common/optional/`

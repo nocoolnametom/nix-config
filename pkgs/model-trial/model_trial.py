@@ -30,7 +30,12 @@ the candidate, make the four results to compare.
 
 ROOT/status/NAME.json says where a request is: rejected, downloading, queued,
 running, done or failed, and why. ROOT/results/NAME/<time>/ has result.json,
-Lemonade's logs and what the agent wrote.
+Lemonade's logs and what the agent wrote. Two results compare only if their
+`versions` (Lemonade, its settings, Hermes, the tasks) are the same.
+
+A trial ended because a service it replaced came back (a deploy) is queued
+once more, for the next night. Finished results are made read-only: the agent
+of a later trial has a shell in the same folder tree.
 
 The models are served by a Lemonade of the trial's own, the same build and
 engines as the host's, which knows only the trial's recipe.
@@ -64,6 +69,9 @@ KEYS = {"name", "model", "checkpoints", "lora", "recipe", "args", "context", "la
 CHECKPOINTS = {"main", "draft", "mmproj"}
 NUMBER = re.compile(r"-?[0-9]+(\.[0-9]+)?")
 WORD = re.compile(r"[A-Za-z0-9_.=,-]+")
+# A tensor pattern: a regular expression, but nothing Lemonade's splitting of
+# the argument string treats specially (spaces, quotes, backslashes).
+PATTERN = re.compile(r"[A-Za-z0-9_.=,*+?()|\[\]^$-]+")
 # Per recipe, the server flags a request may set, and what their value must look like.
 ARGS = {
     "llamacpp": {
@@ -72,7 +80,7 @@ ARGS = {
         "--top-k": NUMBER,
         "--min-p": NUMBER,
         "--n-cpu-moe": NUMBER,
-        "--override-tensor": WORD,
+        "--override-tensor": PATTERN,
         "--cache-type-k": WORD,
         "--cache-type-v": WORD,
         "--spec-type": WORD,
@@ -340,7 +348,10 @@ class Trials:
                 failed = failed or not isinstance(e, Rejected)
             # Also after a failure: a request left there would start this again
             # at once, forever. Asking again resumes a partial download.
-            path.unlink(missing_ok=True)
+            try:
+                path.unlink(missing_ok=True)
+            except IsADirectoryError:
+                shutil.rmtree(path)
         return 1 if failed else 0
 
     def expire(self):
@@ -364,20 +375,33 @@ class Trials:
         entry = json.loads(queued[0].read_text())
         # Out of the queue first: a trial that takes the host down must not
         # start again the next night.
+        queued_at = queued[0].stat().st_mtime
         queued[0].unlink()
         name = entry["name"]
         out = self.root / "results" / name / time.strftime("%Y%m%d-%H%M%S")
         out.mkdir(parents=True)
         self.status(name, "running", results=str(out))
-        result = {"request": entry, "host": self.config["host"], "started": now()}
+        result = {"request": entry, "host": self.config["host"], "versions": self.config["versions"],
+                  "started": now()}
+        run = Run(self.config, entry, out, result)
         try:
-            Run(self.config, entry, out, result).go()
+            run.go()
             state, reason = "done", None
         except Exception as e:  # whatever it was, the results must say so
             state, reason = "failed", f"{type(e).__name__}: {e}"
+        # Not the trial's doing, so it gets one more night, at its old place in the queue.
+        again = run.interrupted and not entry.get("interrupted")
+        if again:
+            state = "interrupted"
+            path = self.queue / f"{name}.json"
+            write_json(path, {**entry, "interrupted": 1})
+            os.utime(path, (queued_at, queued_at))
         result.update(state=state, finished=now(), **({"reason": reason} if reason else {}))
         write_json(out / "result.json", result)
-        self.status(name, state, results=str(out), **({"reason": reason} if reason else {}))
+        for d in [out, *(p for p in out.rglob("*") if p.is_dir() and not p.is_symlink())]:
+            d.chmod(0o550)
+        self.status(name, "queued" if again else state, results=str(out),
+                    **({"reason": f"{reason}; it runs once more" if again else reason} if reason else {}))
         return 0
 
 
@@ -387,6 +411,7 @@ class Run:
         self.serve = entry["serve"]
         self.deadline = time.monotonic() + config["run_minutes"] * 60
         self.stopped = None  # why the watchdog ended it
+        self.interrupted = False  # ended by a returning service, not by the trial itself
         self.server = None
 
     def go(self):
@@ -479,6 +504,7 @@ class Run:
                 events = Path(self.config["cgroups"]) / unit / "cgroup.events"
                 if events.exists() and "populated 1" in events.read_text():
                     self.stopped = f"stopped: {unit} was started during the trial"
+                    self.interrupted = True
             if self.stopped:
                 server.kill()
                 return
@@ -555,7 +581,7 @@ class Run:
                 "write_tokens_per_second": summary(writing)}
 
     def tasks(self, arm, attempt, result):
-        done = result.setdefault("tasks", {"passed": 0, "ran": 0, "planned": 0, "results": []})
+        done = result.setdefault("tasks", {"passed": 0, "ran": 0, "errors": 0, "planned": 0, "results": []})
         for task in sorted(p for p in Path(self.config["tasks"]).iterdir() if p.is_dir()):
             if self.left() < 60:
                 one = {"task": task.name, "attempt": attempt, "outcome": "skipped: out of time"}
@@ -568,6 +594,7 @@ class Run:
             done["planned"] += 1
             done["ran"] += one["outcome"] in ("pass", "fail", "timeout")
             done["passed"] += one["outcome"] == "pass"
+            done["errors"] += one["outcome"].startswith("error")
 
     def task(self, task, arm, attempt):
         """One task for a Hermes that has never run before: its own empty home and folder."""
@@ -605,7 +632,8 @@ class Run:
         if timed_out:
             return {"task": task.name, "attempt": attempt, "outcome": "timeout", "seconds": seconds}
         if agent.returncode != 0:
-            # Not the model's answer: Hermes itself could not run it.
+            # Hermes gave up. Kept apart from "fail" because the harness can cause
+            # it, but so can the model (calls Hermes can't parse): answer.txt says which.
             return {"task": task.name, "attempt": attempt, "outcome": f"error: hermes exited {agent.returncode}",
                     "seconds": seconds}
         check = subprocess.run(["bash", str(task / "check.sh"), str(base / "answer.txt")], cwd=work,
