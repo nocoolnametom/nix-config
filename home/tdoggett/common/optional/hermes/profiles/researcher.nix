@@ -11,6 +11,7 @@
 let
   inherit (hermes)
     cardStaleTimeout
+    cardCompression
     lemonadeUrl
     hostPrimaryLLMs
     hindsightEnabled
@@ -90,6 +91,7 @@ in
             "${hermesHome}/skills/media"
           ];
           agent.local_stream_stale_timeout = cardStaleTimeout;
+          compression = cardCompression;
           agent.run_budget_seconds = 14400;
           # bill's Qwen4 rejects Hermes's default "medium", and Hermes then
           # retries at "low" (as for the lead and retro): send that at once.

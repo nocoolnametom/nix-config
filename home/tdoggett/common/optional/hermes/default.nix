@@ -54,6 +54,25 @@ let
   # prompt on a cold model; the main profile keeps Hermes's own default.
   # hermes-build-team.nix sets the same for the build-team roles.
   cardStaleTimeout = 1200;
+  # Card profiles again: how a long session's history is summarized.
+  # hermes-build-team.nix sets the same for the build-team roles.
+  cardCompression = {
+    # Write each summary when it is needed, not ahead in the background. When
+    # the next request no longer fits while that background pass runs, Hermes
+    # ends the turn with "compression is already running, retry in a moment".
+    # A chat can retry; a card's worker exits with code 1 and the card starts
+    # over (four times on 2027-01-01, for two cards that held both slots).
+    prepare_ahead = false;
+    # How long one compaction may take in total before Hermes gives up on it.
+    # This changes neither how often compaction happens nor what it keeps;
+    # only the time allowed. The default 600 s is too short here: after a
+    # cache miss, re-reading ~98k tokens takes ~200 s on Inkling, then the
+    # summary decodes at 7-12 tok/s (far slower when both slots are busy).
+    # t_98629718 crashed on 2026-12-19 with "Context compression timed out".
+    # The no-progress limit (context_timeout_seconds) stays at its default,
+    # so a stuck compaction still fails early.
+    context_total_ceiling_seconds = 2400;
+  };
   # Skills about the owner's own projects, habits and household: private, and
   # agents propose changes to them there. Ones that explain something in this
   # repo are in home/tdoggett/skills.
@@ -419,6 +438,7 @@ in
       mailEnabled
       mailToolsets
       cardStaleTimeout
+      cardCompression
       plannerSkipLines
       tripWatchUrl
       tripWatchCarLines

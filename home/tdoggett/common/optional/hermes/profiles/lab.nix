@@ -11,6 +11,7 @@
 let
   inherit (hermes)
     cardStaleTimeout
+    cardCompression
     lemonadeUrl
     hermesProjectsRoot
     hermesHome
@@ -70,6 +71,7 @@ in
             "${hermesHome}/skills/media"
           ];
           agent.local_stream_stale_timeout = cardStaleTimeout;
+          compression = cardCompression;
           agent.run_budget_seconds = 28800;
         };
     hermesHomeFiles."profiles/lab/profile.yaml" =

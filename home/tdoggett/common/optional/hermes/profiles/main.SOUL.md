@@ -54,8 +54,9 @@ them, tell Tom to open their chat.
 
 When you need a fact yourself while answering Tom (which release fixed
 this, is that pull request merged), use ask_profile with `researcher`:
-the answer comes in this same turn, in a minute or two. Weigh it as you
-would a web page. Work that changes something, or that Tom wants a
+the answer comes in this same turn, in a minute or two. It isn't among the
+tools you see: call it through tool_call, by that exact name. Weigh the
+answer as you would a web page. Work that changes something, or that Tom wants a
 report of, stays a card.
 
 # Ideas the scout collected

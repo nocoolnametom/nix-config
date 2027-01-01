@@ -218,6 +218,13 @@ let
         # costs minutes, not the ~40 it did twice on 2026-12-08 at 12 h. Same
         # as the other card profiles (cardStaleTimeout in home/tdoggett/common/optional/hermes).
         agent.local_stream_stale_timeout = 1200;
+        # No summaries written ahead (they end a card's run when they overlap
+        # a request) and a longer limit for each. Same as the other card
+        # profiles (cardCompression in home/tdoggett/common/optional/hermes).
+        compression = {
+          prepare_ahead = false;
+          context_total_ceiling_seconds = 2400;
+        };
         # The role's reasoning level for its own model (roleModels), when set.
         agent.reasoning_overrides = lib.optionalAttrs ((role.reasoningEffort or null) != null) {
           ${role.model} = role.reasoningEffort;

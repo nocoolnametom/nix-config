@@ -394,6 +394,13 @@ in
     # A deploy waits for running cards to finish (30 minutes at most), so it
     # doesn't restart Hermes under them.
     deployHold.enable = true;
+    # The cards reach bill's models through this host's lemond. When a deploy
+    # restarts it, a card moves to the backup model and stays there until its
+    # turn ends, which can take hours (2027-01-01).
+    deployHold.units = [
+      "hermes-agent.service"
+      "lemond.service"
+    ];
     # The Index 01 ring profile's own .env (home/tdoggett/common/optional/hermes/profiles/ring.nix)
     profileEnvTemplates.ring = "hermes-ring.env";
     # The Proton inbox profile's .env (home/tdoggett/common/optional/hermes/profiles/mail.nix; only once
