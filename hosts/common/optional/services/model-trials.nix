@@ -194,6 +194,10 @@ let
       "-/run/secrets.d"
     ];
   };
+  # Run as root and outside the sandbox. "+" alone stays in the unit's private
+  # network, where `readyCheck` could ask none of the host's services anything.
+  onHost =
+    script: "+${lib.getExe' pkgs.util-linux "nsenter"} --net=/proc/1/ns/net ${lib.getExe script}";
   # Each unit writes only its own part of `root`.
   writes = dirs: { ReadWritePaths = map (d: "${cfg.root}/${d}") dirs; };
 in
@@ -383,10 +387,9 @@ in
         // {
           InaccessiblePaths = sandbox.InaccessiblePaths ++ [ "${cfg.root}/requests" ];
           Type = "exec";
-          # "+": as root and outside the sandbox.
-          ExecCondition = "+${lib.getExe takeOver}";
+          ExecCondition = onHost takeOver;
           ExecStart = "${tool} --config ${configFile} run";
-          ExecStopPost = "+${lib.getExe putBack}";
+          ExecStopPost = onHost putBack;
           TimeoutStartSec = "${toString (cfg.waitMinutes + 15)}min";
           RuntimeMaxSec = "${toString (cfg.runMinutes + 5)}min";
           TimeoutStopSec = "10min";

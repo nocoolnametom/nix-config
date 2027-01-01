@@ -245,8 +245,9 @@
       "comfyui-rocm"
     ];
     readyCheck = ''
-      # A ComfyUI that isn't running renders nothing.
-      queue=$(curl -fsS --max-time 10 http://127.0.0.1:${toString configVars.networking.ports.tcp.comfyui}/queue) || exit 0
+      # A ComfyUI that isn't running renders nothing; one that doesn't answer might.
+      /run/current-system/sw/bin/systemctl is-active --quiet comfyui-rocm || exit 0
+      queue=$(curl -fsS --max-time 10 http://127.0.0.1:${toString configVars.networking.ports.tcp.comfyui}/queue) || exit 1
       jq -e '(.queue_running | length) + (.queue_pending | length) == 0' <<<"$queue" >/dev/null
     '';
     maxModelGiB = 120;

@@ -1054,22 +1054,19 @@ Order:
       agent-worker's clone (`git worktree add`) by instruction in the
       build-team rules
 
-## Declare the Pebble video Inbox Routine (planned 2026-12-31)
+## Pebble videos in the Hermes Inbox (built 2026-12-31)
 
-Hermes is being asked to make a Routine (a Hermes cron job) that puts finished
-or blocked Pebble scouting videos in the Hermes Inbox. It is made by hand first,
-while its wording settles.
+A Hermes Routine, "Pebble video ready", puts finished or blocked Pebble scouting
+videos in the Hermes Inbox. It is declared in
+`hosts/common/optional/services/hermes-pebble-inbox.nix`, which explains how it
+works. The `hermes-pebble-scout` timer still starts the videos.
 
+- [x] Check script, prompt and Routine declared in this repo, installed on
+      barliman by hand ahead of the deploy, and tested with an old video
+- [x] Deployed: `hermes-pebble-inbox-declare` says "is up to date", and
+      there is still one "Pebble video ready" Routine
 - [ ] Confirm hermes-3 reached the Inbox, and that a reply there was recorded as
       its review
-- [ ] Install the check script from this repo (`hermesHomeFiles`), and test that
-      Hermes accepts it from there
-- [ ] Add a oneshot that creates the Routine only if none has that name, so
-      edits made in the app survive a deploy
-
-Don't write `jobs.json` from Nix: it also holds what the Routine last saw. Keep
-the `hermes-pebble-scout` timer: it starts the videos, and the Routine only
-announces them.
 
 ## Phase 4: Only if needed
 

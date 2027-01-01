@@ -39,7 +39,14 @@ class Base(unittest.TestCase):
         fake = self.root / "bin/hermes"
         fake.write_text(FAKE.format(root=self.root))
         fake.chmod(0o755)
+        systemctl = self.root / "bin/systemctl"
+        systemctl.write_text(f"#!/usr/bin/env bash\ncat {self.root}/trial\n[ \"$(cat {self.root}/trial)\" = active ]\n")
+        systemctl.chmod(0o755)
+        self.trial("inactive")
         self.jobs()
+
+    def trial(self, state):
+        (self.root / "trial").write_text(state)
 
     def jobs(self, *jobs):
         (self.root / "home/cron/jobs.json").write_text(json.dumps({"jobs": list(jobs)}))
@@ -77,7 +84,7 @@ class Check(Base):
         (self.root / "board.json").write_text(json.dumps(list(self.cards.values())))
 
     def check(self):
-        done = self.run_script("hermes-pebble-inbox.sh", OUTBOX="/outbox", COVERED=str(self.root / "covered"))
+        done = self.run_script("hermes-pebble-inbox.sh", OUTBOX="/outbox", COVERED=str(self.root / "covered"), BUSY_UNIT="trial.service")
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout.strip()
 
@@ -147,6 +154,29 @@ class Check(Base):
     def ran(self, status, minutes=1):
         when = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=minutes)
         self.jobs({"name": "Videos", "last_status": status, "last_run_at": when.isoformat()})
+
+    def test_news_waits_for_a_model_trial(self):
+        self.check()
+        self.finish()
+        for state in ("activating", "active", "deactivating"):
+            self.trial(state)
+            self.assertEqual(self.check(), QUIET)
+        self.trial("inactive")
+        self.assertIn("hermes-3", self.check())
+
+    def test_failed_run_waits_for_a_model_trial(self):
+        self.check()
+        self.finish()
+        first = self.check()
+        self.ran("error")
+        self.trial("active")
+        for _ in range(6):
+            self.assertEqual(self.check(), QUIET)
+            self.ran("ok")  # how Hermes books a quiet check
+        self.trial("inactive")
+        self.assertEqual(self.check(), first)
+        self.ran("ok")
+        self.assertEqual(self.check(), QUIET)
 
     def test_cut_off_run_is_repeated(self):
         self.check()
@@ -240,6 +270,10 @@ class Declare(Base):
 
     def test_deleted_in_the_app_stays_deleted(self):
         self.declare("one")
+        systemctl = self.root / "bin/systemctl"
+        systemctl.write_text(f"#!/usr/bin/env bash\ncat {self.root}/trial\n[ \"$(cat {self.root}/trial)\" = active ]\n")
+        systemctl.chmod(0o755)
+        self.trial("inactive")
         self.jobs()
         self.assertEqual(self.declare("one"), [])
 

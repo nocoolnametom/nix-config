@@ -39,6 +39,7 @@ let
     pkgs.gnugrep
     pkgs.gnused
     pkgs.jq
+    pkgs.systemd
   ];
 
   check = pkgs.writeShellApplication {
@@ -48,6 +49,7 @@ let
     runtimeEnv = environment // {
       OUTBOX = cfg.outbox;
       COVERED = cfg.coveredFile;
+      BUSY_UNIT = "model-trials.service"; # model-trials.nix; no such unit means never busy
     };
     text = builtins.readFile ./hermes-pebble-inbox.sh;
   };

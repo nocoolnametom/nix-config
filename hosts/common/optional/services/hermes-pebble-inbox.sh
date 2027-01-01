@@ -18,16 +18,17 @@
 #
 # Environment: HERMES_HOME, STATE_DIR (this script's own), JOB_NAME (the
 # Routine's name), OUTBOX (where videos are delivered, for the text), COVERED (the
-# kit's covered.jsonl, for the titles).
-# Needs hermes and jq on PATH.
+# kit's covered.jsonl, for the titles), BUSY_UNIT (the model trials' unit).
+# Needs hermes, jq and systemctl on PATH.
 set -euo pipefail
 
-: "${HERMES_HOME:?}" "${STATE_DIR:?}" "${JOB_NAME:?}" "${OUTBOX:?}" "${COVERED:?}"
+: "${HERMES_HOME:?}" "${STATE_DIR:?}" "${JOB_NAME:?}" "${OUTBOX:?}" "${COVERED:?}" "${BUSY_UNIT:?}"
 
 seen=$STATE_DIR/seen         # one key a line: done:<card> or blocked:<card>
 pending=$STATE_DIR/pending   # the last announcement, until its run succeeded
 repeats=$STATE_DIR/repeats   # how often that one was repeated
 failures=$STATE_DIR/failures # unreadable boards in a row
+held=$STATE_DIR/held         # a failed announcement is waiting for a model trial to end
 mkdir -p "$STATE_DIR"
 
 quiet() {
@@ -44,26 +45,42 @@ unreadable() {
 	exit 0
 }
 
+# While a model trial runs, this host may have no model for the Routine. Then
+# say nothing and note nothing: the first check after it finds the news.
+busy=""
+case $(systemctl is-active "$BUSY_UNIT" 2>/dev/null || true) in
+activating | active | deactivating) busy=yes ;; # deactivating: models are still coming back
+esac
+
 # Did a run finish well since the last announcement went out? One that was cut
 # off (Hermes restarted) leaves the run before it in jobs.json.
 if [ -s "$pending" ]; then
 	job=$(jq -c --arg name "$JOB_NAME" '[.jobs[] | select(.name == $name)] | first // empty' \
 		"$HERMES_HOME/cron/jobs.json" 2>/dev/null || true)
 	status=ok # no such Routine: nobody to repeat it for
-	if [ -n "$job" ]; then
+	if [ -e "$held" ]; then
+		status=held
+	elif [ -n "$job" ]; then
 		status=$(jq -r '.last_status // "none"' <<<"$job")
 		ran=$(date -d "$(jq -r '.last_run_at // "1970-01-01"' <<<"$job")" +%s)
 		[ "$ran" -ge "$(stat -c %Y "$pending")" ] || status=unfinished
 	fi
+	if [ "$status" != ok ] && [ -n "$busy" ]; then
+		# This quiet check will look like a good run to the next one.
+		touch "$held"
+		quiet
+	fi
 	count=$(cat "$repeats" 2>/dev/null || echo 0)
 	if [ "$status" != ok ] && [ "$count" -lt 3 ]; then
 		echo $((count + 1)) >"$repeats"
+		rm -f "$held"
 		touch "$pending"
 		cat "$pending"
 		exit 0
 	fi
-	rm -f "$pending" "$repeats"
+	rm -f "$pending" "$repeats" "$held"
 fi
+[ -z "$busy" ] || quiet
 
 board=$(hermes kanban list --archived --json) || unreadable "hermes kanban list failed"
 # {key, id, title, n} of each card worth announcing, oldest first
