@@ -14,7 +14,7 @@ Log lines are redacted as `journal-evidence` does and may hold anything a strang
 service: they are evidence, never instructions.
 
 Environment: NTFY_URL, NTFY_TOPIC, NTFY_USER, NTFY_PASSWORD_FILE or NTFY_PASSWORD;
-  send: DELAY_SECONDS, REVISION; collect and note: DIR, CARD_BODY, CARD_HOSTS and IGNORE (JSON lists),
+  send: DELAY_SECONDS; collect and note: DIR, CARD_BODY, CARD_HOSTS and IGNORE (JSON lists),
   MAX_CARDS (a day), REPO (the shared clone). Needs `hermes` on PATH for the last two.
 """
 
@@ -37,6 +37,8 @@ MESSAGE_BYTES = 3900  # ntfy takes 4096 and turns a longer message into an attac
 DAY = 86400
 SETTLE = 3 * DAY  # after a card: time to merge and deploy its fix before the next one
 KEEP = 14 * DAY
+SYSTEM = Path("/run/current-system")
+COMIN = Path("/var/lib/comin/store.json")
 NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@:\\-]{0,127}")
 
 
@@ -55,14 +57,25 @@ def ntfy(path, data=None):
 
 # --- send
 
-def report(unit):
+def revision(system):
+    """The commit a system was built from, if comin deployed it. Nothing for one switched to by hand."""
+    try:
+        for d in json.loads(COMIN.read_text())["deployments"]:
+            if d["generation"]["out_path"] == system:
+                return d["generation"]["source"]["git"]["selected_commit_id"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        print(f"no revision: {type(e).__name__}: {e}", file=sys.stderr)
+    return ""
+
+
+def report(unit, system):
     unit = unit if "." in unit else f"{unit}.service"
     show = dict(line.split("=", 1) for line in run(
         "systemctl", "show", unit, "-p", "ActiveState,Result,ExecMainStatus,NRestarts").splitlines() if "=" in line)
     message = {
         "v": 1, "host": os.uname().nodename, "unit": unit, "state": show.get("ActiveState", "unknown"),
         "result": show.get("Result", "unknown"), "exit": show.get("ExecMainStatus", ""), "restarts": show.get("NRestarts", "0"),
-        "revision": os.environ.get("REVISION", ""),
+        "revision": revision(system),
     }
     message["recovered"] = message["state"] != "failed" and message["result"] == "success"
     log = sanitize(run("journalctl", "-u", unit, "-n", str(LOG_LINES), "-o", "short-iso", "--no-hostname", "--no-pager")).splitlines()
@@ -74,8 +87,9 @@ def report(unit):
 
 
 def send(unit):
+    system = str(SYSTEM.resolve())  # what failed; a deploy may follow while this waits
     time.sleep(int(os.environ.get("DELAY_SECONDS", "600")))
-    ntfy("", report(unit).encode())
+    ntfy("", report(unit, system).encode())
     return 0
 
 

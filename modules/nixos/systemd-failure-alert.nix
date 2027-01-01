@@ -327,8 +327,6 @@ in
             NTFY_USER = cfg.report.user;
             NTFY_PASSWORD_FILE = "%d/password";
             DELAY_SECONDS = toString cfg.report.delaySeconds;
-            REVISION =
-              if config.system.configurationRevision == null then "" else config.system.configurationRevision;
           };
           path = [ pkgs.systemd ];
           # oneshot, so that it counts as starting while it waits: systemd then

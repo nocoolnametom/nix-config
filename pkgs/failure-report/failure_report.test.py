@@ -44,7 +44,13 @@ class Failures(unittest.TestCase):
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(old)))
         self.out = self.dir / "out"
         os.environ.update(PATH=f"{self.dir}:{old['PATH']}", FAKE=str(self.dir), DIR=str(self.out), CARD_BODY=str(self.dir / "body"),
-                          CARD_HOSTS='["hill"]', IGNORE='["noisy.service"]', MAX_CARDS="2", REPO="/repo", REVISION="abc123", DELAY_SECONDS="0")
+                          CARD_HOSTS='["hill"]', IGNORE='["noisy.service"]', MAX_CARDS="2", REPO="/repo", DELAY_SECONDS="0")
+        for name, path in (("SYSTEM", self.dir / "system"), ("COMIN", self.dir / "store.json")):
+            self.addCleanup(setattr, fr, name, getattr(fr, name))
+            setattr(fr, name, path)
+        self.switch("new")
+        deployed = lambda name, commit: {"generation": {"out_path": str(self.dir / name), "source": {"git": {"selected_commit_id": commit}}}}
+        fr.COMIN.write_text(json.dumps({"deployments": [deployed("new", "abc123"), deployed("old", "def456")]}))
         self.topic, self.posted, self.down = [], [], False
         self.addCleanup(setattr, fr, "ntfy", fr.ntfy)
         fr.ntfy = self.ntfy
@@ -58,6 +64,10 @@ class Failures(unittest.TestCase):
         since = path.split("since=")[1]
         ids = [json.loads(m)["id"] if m[0] == "{" else None for m in self.topic]
         return "\n".join(self.topic[ids.index(since) + 1 if since in ids else 0:])
+
+    def switch(self, name):
+        fr.SYSTEM.unlink(missing_ok=True)
+        fr.SYSTEM.symlink_to(self.dir / name)
 
     def failed(self, state="failed", result="exit-code", log="boom"):
         (self.dir / "show").write_text(f"ActiveState={state}\nResult={result}\nExecMainStatus=1\nNRestarts=0")
@@ -87,6 +97,22 @@ class Failures(unittest.TestCase):
         self.assertNotIn("hunter2", r["log"])
         self.assertTrue(r["log"].endswith("last"))
         self.assertNotIn("line 0 ", r["log"])
+
+    def test_the_revision_is_the_one_that_failed(self):
+        self.switch("old")
+        self.addCleanup(setattr, fr.time, "sleep", fr.time.sleep)
+        fr.time.sleep = lambda _: self.switch("new")  # deployed while it waits
+        fr.send("tea")
+        self.assertEqual(json.loads(self.posted[0])["revision"], "def456")
+
+    def test_an_unknown_revision_still_reports(self):
+        self.switch("by-hand")
+        fr.send("tea")
+        fr.COMIN.write_text("[")
+        fr.send("tea")
+        fr.COMIN.unlink()
+        fr.send("tea")
+        self.assertEqual([json.loads(p)["revision"] for p in self.posted], ["", "", ""])
 
     def test_send_cuts_one_endless_line(self):
         self.failed(log="x" * 50000)

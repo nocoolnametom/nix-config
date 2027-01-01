@@ -367,8 +367,16 @@ in
     watchlist = inputs.private-ai-sources.assets.aiScout.watchlist;
   };
 
-  # Cards for one quiet host first; the morning note covers them all.
-  services.hermes-failure-reports.cardHosts = [ "durin" ];
+  # Every server; at most maxCards a day between them. The laptop is only in the note.
+  services.hermes-failure-reports.cardHosts = [
+    "barliman"
+    "bill"
+    "bombadil"
+    "durin"
+    "estel"
+    "feanor"
+    "smeagol"
+  ];
 
   services.hermes-system = {
     enable = true;
