@@ -44,6 +44,22 @@ activating | active | deactivating)
 	;;
 esac
 
+ideas() { # $1 = the report's date. Always a line, so that the list isn't forgotten.
+	local line=
+	if [ -s "$DIR/ideas.jsonl" ]; then
+		# Lines a model wrote: one that isn't JSON is skipped.
+		line=$(jq -Rrs --arg date "$1" '
+			[split("\n")[] | fromjson? | objects | select(.idea | type == "string")]
+			| group_by(.idea)
+			| map(select((map(.status // empty) | last) | IN("declined", "done") | not))
+			| map(select(map(.date // "") | min == $date) | .[0].idea | gsub("\\s+"; " ") | .[:100]) as $new
+			| if length == 0 then empty
+				else "\(length) collected, \($new | length) new this time" + (if $new == [] then "" else ": " + ($new | join("; ")) end)
+				end' "$DIR/ideas.jsonl")
+	fi
+	echo
+	echo "**Ideas:** ${line:-none collected yet}. In the main chat, ask Hermes \"what ideas have you collected?\", or name one to get a plan for it."
+}
 give() { # $1 = what to note as posted
 	echo "$1" >"$pending"
 	echo >>"$tries"
@@ -58,6 +74,7 @@ for items in "$DIR"/items-*.md; do
 		echo "**AI scout, $date**"
 		echo
 		cat "$report"
+		ideas "$date"
 		give "$date"
 	elif [ -n "$(find "$items" -mmin +2880)" ] && ! grep -Fxq "missing $date" "$posted"; then
 		echo "AI scout: the card of $date has written no report in two days. Its items are in $items."

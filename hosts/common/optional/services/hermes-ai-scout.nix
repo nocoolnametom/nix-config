@@ -13,7 +13,7 @@
 #  purpose. Its shell has no credentials.
 #
 #  Everything is in `dir`: items-DATE.md, report-DATE.md, ledger.jsonl (what was
-#  checked) and state.json. Run it by hand: systemctl start hermes-ai-scout
+#  checked), ideas.jsonl (uses of agents worth copying) and state.json. Run it by hand: systemctl start hermes-ai-scout
 #
 ###############################################################################
 {

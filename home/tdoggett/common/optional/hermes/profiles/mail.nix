@@ -1,4 +1,4 @@
-# The "mail" Hermes profile (its SOUL is mail.SOUL.md beside this file).
+# The "mail" Hermes profile (its SOUL is souls/mail.md in private-ai-sources).
 # Shared values come from ../default.nix as the `hermes` module argument.
 {
   pkgs,
@@ -6,6 +6,7 @@
   config,
   configVars,
   osConfig,
+  inputs,
   hermes,
   ...
 }:
@@ -99,7 +100,9 @@ in
     );
 
     hermesHomeFiles."profiles/mail/SOUL.md" = lib.mkIf mailEnabled (
-      builtins.replaceStrings [ "@mailTopic@" ] [ mailTopic ] (builtins.readFile ./mail.SOUL.md)
+      builtins.replaceStrings [ "@mailTopic@" ] [ mailTopic ] (
+        builtins.readFile inputs.private-ai-sources.souls.mail
+      )
     );
   };
 }

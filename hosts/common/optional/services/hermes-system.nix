@@ -180,7 +180,7 @@ let
       pkgs.jq
       svc.package
     ];
-    text = builtins.readFile ./../../../../home/tdoggett/skills/pebble-scout/pebble-scout-plan;
+    text = builtins.readFile (inputs.private-ai-sources.skills.pebble-scout + "/pebble-scout-plan");
   };
   # Service-user dry-run entry point for the lab's SSH terminal (agent-worker):
   # a world-executable wrapper that runs the planner as the hermes service

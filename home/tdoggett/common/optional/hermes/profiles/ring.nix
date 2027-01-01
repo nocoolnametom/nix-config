@@ -1,10 +1,11 @@
-# The "ring" Hermes profile (its SOUL is ring.SOUL.md beside this file).
+# The "ring" Hermes profile (its SOUL is souls/ring.md in private-ai-sources).
 # Shared values come from ../default.nix as the `hermes` module argument.
 {
   pkgs,
   lib,
   config,
   configVars,
+  inputs,
   hermes,
   ...
 }:
@@ -71,6 +72,6 @@ in
           }
         );
 
-    hermesHomeFiles."profiles/ring/SOUL.md" = builtins.readFile ./ring.SOUL.md;
+    hermesHomeFiles."profiles/ring/SOUL.md" = builtins.readFile inputs.private-ai-sources.souls.ring;
   };
 }

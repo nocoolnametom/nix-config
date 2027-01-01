@@ -67,6 +67,9 @@ still applies before suggesting it.
   4. `private-ai-sources` (private): everything else, such as prompts, lists and homelab-only packages and
      modules. Agents may open pull requests there.
 
+  A skill that explains how to use something in this repo lives beside it, in `home/tdoggett/skills/`. One about
+  the owner's projects, habits or household goes in `private-ai-sources` from the start.
+
   A change in 2 or 4 goes live when `nix flake update <input>` is merged here. That diff shows only a hash, so
   say in the pull request which commits it brings in, without their private content.
 - **Never create or edit secrets.** If a change needs a secret, name the sops key and any constraints on its

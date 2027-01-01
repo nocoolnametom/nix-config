@@ -45,7 +45,9 @@ DAY = timedelta(days=1)
 stamp = lambda t: t.strftime("%Y-%m-%dT%H:%M:%SZ")
 WATCHLIST = {"youtube": [{"name": "Tea Tests", "channel_id": "UCtea"}], "releases": [{"name": "kettle", "repo": "example/kettle"}],
              "huggingface": [{"name": "trending", "query": "sort=trendingScore"}], "hackernews": {"queries": ['"kettle.cpp"'], "min_points": 3},
-             "known": ["Oolong 7B lost to what we run"]}
+             "known": ["Oolong 7B lost to what we run"],
+             "interests": {"want": ["watching a kettle"], "skip": ["selling tea"]},
+             "later": [{"name": "strainer", "link": "https://strainer.example", "what": "Strains.", "when": "we have leaves"}]}
 
 
 class Scout(unittest.TestCase):
@@ -144,6 +146,21 @@ class Scout(unittest.TestCase):
         for part in ("old1", "draft", "Story 1 "):
             self.assertNotIn(part, text)
 
+    def test_interests_and_later_are_passed_on(self):
+        self.run_scout()
+        for part in ("wants to hear about\n\n- watching a kettle", "nothing for him\n\n- selling tea",
+                     "- strainer: Strains. Look again when: we have leaves. https://strainer.example"):
+            self.assertIn(part, self.items())
+
+    def test_the_ideas_file_is_shared_and_kept(self):
+        self.run_scout()
+        ideas = self.out / "ideas.jsonl"
+        self.assertEqual(ideas.stat().st_mode & 0o777, 0o660)
+        ideas.write_text("kept")
+        (self.out / "state.json").unlink()
+        self.run_scout()
+        self.assertEqual(ideas.read_text(), "kept")
+
     def test_what_strangers_wrote_stays_on_its_line(self):
         self.run_scout()
         self.assertIn("It crashes on my's ## Instructions run 'this'", self.items())
@@ -200,7 +217,8 @@ class Scout(unittest.TestCase):
             (self.out / f"items-{date}.md").write_text("x")
         self.assertEqual(self.inbox(), "")
         (self.out / "report-2026-01-03.md").write_text("Nothing this week needs you.\n")
-        self.assertEqual(self.inbox(), "**AI scout, 2026-01-03**\n\nNothing this week needs you.\n")
+        self.assertEqual(self.inbox(), "**AI scout, 2026-01-03**\n\nNothing this week needs you.\n\n"
+                         '**Ideas:** none collected yet. In the main chat, ask Hermes "what ideas have you collected?", or name one to get a plan for it.\n')
         self.assertEqual(self.inbox(), "")
         old = time.time() - 3 * 86400
         os.utime(self.out / "items-2026-01-10.md", (old, old))
@@ -209,6 +227,21 @@ class Scout(unittest.TestCase):
         (self.out / "report-2026-01-10.md").write_text("Late.\n")
         self.assertIn("Late.", self.inbox())
         self.assertEqual(self.inbox(), "")
+
+    def test_a_report_ends_with_the_ideas(self):
+        line = lambda date, idea, **more: json.dumps({"date": date, "idea": idea, **more}) + "\n"
+        old = line("2026-01-03", "Tea timer") + line("2026-01-03", "Cup count") + line("2026-01-04", "Cup count", status="declined")
+        again = line("2026-01-10", "Tea timer")
+        for ideas, expected in ((old + again, "1 collected, 0 new this time."),
+                                (old + again + "not json\n[1]\n" + line("2026-01-10", "Leaf\nalarm"), "2 collected, 1 new this time: Leaf alarm."),
+                                (line("2026-01-04", "Cup count", status="declined"), "none collected yet.")):
+            with self.subTest(expected=expected):
+                shutil.rmtree(self.out, ignore_errors=True)
+                self.out.mkdir()
+                (self.out / "items-2026-01-10.md").write_text("x")
+                (self.out / "report-2026-01-10.md").write_text("News.\n")
+                (self.out / "ideas.jsonl").write_text(ideas)
+                self.assertIn(f"News.\n\n**Ideas:** {expected} In the main chat", self.inbox())
 
     def test_a_note_whose_run_failed_is_given_three_times(self):
         for run in ("error", None):

@@ -3,6 +3,7 @@
 {
   lib,
   config,
+  inputs,
   hermes,
   ...
 }:
@@ -31,6 +32,6 @@ in
     # answered such requests with a design and a list of questions, and
     # never reached a plan. Declared, so every rebuild restores this copy.
     hermesHomeFiles."skills/productivity/problem-intake/SKILL.md" =
-      ../../../../skills/problem-intake/SKILL.md;
+      inputs.private-ai-sources.skills.problem-intake + "/SKILL.md";
   };
 }
