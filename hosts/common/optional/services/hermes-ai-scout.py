@@ -17,6 +17,9 @@ Environment: WATCHLIST, DIR, CARD_BODY. Needs `hermes` and `yt-dlp` on PATH.
 Watchlist (JSON, every part optional):
   youtube      [{"name", "channel_id", "note"}]
   releases     [{"name", "repo"}]                GitHub owner/name
+  networks     [{"name", "repo", "note"}]        GitHub owner/name: who owns the original, which forks move, and whether this one went quiet
+  repositories [{"name", "query", "note"}]       a GitHub repository search: each once, and again as its stars double
+  plugins      [{"name", "words", "min_stars", "note"}]  Hermes's plugin catalog: entries matching a regular expression
   huggingface  [{"name", "query"}]               the query of /api/models
   hackernews   {"queries": [...], "min_points"}  stories and comments
   interests    {"want": [...], "skip": [...]}    uses of agents worth noting, and not
@@ -87,6 +90,41 @@ def releases(source, since):
             yield r["tag_name"], when(r["published_at"]), f"{short(r['name'] or r['tag_name'], 100)}: {short(r['body'], 300)}", r["html_url"]
 
 
+def repository(r):
+    return (f"{short(r['full_name'], 150)}{', ARCHIVED' if r['archived'] else ''}: {r['stargazers_count']} stars, {r['forks_count']} forks, "
+            f"last push {r['pushed_at'][:10]}: {short(r['description'], 200)}")
+
+
+def networks(source, since):
+    api = "https://api.github.com/repos/"
+    ours = json.loads(get(api + source["repo"]))
+    root = ours.get("source") or ours
+    still = (datetime.now(timezone.utc) - when(ours["pushed_at"])).days // 30
+    if still or ours["archived"]:
+        # Silence makes no item of its own, so say it once a month.
+        yield f"{ours['full_name']} {ours['archived']} still {still}", when(ours["pushed_at"]), f"the one we watch has gone quiet, {repository(ours)}", ours["html_url"]
+    # A new owner or an archived original is news without any push.
+    yield f"{root['full_name']} {root['archived']} {root['pushed_at']}", when(root["pushed_at"]), f"the original, {repository(root)}", root["html_url"]
+    for r in json.loads(get(f"{api}{root['full_name']}/forks?sort=newest&per_page=100")):
+        # A fork starts with the original's last push; only a later one is its own work.
+        if r["pushed_at"] > r["created_at"] and when(r["pushed_at"]) > since:
+            yield f"{r['full_name']} {r['pushed_at']}", when(r["pushed_at"]), f"fork, {repository(r)}", r["html_url"]
+
+
+def repositories(source, since):
+    q = urllib.parse.urlencode({"q": source["query"], "sort": "updated", "per_page": 50})
+    for r in json.loads(get("https://api.github.com/search/repositories?" + q))["items"]:
+        yield f"{r['full_name']} {(r['stargazers_count'] // 25).bit_length()}", when(r["pushed_at"]), repository(r), r["html_url"]
+
+
+def plugins(source, since):
+    # Everything in one file of several megabytes, so the words do the choosing.
+    for p in json.loads(get("https://hermes-agent.nousresearch.com/docs/api/plugins.json")):
+        stars = p.get("stars") or 0
+        if p.get("updatedAt") and stars >= source["min_stars"] and re.search(source["words"], f"{p['name']} {p['description'][:500]}", re.IGNORECASE):
+            yield p["name"], when(p["updatedAt"]), f"{short(p['name'], 100)}, {p['tier']}, {stars} stars, in the catalog since {p['addedAt'][:10]}: {short(p['description'], 400)}", p["repo"]
+
+
 def huggingface(source, since):
     for m in json.loads(get("https://huggingface.co/api/models?limit=50&" + source["query"])):
         yield m["id"], when(m["createdAt"]), f"{short(m['id'], 150)}: {m.get('likes', 0)} likes, {m.get('downloads', 0)} downloads", f"https://huggingface.co/{m['id']}"
@@ -107,7 +145,7 @@ def hackernews(source, since):
 
 
 def sources(watchlist):
-    for read in (youtube, releases, huggingface):
+    for read in (youtube, releases, networks, repositories, plugins, huggingface):
         for s in watchlist.get(read.__name__, []):
             yield f"{read.__name__}: {s['name']}", read, s
     news = watchlist.get("hackernews", {})
@@ -122,8 +160,8 @@ def collect(watchlist, state, now):
     for name, read, source in sources(watchlist):
         since = when(state["since"][name]) if name in state["since"] else now - FIRST_LOOK
         try:
-            # A trending model can be older than the last look, so it only has to be new to us.
-            found = [i for i in read(source, since) if i[1] > since or read is huggingface]
+            # A trending model or a repository can be older than the last look, so it only has to be new to us.
+            found = [i for i in read(source, since) if i[1] > since or read in (networks, repositories, huggingface)]
         except (OSError, ValueError, KeyError, TypeError, ET.ParseError) as e:
             failed.append(f"{name}: {type(e).__name__}: {short(str(e), 200)}")
             continue

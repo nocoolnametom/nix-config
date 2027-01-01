@@ -1664,10 +1664,10 @@
         ]
       },
       "locked": {
-        "lastModified": 1798817629,
-        "narHash": "sha256-M6V+a/vVapHWE43uqw/Btt7qEk9wF5rj85abOnA0RzA=",
+        "lastModified": 1798825969,
+        "narHash": "sha256-wJRGvPXJYifKbBccZZpLt8BWG4I38Q0BOSr8FFoMoe4=",
         "ref": "main",
-        "rev": "6d6d88af55712596d193889b5bac2a5ddf375795",
+        "rev": "32773bbcd23e3ef6cbdfc4a61f7e3735a73c0630",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@github.com/nocoolnametom/private-ai-sources.git"

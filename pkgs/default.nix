@@ -15,6 +15,7 @@ rec {
   comfyui-rocm = pkgs.callPackage ./comfyui-rocm { };
   comfyui-video-api = pkgs.callPackage ./comfyui-video-api { };
   display-info = pkgs.callPackage ./display-info { };
+  failure-report = pkgs.callPackage ./failure-report { };
   split-my-cbz = pkgs.callPackage ./split-my-cbz { };
   stash-vr = pkgs.callPackage ./stash-vr { };
   stashapp = pkgs.callPackage ./stashapp { };

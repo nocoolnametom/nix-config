@@ -50,6 +50,7 @@ in
     "hosts/common/optional/services/hermes-system.nix" # Hermes as a system service; off until services.hermes-system.enable
     # "hosts/common/optional/services/hermes-scouting-videos.nix" # replaced by the weekly pebble-scout chain (hermes-system.nix); its outstanding cards count toward capacity until done/archived
     "hosts/common/optional/services/hermes-ai-scout.nix" # weekly: what is new for the local AI setup, in the Hermes Inbox
+    "hosts/common/optional/services/hermes-failure-reports.nix" # failed units: cards and a morning note
     "hosts/common/optional/services/hermes-pebble-inbox.nix" # Hermes Routine: finished or blocked Pebble videos go to the Hermes Inbox
     "hosts/common/optional/services/pebble-index-hermes-relay.nix" # Index 01 ring -> Hermes index01 webhook
     "hosts/common/optional/services/proton-bridge.nix" # Proton Mail Bridge on 127.0.0.1 for the Hermes mail profile
@@ -365,6 +366,9 @@ in
     enable = true;
     watchlist = inputs.private-ai-sources.assets.aiScout.watchlist;
   };
+
+  # Cards for one quiet host first; the morning note covers them all.
+  services.hermes-failure-reports.cardHosts = [ "durin" ];
 
   services.hermes-system = {
     enable = true;

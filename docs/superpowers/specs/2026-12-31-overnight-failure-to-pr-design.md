@@ -1,6 +1,12 @@
 # Overnight failures become a reviewed pull request by morning
 
-Status: design only, nothing built.
+Status: built 2027-01-01 (`pkgs/failure-report`, `hosts/common/optional/services/hermes-failure-reports.nix`).
+It is off until nix-secrets names the topic. Differences from the design below:
+
+- The report is sent ten minutes after the failure, so it can say whether the unit recovered.
+- Reports are read every two hours, day and night, with at most three cards in 24 hours.
+- Cards start with durin at once (`cardHosts`), instead of after two weeks. The note covers every host.
+- comin's failed builds and deploys are not reported yet; they still go to Pushover.
 
 ## Goal
 

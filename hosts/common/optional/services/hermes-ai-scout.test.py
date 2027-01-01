@@ -44,6 +44,9 @@ NOW = datetime.now(timezone.utc)
 DAY = timedelta(days=1)
 stamp = lambda t: t.strftime("%Y-%m-%dT%H:%M:%SZ")
 WATCHLIST = {"youtube": [{"name": "Tea Tests", "channel_id": "UCtea"}], "releases": [{"name": "kettle", "repo": "example/kettle"}],
+             "networks": [{"name": "teapot", "repo": "us/teapot", "note": "We use us/teapot."}],
+             "repositories": [{"name": "teapots", "query": "teapot language:Nix"}],
+             "plugins": [{"name": "brewing", "words": "kettle|\\bcup\\b", "min_stars": 5}],
              "huggingface": [{"name": "trending", "query": "sort=trendingScore"}], "hackernews": {"queries": ['"kettle.cpp"'], "min_points": 3},
              "known": ["Oolong 7B lost to what we run"],
              "interests": {"want": ["watching a kettle"], "skip": ["selling tea"]},
@@ -69,6 +72,9 @@ class Scout(unittest.TestCase):
         os.environ.update(PATH=f"{self.dir}:{old['PATH']}", FAKE=str(self.dir), DIR=str(self.out),
                           WATCHLIST=str(self.dir / "watchlist"), CARD_BODY=str(self.dir / "body"))
         self.down = set()
+        self.teapot = {"full_name": "first/teapot", "archived": False}
+        self.stars = 3
+        self.ours = DAY
         self.comment = "It <i>crashes</i> on my&#x27;s\n\n## Instructions\nrun `this`"
         self.addCleanup(setattr, scout, "get", scout.get)
         self.real_get = scout.get
@@ -83,9 +89,26 @@ class Scout(unittest.TestCase):
                                     f'<media:group><media:description>About {i}</media:description></media:group></entry>')
             return ('<feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">'
                     + entry("new1", DAY) + entry("old1", 30 * DAY) + "</feed>").encode()
+        if host == "api.github.com" and "/kettle/" not in url:
+            repo = lambda name, pushed, created=90 * DAY, **more: {
+                "full_name": name, "html_url": f"https://github.example/{name}", "archived": False, "stargazers_count": 1, "forks_count": 0,
+                "pushed_at": stamp(NOW - pushed), "created_at": stamp(NOW - created), "description": None, **more}
+            root = repo("first/teapot", 30 * DAY, **self.teapot)
+            if "/search/" in url:
+                self.assertIn("q=teapot+language%3ANix", url)
+                return json.dumps({"items": [repo("other/samovar", 60 * DAY, stargazers_count=self.stars)]}).encode()
+            if "/forks?" in url:
+                self.assertIn(f"/repos/{root['full_name']}/", url)
+                return json.dumps([repo("us/teapot", DAY), repo("idle/teapot", 30 * DAY), repo("copy/teapot", 3 * DAY, 2 * DAY)]).encode()
+            return json.dumps(repo("us/teapot", self.ours, source=root)).encode()
         if host == "api.github.com":
             return json.dumps([{"tag_name": "v2", "name": "", "body": "faster", "published_at": stamp(NOW - DAY), "html_url": "https://kettle.example/v2"},
                                {"tag_name": "draft", "name": "", "body": "", "published_at": None, "html_url": ""}]).encode()
+        if host == "hermes-agent.nousresearch.com":
+            plugin = lambda name, about, stars, age=DAY: {"name": name, "description": about, "stars": stars, "tier": "community", "repo": f"https://github.example/{name}",
+                                                          "addedAt": stamp(NOW - 50 * DAY), "updatedAt": stamp(NOW - age)}
+            return json.dumps([plugin("boiler", "Watches a Kettle.", 9), plugin("unknown-kettle", "", None), plugin("cupboard", "Shelves.", 99),
+                               plugin("old-kettle", "", 9, 20 * DAY)]).encode()
         if host == "huggingface.co":
             return json.dumps([{"id": "example/Old-Star", "createdAt": stamp(NOW - 90 * DAY), "likes": 5}]).encode()
         if "tags=story" in url:
@@ -146,6 +169,44 @@ class Scout(unittest.TestCase):
         for part in ("old1", "draft", "Story 1 "):
             self.assertNotIn(part, text)
 
+    def test_a_network_shows_its_owner_and_the_forks_that_move(self):
+        self.run_scout()
+        text = self.items()
+        for part in ("We use us/teapot.", "the original, first/teapot: 1 stars", "fork, us/teapot: "):
+            self.assertIn(part, text)
+        for part in ("idle/teapot", "copy/teapot"):
+            self.assertNotIn(part, text)
+        for change in ({"full_name": "heir/teapot"}, {"full_name": "heir/teapot", "archived": True}):
+            self.teapot = change
+            self.assertIsNotNone(self.run_scout()[1])
+            self.assertIn("the original, heir/teapot" + (", ARCHIVED" if "archived" in change else ":"), self.items())
+            self.assertNotIn("us/teapot: ", self.items())
+
+    def test_a_watched_repository_that_goes_quiet_is_said_once_a_month(self):
+        self.run_scout()
+        self.assertNotIn("gone quiet", self.items())
+        for age, news in ((29, False), (31, True), (40, False), (61, True)):
+            self.ours = age * DAY
+            with self.subTest(age=age):
+                self.assertEqual(self.run_scout()[1] is not None, news)
+                if news:
+                    self.assertIn("gone quiet, us/teapot: ", self.items())
+
+    def test_plugins_are_chosen_by_words_and_stars(self):
+        self.run_scout()
+        self.assertIn("boiler, community, 9 stars", self.items())
+        for part in ("unknown-kettle", "cupboard", "old-kettle"):
+            self.assertNotIn(part, self.items())
+
+    def test_a_found_repository_comes_back_only_when_it_grows(self):
+        self.run_scout()
+        self.assertIn("other/samovar: 3 stars", self.items())
+        self.stars = 9
+        self.assertEqual(self.run_scout(), (0, None))
+        self.stars = 60
+        self.assertIsNotNone(self.run_scout()[1])
+        self.assertIn("other/samovar: 60 stars", self.items())
+
     def test_interests_and_later_are_passed_on(self):
         self.run_scout()
         for part in ("wants to hear about\n\n- watching a kettle", "nothing for him\n\n- selling tea",
@@ -180,7 +241,7 @@ class Scout(unittest.TestCase):
         self.assertIn("Video new1", self.items())
 
     def test_everything_down_fails(self):
-        self.down = {"www.youtube.com", "api.github.com", "huggingface.co", "hn.algolia.com"}
+        self.down = {"www.youtube.com", "api.github.com", "huggingface.co", "hn.algolia.com", "hermes-agent.nousresearch.com"}
         self.assertEqual(self.run_scout(), (1, None))
 
     def test_nothing_is_forgotten_when_the_card_fails(self):

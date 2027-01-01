@@ -43,7 +43,18 @@ let
     # The account is hermes-mail; its password sits under this key in nix-secrets.
     secret = "homelab/ntfy/service-users/hermes-email";
   };
-  allUsers = ntfyUsers ++ serviceUsers;
+  allUsers = ntfyUsers ++ serviceUsers ++ failureUsers;
+
+  # Reports of failed units (systemd-failure-pushover.nix): every server writes
+  # with one account that can't read them; Hermes's account reads. Present once
+  # nix-secrets names the topic.
+  failureTopic = configVars.ntfy.topics.service-failures or null;
+  failureUser = "failure-reporter";
+  failureUsers = lib.optional (failureTopic != null) {
+    name = failureUser;
+    role = "user";
+    secret = "homelab/ntfy/service-users/${failureUser}";
+  };
 
   authFile = "/var/lib/ntfy-sh/user.db";
   # Use unstable to track the most recent stable-ish ntfy version.
@@ -124,7 +135,8 @@ in
     "*:${vehicleTopic}:deny-all"
     "*:${ringTopic}:deny-all"
   ]
-  ++ lib.optional (mailTopic != null) "*:${mailTopic}:deny-all";
+  ++ lib.optional (mailTopic != null) "*:${mailTopic}:deny-all"
+  ++ lib.optional (failureTopic != null) "*:${failureTopic}:deny-all";
 
   # One sops secret per SSO user — each file contains only the plaintext password.
   # In nix-secrets, add these under the ntfy key in the relevant SOPS YAML, e.g.:
@@ -216,6 +228,10 @@ in
         ${ntfyBin} access "${ringUser}" "${ringTopic}" read-write || failed=1
         ${lib.optionalString (mailTopic != null) ''
           ${ntfyBin} access "${mailUser}" "${mailTopic}" read-write || failed=1
+        ''}
+        ${lib.optionalString (failureTopic != null) ''
+          ${ntfyBin} access "${failureUser}" "${failureTopic}" write-only || failed=1
+          ${ntfyBin} access "${hermesUser}" "${failureTopic}" read-only || failed=1
         ''}
         exit "$failed"
       '';

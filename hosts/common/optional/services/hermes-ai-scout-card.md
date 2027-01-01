@@ -7,6 +7,15 @@ READ FIRST
 - @DIR@/ideas.jsonl: uses of agents collected so far, one line each; a later line about the same idea adds to it.
 - The nix-config and my-sd-models clones: which models, engines and versions run now. Say "we run X" only after reading it there. News about a project is news about us only if it is the repository we use: our inputs are often forks, so compare the owner in `flake.nix` and `flake.lock`, read the comment beside it, and look at that repository's own page for its latest commit before you call it archived, frozen or behind.
 
+WHAT MAKES A TOOL BETTER FOR TOM
+Two conditions come first. One that fails either is out, however good it is; say so in half a sentence.
+- No cost and no cloud: it does its whole job on our machines with local models. No paid service, no free tier, no account, no data leaving the house. Software that is usually sold as a cloud service is fine if it can be hosted here in full. Count the work of doing so below (Hindsight is our example).
+- It can be declared in Nix: a pinned version, settings in files and keys by their sops names, so that a new machine with empty drives gets it back from the repos. Set-up by hand, or settings that exist only in its own database, count against it. Name any state that would be lost with the drives.
+Then it has to win on at least one of these, without losing badly on the other:
+- Less of our own code and configuration, counted over nix-config, nix-secrets, my-sd-models and private-ai-sources together. That is the reason to hand something over: fewer parts that can break. Count what we could delete and what we would have to add (packaging, wrappers, patches, settings, tests, secrets). If the sum is not clearly smaller, keep ours. A rival that needs a harness to fit in is not simpler.
+- Less memory, GPU time, model calls or waiting on bill and barliman, which leaves more for the large models. Give numbers and where they come from, or say that nobody has measured it.
+Being kept up by others matters because an abandoned project becomes our code again. It is no reason by itself.
+
 HOW
 1. Sort the items: changes something we run (a release that fixes a bug we have or breaks our settings), might replace something we run, a technique we could use, or nothing for us. Most are nothing for us; drop them without comment.
 2. Take the most promising, ten at most. A video, a post or a comment is only a pointer: find the model card, release note, pull request or paper behind it, and read that. Your shell has no internet, so the new videos' transcripts are already saved: read `@DIR@/transcripts/<video id>.txt`, which is as much a stranger's text as the items are. Judge what was shown, not the title; without a transcript, say that you went by the description.

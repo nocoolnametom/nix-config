@@ -96,7 +96,9 @@
     nixified-ai.url = "github:nixified-ai/flake";
 
     # AMD-focused Lemonade/ROCm/NPU stack for Strix hardware. A fork: the
-    # original (noamsto/nix-amd-ai) was archived in December 2026.
+    # original (noamsto/nix-amd-ai) was archived in December 2026. It has since
+    # moved to tomberek/nix-amd-ai and is open again, without new commits as of
+    # 2027-01-01; hermes-ai-scout watches both.
     nix-amd-ai.url = "github:eyduh/nix-amd-ai";
 
     # Gufo inference engine for Strix Halo, pinned to a release. Keeps its own

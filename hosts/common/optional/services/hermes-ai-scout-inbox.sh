@@ -11,7 +11,8 @@
 # cut off, the next check tries again, three times in all.
 #
 # Environment: DIR (the scout's folder), JOBS (Hermes's jobs.json), JOB_NAME
-# (the Routine's name), BUSY_UNIT (the model trials' unit).
+# (the Routine's name), BUSY_UNIT (the model trials' unit); TITLE (the note's
+# heading) and IDEAS=0 (no line about ideas) for hermes-failure-reports.nix.
 set -euo pipefail
 shopt -s nullglob
 : "${DIR:?}" "${JOBS:?}" "${JOB_NAME:?}" "${BUSY_UNIT:?}"
@@ -71,13 +72,13 @@ for items in "$DIR"/items-*.md; do
 	report=$DIR/report-$date.md
 	! grep -Fxq "$date" "$posted" || continue
 	if [ -s "$report" ]; then
-		echo "**AI scout, $date**"
+		echo "**${TITLE:-AI scout}, $date**"
 		echo
 		cat "$report"
-		ideas "$date"
+		[ "${IDEAS:-1}" = 0 ] || ideas "$date"
 		give "$date"
 	elif [ -n "$(find "$items" -mmin +2880)" ] && ! grep -Fxq "missing $date" "$posted"; then
-		echo "AI scout: the card of $date has written no report in two days. Its items are in $items."
+		echo "${TITLE:-AI scout}: the card of $date has written no report in two days. Its items are in $items."
 		give "missing $date"
 	fi
 done

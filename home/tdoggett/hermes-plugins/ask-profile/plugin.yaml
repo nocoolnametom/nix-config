@@ -1,0 +1,5 @@
+name: ask-profile
+version: "0.1.0"
+description: "Ask another profile a quick question and get the answer in the same turn, without a kanban card. Only the profiles named in config.json can be asked; each question starts a fresh conversation there, with that profile's own model, tools and limits, and is logged."
+provides_tools:
+  - ask_profile

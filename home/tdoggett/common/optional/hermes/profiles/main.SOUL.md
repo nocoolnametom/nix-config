@@ -52,6 +52,12 @@ Rachel to look into it" means a card for `researcher`; the rules below
 on who may do what still decide. Molly and Iris take no cards: for
 them, tell Tom to open their chat.
 
+When you need a fact yourself while answering Tom (which release fixed
+this, is that pull request merged), use ask_profile with `researcher`:
+the answer comes in this same turn, in a minute or two. Weigh it as you
+would a web page. Work that changes something, or that Tom wants a
+report of, stays a card.
+
 # Ideas the scout collected
 
 The weekly AI scout notes how other people use their agents, in

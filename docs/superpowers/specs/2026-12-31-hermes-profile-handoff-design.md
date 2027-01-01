@@ -1,6 +1,13 @@
 # Hermes profiles handing work to each other outside the kanban board
 
-Status: design only, nothing built.
+Status: built 2027-01-01, differently from the design below: the `ask_profile` tool
+(`home/tdoggett/hermes-plugins/ask-profile`) in the main profile, for `researcher` only.
+
+- `message_agent` still works only in a Bot Chat in 1.1.2 and answers later. `ask_profile` runs
+  `hermes -p NAME chat -q`, so it works in every chat, answers in the same turn and starts fresh each time.
+- The list of who may be asked is the tool's own, so no second plugin has to block anything.
+- `lab` is left out: its answers could carry limited-access data into a profile with web tools.
+- Step 1, ten real questions that way: all ten answered usefully in 32 to 158 seconds (median 61).
 
 ## Goal
 

@@ -366,6 +366,7 @@ let
     # lack the board's.
     platform_toolsets = lib.genAttrs [ "cli" "ntfy" ] (_: [
       "a2a"
+      "ask_profile"
       "browser"
       "clarify"
       "code_execution"
@@ -580,6 +581,7 @@ in
     profiles.default.plugins.enabled = [
       "next-prompt"
       "herald-push"
+      "ask-profile"
     ];
     # The build-team roles load the team skills (hermes-build-team.nix), but
     # the main profile did not, so the conventions the team writes there never

@@ -62,7 +62,13 @@ in
         # A reranker reads each memory in one batch, and llama-server's default
         # is 512 tokens: one longer memory failed the whole recall with an HTTP
         # 500, so Hermes answered without any. 8192 is this model's full context.
-        { ${rerankerRecipe}.llamacpp_args = lib.mkDefault "-b 8192 -ub 8192"; }
+        # --parallel scores 32 of a lookup's 300 memories at a time: 6 s instead
+        # of 19 (2027-01-01), for the same top 10. Don't lower
+        # HINDSIGHT_API_RERANKER_MAX_CANDIDATES for speed: at 50, over half of
+        # the best five memories were cut before they were scored.
+        {
+          ${rerankerRecipe}.llamacpp_args = lib.mkDefault "-b 8192 -ub 8192 --parallel 32 --kv-unified";
+        }
       ];
 
       sops.secrets."homelab/lemonade/api-key" = { };

@@ -1071,8 +1071,11 @@ works. The `hermes-pebble-scout` timer still starts the videos.
       them from the scout host to barliman first; tested by hand with `MEDIA:`
       lines. Hermes refuses files under `/var/lib` except in its own
       `cache/{videos,images,documents}`
-- [ ] Maybe archive reviewed videos to Google Drive with Hermes's connector
-      (100 MB limit per file; uploading is untested)
+- [ ] Archive reviewed videos to Google Drive ("Pebble videos/hermes-N/") with
+      Hermes's connector. Tested by hand with hermes-3 on 2027-01-01. Use the
+      connector's "Resumable Upload" for videos: plain "Upload File" stops at
+      5 MB. Hermes's own cap is 100 MB per file, and it refuses to upload
+      anything from `/var/lib`, its own cache included
 
 ## Phase 4: Only if needed
 

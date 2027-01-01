@@ -194,6 +194,34 @@ in
         description = "Pushover priority (-2 to 2, where 1 = high priority, 2 = emergency)";
       };
     };
+
+    report = {
+      enable = lib.mkEnableOption ''
+        a report of each failure, with the unit's last log lines (redacted), to a private ntfy
+        topic, for a program to read (pkgs/failure-report)'';
+      url = lib.mkOption {
+        type = lib.types.str;
+        example = "https://ntfy.example.org";
+        description = "The ntfy server.";
+      };
+      topic = lib.mkOption {
+        type = lib.types.str;
+        description = "Topic to post to. Logs can hold private things, so it must deny everyone without a grant.";
+      };
+      user = lib.mkOption {
+        type = lib.types.str;
+        description = "ntfy account; it only needs to write.";
+      };
+      passwordFile = lib.mkOption {
+        type = lib.types.path;
+        description = "Path to a file with that account's password.";
+      };
+      delaySeconds = lib.mkOption {
+        type = lib.types.ints.unsigned;
+        default = 600;
+        description = "How long to wait before reporting, to see whether the unit recovers by itself.";
+      };
+    };
   };
 
   config = lib.mkIf (cfg.enable && (builtins.lessThan 0 (builtins.length systemdServices))) {
@@ -287,6 +315,33 @@ in
           '';
         };
       }
+      # Report for a program to read (only if enabled)
+      // lib.optionalAttrs (cfg.report.enable) {
+        "notify-report@" = {
+          description = "Report the failure of %i to ntfy";
+          # Not ended by a deploy while it waits.
+          restartIfChanged = false;
+          environment = {
+            NTFY_URL = cfg.report.url;
+            NTFY_TOPIC = cfg.report.topic;
+            NTFY_USER = cfg.report.user;
+            NTFY_PASSWORD_FILE = "%d/password";
+            DELAY_SECONDS = toString cfg.report.delaySeconds;
+            REVISION =
+              if config.system.configurationRevision == null then "" else config.system.configurationRevision;
+          };
+          path = [ pkgs.systemd ];
+          # oneshot, so that it counts as starting while it waits: systemd then
+          # starts no second copy for a unit in a crash loop.
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = "${lib.getExe pkgs.failure-report} send %i";
+            LoadCredential = "password:${cfg.report.passwordFile}";
+            DynamicUser = true;
+            SupplementaryGroups = [ "systemd-journal" ];
+          };
+        };
+      }
       # Add onFailure handlers to monitored services
       // (lib.attrsets.genAttrs systemdServices (
         name:
@@ -294,7 +349,8 @@ in
           # Build list of notifiers based on what's enabled
           notifiers =
             lib.optional cfg.email.enable "notify-email@%i.service"
-            ++ lib.optional cfg.pushover.enable "notify-pushover@%i.service";
+            ++ lib.optional cfg.pushover.enable "notify-pushover@%i.service"
+            ++ lib.optional cfg.report.enable "notify-report@%i.service";
         in
         {
           onFailure = lib.mkBefore notifiers;
