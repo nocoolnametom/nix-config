@@ -74,7 +74,7 @@ let
   user = "cbz-summary-batch";
   keySecret = "homelab/cbz-summary-batch/ssh-key";
   apiKeySecret = "cbz-summary-batch/lemonade-api-key";
-  rules = "${inputs.nix-secrets}/assets/manga-tag-rules.json";
+  rules = "${inputs.private-ai-sources.assets.manga.tagRules}";
   # Every stage: build-cbz-summary sets up its model connection even with
   # --magi-only, and the config's default key is the main user's.
   keyArgs = [
@@ -142,8 +142,11 @@ let
       second_pass = cfg.seriesCast && cfg.seriesCastSecondPass;
       second_pass_args = keyArgs ++ shareArgs;
       inherit (cfg) refresh;
-      # Only noted in the sidecars: a new commit there makes nothing out of date.
-      inputs.nix-secrets = inputs.nix-secrets.rev or "unknown";
+      # Only noted in the sidecars: a new commit in one makes nothing out of date.
+      inputs = {
+        nix-secrets = inputs.nix-secrets.rev or "unknown"; # the content check's question
+        private-ai-sources = inputs.private-ai-sources.rev or "unknown"; # the rest
+      };
       normalize_cbz_tags = lib.getExe pkgs.normalize-cbz-tags;
       vocabulary = bcs.tagVocabulary;
       inherit rules;

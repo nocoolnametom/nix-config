@@ -1205,10 +1205,10 @@
     },
     "nix-secrets": {
       "locked": {
-        "lastModified": 1798778434,
-        "narHash": "sha256-P9mjLKarI2fQjAeRpM2HxjcQIy49jVvxeT2VP9KvL+I=",
+        "lastModified": 1798814642,
+        "narHash": "sha256-dkrosXKMQASE0AiwmXhT8+b8SAhIUTtQ4DRJYRccYgs=",
         "ref": "main",
-        "rev": "67b0173767c8288f77acf8c229a4aeeeb03e6d07",
+        "rev": "8c054ed91e606f64ffb7bc98ce9def7122f52d7c",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@github.com/nocoolnametom/nix-secrets.git"
@@ -1654,6 +1654,31 @@
         "type": "github"
       }
     },
+    "private-ai-sources": {
+      "inputs": {
+        "git-hooks": [
+          "pre-commit-hooks"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798813918,
+        "narHash": "sha256-ip80a8vX8OE34BgPXH6g+Xe8gHMojFA2sPFuxYk5mHk=",
+        "ref": "main",
+        "rev": "9289ba4c7f49c064d0e6970e68e6848f7877a0b9",
+        "shallow": true,
+        "type": "git",
+        "url": "ssh://git@github.com/nocoolnametom/private-ai-sources.git"
+      },
+      "original": {
+        "ref": "main",
+        "shallow": true,
+        "type": "git",
+        "url": "ssh://git@github.com/nocoolnametom/private-ai-sources.git"
+      }
+    },
     "pyproject-build-systems": {
       "inputs": {
         "nixpkgs": [
@@ -1738,6 +1763,7 @@
         "orion": "orion",
         "plasma-manager": "plasma-manager",
         "pre-commit-hooks": "pre-commit-hooks_2",
+        "private-ai-sources": "private-ai-sources",
         "sops-nix": "sops-nix",
         "stylix": "stylix",
         "stylix-unstable": "stylix-unstable"

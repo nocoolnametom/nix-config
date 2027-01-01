@@ -337,7 +337,7 @@ in
   # nothing lifts it (it outlasts the wait and the trial); one somebody else set
   # is left alone.
   services.model-trials = {
-    extraTasks = "${inputs.nix-secrets}/model-trial-tasks";
+    extraTasks = inputs.private-ai-sources.assets.modelTrialTasks;
     runMinutes = 240; # 12 tasks, 3 times each, with and without a LoRA
     requesters = [
       config.services.agent-worker.user
@@ -363,7 +363,7 @@ in
 
   services.hermes-ai-scout = {
     enable = true;
-    watchlist = "${inputs.nix-secrets}/assets/ai-scout-watchlist.json";
+    watchlist = inputs.private-ai-sources.assets.aiScout.watchlist;
   };
 
   services.hermes-system = {
@@ -408,10 +408,11 @@ in
         );
     # Read-only keys for the private repos: the nix-secrets clone above, and
     # Nix fetching nix-config's private flake inputs (nix-secrets,
-    # my-sd-models) when the service user evaluates it.
+    # my-sd-models, private-ai-sources) when the service user evaluates it.
     github.deployKeys = {
       "${configVars.handle}/nix-secrets" = "homelab/hermes/nix-secrets-deploy-key";
       "${configVars.handle}/my-sd-models" = "homelab/hermes/my-sd-models-deploy-key";
+      "${configVars.handle}/private-ai-sources" = "homelab/hermes/private-ai-sources-deploy-key";
     };
   };
 

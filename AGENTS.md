@@ -43,10 +43,10 @@ still applies before suggesting it.
 - **Keep the repo publicly appropriate.** Anyone can read it, so everything in it (code, comments, docs,
   test data, prompts, file names, commit messages, PR text) must be fit for a general audience.
   - **Private content goes in a private input, never here.** Prompts, tag rules, word lists and content-check
-    criteria that describe explicit or age-related material live in `nix-secrets` (for example
-    `assets/manga-prompts.json`); model and LoRA specifics live in `my-sd-models`. Public code only exposes a
+    criteria that describe explicit or age-related material live in `private-ai-sources` (the content check's
+    own prompt in `nix-secrets`); model and LoRA specifics live in `my-sd-models`. Public code only exposes a
     neutral option and reads the value; if the value is required, fail when it is missing. If the private side
-    needs a change, say exactly what to add and let the owner add it.
+    needs a change, open a pull request there, or for `nix-secrets` say exactly what to add and let the owner add it.
   - **Invent all sample data.** Never copy titles, artists, character names, tags, dialogue, summaries or file
     names from the owner's library or from a real run into tests, examples, prompts or comments, even when they
     look harmless. Use made-up ones ("Example Author", "Tea Shop", "Yamada Hanako").
@@ -59,6 +59,16 @@ still applies before suggesting it.
     strings in `nix-secrets`' `publicRepo.forbiddenStrings` (Home Manager writes them to
     `~/.config/nix-config/forbidden-strings`); never write those strings here. When it reports a line, reword
     the line. If a listed string is legitimate, ask the owner.
+- **Four repos; take the first that fits.**
+  1. `nix-secrets`: secrets, personal details, addresses, work matters, and anything that decides what an
+     agent may do or what gets flagged. Agents never change it; say what to add and the owner adds it.
+  2. `my-sd-models` (private): which models run where, and model, LoRA and node definitions.
+  3. `nix-config` (this repo, public): what is useful to someone else and builds without a private input.
+  4. `private-ai-sources` (private): everything else, such as prompts, lists and homelab-only packages and
+     modules. Agents may open pull requests there.
+
+  A change in 2 or 4 goes live when `nix flake update <input>` is merged here. That diff shows only a hash, so
+  say in the pull request which commits it brings in, without their private content.
 - **Never create or edit secrets.** If a change needs a secret, name the sops key and any constraints on its
   value; the owner adds it by hand.
 
@@ -93,7 +103,7 @@ still applies before suggesting it.
 - **Stylix** (theming), **Arion** (Docker Compose)
 - Custom modules: stashapp, kavitan, per-user-vpn, dns-failover, rsync-cert-sync
 - Custom packages: religious sites (journalofdiscourses, mormoncanon), stashapp, CBZ tools
-- Private repos: my-wordpress-plugins, my-sd-models, nix-secrets (SSH auth required)
+- Private repos: my-wordpress-plugins, my-sd-models, private-ai-sources, nix-secrets (SSH auth required)
 
 ## Standard Import Pattern
 
@@ -209,7 +219,7 @@ After `nix flake update`, builds often fail. **Resolution steps**:
 
 **Impermanence**: Several machines wipe root on boot. Only `/nix`, `/boot`, and explicitly persisted directories survive. Check `persistence.nix` files.
 
-**Private repos**: `my-wordpress-plugins`, `my-sd-models`, `nix-secrets` require SSH auth on each machine.
+**Private repos**: `my-wordpress-plugins`, `my-sd-models`, `private-ai-sources`, `nix-secrets` require SSH auth on each machine.
 
 **Archived systems**: Networking data in `nix-secrets` under `networking.archived.*`. Active systems may reference archived networking. Not actively maintained, expect build errors.
 

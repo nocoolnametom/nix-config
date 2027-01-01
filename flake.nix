@@ -153,6 +153,12 @@
     # Authenticate via ssh and use shallow clone
     nix-secrets.url = "git+ssh://git@github.com/nocoolnametom/nix-secrets.git?ref=main&shallow=1";
     nix-secrets.inputs = { };
+
+    # Private data and homelab-only code that AI agents may change by PR.
+    # Secrets and personal details stay in nix-secrets.
+    private-ai-sources.url = "git+ssh://git@github.com/nocoolnametom/private-ai-sources.git?ref=main&shallow=1";
+    private-ai-sources.inputs.nixpkgs.follows = "nixpkgs";
+    private-ai-sources.inputs.git-hooks.follows = "pre-commit-hooks";
   };
 
   outputs =
@@ -180,6 +186,7 @@
       my-wordpress-plugins,
       my-sd-models,
       nix-secrets,
+      private-ai-sources,
       hermes-herald-push,
       hermes-plugin-next-prompt,
       hermes-official-plugins,

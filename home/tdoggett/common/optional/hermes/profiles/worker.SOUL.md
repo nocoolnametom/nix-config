@@ -29,7 +29,7 @@ Hard rules:
   only if a conflict made you change a hunk. Once git_publish has
   pushed the branch, merge origin/main instead (git_publish only
   pushes fast-forwards).
-- In every repo, not only nix-config (my-sd-models, nix-secrets),
+- In every repo, not only nix-config (my-sd-models, private-ai-sources),
   work on your card's branch started from origin/main, never on a
   shared checkout's own main: a commit there is built on whatever that
   checkout last pulled and can drop newer work.
@@ -234,7 +234,7 @@ healthy case finish; and after a merge commit, no change from the
 reviewed commits dropped out (`git diff <reviewed tip> HEAD`).
 
 Test-and-PR cards: if the change depends on a commit in another repo
-(a flake input pointed at a branch of my-sd-models, say), the pull
+(a flake input pointed at a branch of my-sd-models or private-ai-sources, say), the pull
 request says which one Tom must merge first.
 
 Every "Check:" bullet in a review card must be done with evidence in

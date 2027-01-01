@@ -292,6 +292,15 @@ let
       done
     '';
   };
+  cloudProviders = config.hardware.amd-npu.lemonade.settings.cloud_providers or [ ];
+  providersRefresh = pkgs.writeShellApplication {
+    name = "lemonade-providers-refresh";
+    runtimeInputs = [
+      pkgs.curl
+      pkgs.jq
+    ];
+    text = builtins.readFile ./lemonade-providers-refresh.sh;
+  };
 in
 {
   # recipeOptions are keyed by model name (builtin.<id> or user.<id>): a key
@@ -528,6 +537,30 @@ in
       OnCalendar = "*-*-* 04:30";
       RandomizedDelaySec = "30min";
       Persistent = true;
+    };
+  };
+
+  # A provider that was away when Lemonade last asked it for models (bill, during
+  # a model trial) would stay empty after it is back: see the script.
+  systemd.services.lemonade-providers-refresh = lib.mkIf (cloudProviders != [ ]) {
+    description = "Find the models of Lemonade's cloud providers that came back";
+    after = [ "lemond.service" ];
+    environment = {
+      LEMONADE_URL = "http://127.0.0.1:${port}";
+      LEMONADE_PROVIDERS = builtins.toJSON cloudProviders;
+    };
+    serviceConfig = {
+      Type = "oneshot";
+      User = configVars.username;
+      EnvironmentFile = config.sops.templates."lemonade-model-sync.env".path;
+      ExecStart = lib.getExe providersRefresh;
+    };
+  };
+  systemd.timers.lemonade-providers-refresh = lib.mkIf (cloudProviders != [ ]) {
+    wantedBy = [ "timers.target" ];
+    timerConfig = {
+      OnBootSec = "5min";
+      OnUnitActiveSec = "3min";
     };
   };
 

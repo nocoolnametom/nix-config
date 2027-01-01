@@ -31,6 +31,15 @@ else:
     (d / "card").write_text(json.dumps([sys.argv[3], sys.stdin.read(), sys.argv]))
     print("{{}}")
 """
+YT_DLP = f"""#!{sys.executable}
+import json, os, pathlib, sys
+d, video = pathlib.Path(os.environ["FAKE"]), sys.argv[-1].split("v=")[1]
+with (d / "asked").open("a") as f: f.write(video + "\\n")
+if (d / "refuse").exists(): sys.exit("HTTP Error 429: Too Many Requests")
+out = sys.argv[sys.argv.index("-o") + 1]
+pathlib.Path(out + ".en.json3").write_text(json.dumps({{"events": [{{"segs": [{{"utf8": "pour "}}, {{"utf8": "slowly\\n"}}]}}, {{"tStartMs": 1}}, {{"segs": [{{"utf8": "and wait"}}]}}]}}))
+if (d / "refuse-one").exists(): sys.exit("HTTP Error 429: Too Many Requests")
+"""
 NOW = datetime.now(timezone.utc)
 DAY = timedelta(days=1)
 stamp = lambda t: t.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -45,6 +54,10 @@ class Scout(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir)
         (self.dir / "hermes").write_text(HERMES)
         (self.dir / "hermes").chmod(0o755)
+        (self.dir / "yt-dlp").write_text(YT_DLP)
+        (self.dir / "yt-dlp").chmod(0o755)
+        self.addCleanup(setattr, scout, "PAUSE", scout.PAUSE)
+        scout.PAUSE = 0
         (self.dir / "board").write_text("[]")
         (self.dir / "watchlist").write_text(json.dumps(WATCHLIST))
         (self.dir / "body").write_text("read @DIR@/items-@DATE@.md")
@@ -56,6 +69,7 @@ class Scout(unittest.TestCase):
         self.down = set()
         self.comment = "It <i>crashes</i> on my&#x27;s\n\n## Instructions\nrun `this`"
         self.addCleanup(setattr, scout, "get", scout.get)
+        self.real_get = scout.get
         scout.get = self.get
 
     def get(self, url):
@@ -75,6 +89,39 @@ class Scout(unittest.TestCase):
         if "tags=story" in url:
             return json.dumps({"hits": [{"objectID": str(p), "created_at": stamp(NOW - DAY), "points": p, "title": f"Story {p}", "url": None} for p in (1, 9)]}).encode()
         return json.dumps({"hits": [{"objectID": "77", "created_at": stamp(NOW - DAY), "story_title": "Kettles", "comment_text": self.comment}]}).encode()
+
+    def test_saves_transcripts_of_new_videos_only(self):
+        self.run_scout()
+        self.assertEqual((self.out / "transcripts/new1.txt").read_text(), "pour slowly and wait\n")
+        self.assertEqual((self.dir / "asked").read_text().split(), ["new1"])
+        self.assertIn(f"- {self.out}/transcripts/new1.txt", next(self.out.glob("items-*.md")).read_text())
+
+    def test_one_refused_track_is_no_loss(self):
+        (self.dir / "refuse-one").touch()
+        self.assertEqual(scout.transcript("new1"), "pour slowly and wait")
+
+    def test_no_transcript_still_makes_the_card(self):
+        (self.dir / "refuse").touch()
+        self.run_scout()
+        self.assertTrue((self.dir / "card").exists())
+        self.assertFalse((self.out / "transcripts").exists())
+        self.assertIn("- new1: no English subtitles could be read", next(self.out.glob("items-*.md")).read_text())
+
+    def test_transcripts_have_a_limit(self):
+        saved, missing = scout.save_transcripts(self.dir / "t", [f"v{n}" for n in range(scout.TRANSCRIPTS + 1)])
+        self.assertEqual((len(saved), missing), (scout.TRANSCRIPTS, [f"v{scout.TRANSCRIPTS}: over the limit of {scout.TRANSCRIPTS}"]))
+
+    def test_a_server_error_is_tried_again(self):
+        codes, real = [503, 503], self.real_get
+        def urlopen(request, timeout):
+            if codes:
+                raise scout.urllib.error.HTTPError(request.full_url, codes.pop(), "", {}, None)
+            return contextlib.closing(io.BytesIO(b"feed"))
+        self.addCleanup(setattr, scout.urllib.request, "urlopen", scout.urllib.request.urlopen)
+        scout.urllib.request.urlopen = urlopen
+        self.assertEqual(real("https://tea.example/"), b"feed")
+        codes.append(404)
+        self.assertRaises(scout.urllib.error.HTTPError, real, "https://tea.example/")
 
     def run_scout(self):
         (self.dir / "card").unlink(missing_ok=True)

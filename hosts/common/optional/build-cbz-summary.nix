@@ -8,11 +8,11 @@
 }:
 let
   cfg = config.programs.build-cbz-summary;
-  # The tag vocabulary is private data, kept with the other private inputs.
-  secretsVocabulary = "${inputs.nix-secrets}/assets/manga-tag-vocabulary.json";
-  # Prompt wording specific to the library (sound effects, tagging rules, the
-  # content check's question) is private data too.
-  secretsPrompts = "${inputs.nix-secrets}/assets/manga-prompts.json";
+  # The tag vocabulary and the prompt wording specific to the library (sound
+  # effects, tagging rules) are private data that agents may propose changes to.
+  inherit (inputs.private-ai-sources.assets) manga;
+  # The content check's question is not: no agent edits the check on its work.
+  checkPrompts = "${inputs.nix-secrets}/assets/manga-prompts.json";
   keySecret = "homelab/lemonade/api-key";
   # Magiv3's pinned snapshot, as my-sd-models (nix/manga-models.nix) has hosts
   # download it into Lemonade's Hugging Face cache.
@@ -83,8 +83,8 @@ in
     };
     tagVocabulary = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
-      default = if builtins.pathExists secretsVocabulary then secretsVocabulary else null;
-      defaultText = lib.literalExpression ''"''${inputs.nix-secrets}/assets/manga-tag-vocabulary.json" if it exists, else null'';
+      default = "${manga.tagVocabulary}";
+      defaultText = lib.literalExpression ''"''${inputs.private-ai-sources.assets.manga.tagVocabulary}"'';
       description = ''
         Tag vocabulary (JSON; format at the top of pkgs/build-cbz-summary/tags.py)
         for --suggest-tags and --write-tags. null: pass --vocabulary.
@@ -110,20 +110,16 @@ in
           };
         };
       };
-      # Only the keys declared above: the file may keep notes beside them (a
+      # Only the keys declared above: the files may keep notes beside them (a
       # "_comment", an earlier prompt kept for reference), and an unknown key
       # would stop every host that imports this from evaluating (bill and
-      # barliman on 2026-12-20).
-      default =
-        if builtins.pathExists secretsPrompts then
-          builtins.intersectAttrs {
-            sound_effects = null;
-            tag_prompt_rules = null;
-            content_check_prompt = null;
-          } (lib.importJSON secretsPrompts)
-        else
-          { };
-      defaultText = lib.literalExpression ''lib.importJSON "''${inputs.nix-secrets}/assets/manga-prompts.json" if it exists, else { }'';
+      # barliman on 2026-12-20). A missing file or key does stop them: with the
+      # old fallback to nothing, books would be tagged without the rules.
+      default = {
+        inherit (lib.importJSON manga.prompts) sound_effects tag_prompt_rules;
+        inherit (lib.importJSON checkPrompts) content_check_prompt;
+      };
+      defaultText = lib.literalMD "the manga prompts of the `private-ai-sources` input, and the content check's from `nix-secrets`";
       description = "Prompt wording specific to the library, kept with the private inputs.";
     };
   };

@@ -108,7 +108,10 @@ in
         "network-online.target"
         "hermes-agent.service"
       ];
-      path = [ svc.package ];
+      path = [
+        svc.package
+        pkgs.yt-dlp
+      ];
       environment = environment // {
         DIR = cfg.dir;
         WATCHLIST = "${cfg.watchlist}";

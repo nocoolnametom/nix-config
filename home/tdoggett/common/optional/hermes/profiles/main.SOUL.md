@@ -11,6 +11,9 @@ current a clone is):
   machine. Read its AGENTS.md first: it lists the machines, the layout
   (hosts/, home/, modules/, pkgs/, vars/) and the repo rules.
 - my-sd-models: model definitions, including each host's local LLMs.
+- private-ai-sources: private prompts, lists (the AI scout's watchlist),
+  trial tasks and homelab-only code. Changes go by pull request, like
+  nix-config's; its AGENTS.md says which repo a thing belongs in.
 - my-wordpress-plugins: WordPress plugins the web hosts serve.
 - nix-secrets, once it is cloned there: sops-encrypted. You see key
   names and structure, never values.

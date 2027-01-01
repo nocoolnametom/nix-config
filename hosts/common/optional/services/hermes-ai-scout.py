@@ -5,12 +5,15 @@ named in a private watchlist, writes the new items to $DIR/items-DATE.md and
 creates one card for the Hermes `researcher` profile, which checks them and
 writes $DIR/report-DATE.md. hermes-ai-scout-inbox.sh posts that in the Inbox.
 
+The researcher's shell has no network, so the transcripts of new videos are
+saved here too, in $DIR/transcripts.
+
 Each source remembers when it was last read, so one that fails this week is
 read from the same point next week. Nothing is remembered until the card
 exists. What the items say was written by strangers: it is quoted, cut short
 and never acted on here.
 
-Environment: WATCHLIST, DIR, CARD_BODY. Needs `hermes` on PATH.
+Environment: WATCHLIST, DIR, CARD_BODY. Needs `hermes` and `yt-dlp` on PATH.
 Watchlist (JSON, every part optional):
   youtube      [{"name", "channel_id", "note"}]
   releases     [{"name", "repo"}]                GitHub owner/name
@@ -25,6 +28,9 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -34,12 +40,21 @@ from pathlib import Path
 TITLE = "AI scout"
 FIRST_LOOK = timedelta(days=7)
 AT_MOST = 40  # items of one source
+TRANSCRIPTS = 20  # of one look
+PAUSE = 10  # seconds between two requests to a site that turns down quick ones
 
 
 def get(url):
     request = urllib.request.Request(url, headers={"User-Agent": "feed-reader/1.0"})
-    with urllib.request.urlopen(request, timeout=30) as r:
-        return r.read()
+    for last in (False, False, True):
+        try:
+            with urllib.request.urlopen(request, timeout=30) as r:
+                return r.read()
+        except urllib.error.HTTPError as e:
+            # YouTube's feeds answer 503 now and then.
+            if last or e.code < 500:
+                raise
+        time.sleep(PAUSE)
 
 
 def short(text, length):
@@ -126,6 +141,44 @@ def collect(watchlist, state, now):
     return sections, after, failed
 
 
+def transcript(video):
+    """The English subtitles of a video as plain text, or None."""
+    with tempfile.TemporaryDirectory() as d:
+        # YouTube may turn down one English track (429) and serve the next, so
+        # ask for each, slowly, and go by what arrived rather than the exit code.
+        run = subprocess.run(["yt-dlp", "--ignore-config", "--no-cache-dir", "--ignore-errors", "--skip-download", "--write-subs", "--write-auto-subs",
+                              "--sub-langs", "en-orig,en-US,en-GB,en", "--sleep-subtitles", "3", "--sub-format", "json3",
+                              "-o", f"{d}/video", f"https://www.youtube.com/watch?v={video}"],
+                             capture_output=True, text=True, timeout=120)
+        found = sorted(Path(d).glob("*.json3"))
+        if not found:
+            run.check_returncode()
+        for f in found[:1]:
+            events = json.loads(f.read_text()).get("events", [])
+            return " ".join("".join(s.get("utf8", "") for e in events for s in e.get("segs", [])).split()) or None
+    return None
+
+
+def save_transcripts(folder, videos):
+    """Save what can be had; say which could not."""
+    saved, missing = [], [f"{v}: over the limit of {TRANSCRIPTS}" for v in videos[TRANSCRIPTS:]]
+    for n, video in enumerate(videos[:TRANSCRIPTS]):
+        if n:
+            time.sleep(PAUSE)
+        try:
+            text = transcript(video)
+        except (OSError, ValueError, subprocess.SubprocessError) as e:
+            print(f"no transcript of {video}: {type(e).__name__}: {short(getattr(e, 'stderr', '') or str(e), 300)}", file=sys.stderr)
+            text = None
+        if text:
+            folder.mkdir(exist_ok=True)
+            write(folder / f"{video}.txt", text + "\n")
+            saved.append(video)
+        else:
+            missing.append(f"{video}: no English subtitles could be read")
+    return saved, missing
+
+
 def write(path, text):
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(text)
@@ -165,6 +218,11 @@ def main():
         parts.append("## What we already tried or decided\n\n" + "\n".join(f"- {k}" for k in watchlist["known"]))
     if failed:
         parts.append("## Sources that could not be read this time\n\n" + "\n".join(f"- {f}" for f in failed))
+    before = set(state["seen"])
+    videos = [k.split(" ", 1)[1] for k in after["seen"] if k.startswith("youtube ") and k not in before]
+    if videos:
+        saved, missing = save_transcripts(folder / "transcripts", videos)
+        parts.append("## Transcripts of the new videos\n\n" + "\n".join([f"- {folder}/transcripts/{v}.txt" for v in saved] + [f"- {m}" for m in missing]))
     write(folder / f"items-{date}.md", "\n\n".join(parts + sections) + "\n")
     body = Path(os.environ["CARD_BODY"]).read_text().replace("@DIR@", str(folder)).replace("@DATE@", date)
     print(hermes("create", f"{TITLE}: what is new, {date}", "--body-file", "-", "--assignee", "researcher",

@@ -37,6 +37,15 @@ in
             api = lemonadeUrl;
             key_env = "LEMONADE_API_KEY";
           };
+          # barliman's Inkling while bill is away, which a model trial there makes
+          # it for hours. Without this the card blocks at once (2027-01-01).
+          fallback_providers = [
+            {
+              provider = "custom";
+              model = pkgs.my-sd-models.machinePrimaryLLMs.barliman.hermes;
+              base_url = lemonadeUrl;
+            }
+          ];
           # The build team's planning model (lead, retro), else the fast one.
           model =
             if billPrimaryLLMs != null then
