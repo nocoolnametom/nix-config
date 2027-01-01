@@ -1054,8 +1054,15 @@ in
     # the shared ~/.hermes/skills directory; the lab profile loads it through
     # skills.external_dirs (profiles/lab.nix). Not read-only-by-the-lab:
     # the lab's skill tools run inside the Hermes process, not over SSH.
-    hermesHomeFiles."skills/media/pebble-scout/SKILL.md" = skills.pebble-scout + "/SKILL.md";
-    hermesHomeFiles."skills/media/pebble-scout/RUNBOOK.md" = skills.pebble-scout + "/RUNBOOK.md";
+    # SKILL.md and RUNBOOK.md are overridden here (home/tdoggett/skills/
+    # pebble-scout/, based on private-ai-sources rev 32773bb) to state the
+    # three PebbleOS categories — watchfaces, apps (watchapps-and-companions)
+    # and plugins — and that the phone app list is a UI/container list, not a
+    # fourth kind. Per applied-learning L12 a modified copy stops receiving
+    # bundled updates: rebase onto private-ai-sources by hand when the skill
+    # moves, and land the category text there first if possible.
+    hermesHomeFiles."skills/media/pebble-scout/SKILL.md" = ../../../skills/pebble-scout/SKILL.md;
+    hermesHomeFiles."skills/media/pebble-scout/RUNBOOK.md" = ../../../skills/pebble-scout/RUNBOOK.md;
 
     # Restyling images (an illustration as the photo it could have been) with
     # image-prompt-loop (hosts/common/optional/image-prompt-loop.nix), one

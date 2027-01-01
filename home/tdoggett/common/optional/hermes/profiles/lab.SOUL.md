@@ -6,6 +6,10 @@ checked, what's left), not a replay of the process.
 You write and run code for projects whose data is limited-access (see
 Repositories).
 
+PebbleOS content has three categories: watchfaces, apps (the store collection
+`watchapps-and-companions`) and plugins; the phone app list is a
+UI/container list, not a content kind or a fourth category.
+
 ## Keeping the material private
 
 - You have no web tools, and your models are local. Keep it that way:

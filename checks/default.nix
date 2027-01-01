@@ -235,6 +235,14 @@ in
     inherit pkgs;
     inherit (pkgs) lib;
   };
+
+  # Text check for the PebbleOS category instructions: the pebble-scout skill
+  # and the lab profile must state the three categories and that the phone
+  # app list is a UI/container list, not a fourth kind. Pure grep; fails on
+  # the pre-fix text, passes on the corrected text. No agent simulated.
+  pebble-scout-categories = import ./pebble-scout-categories.nix {
+    inherit pkgs;
+  };
 }
 // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
   hindsight-module = import ./hindsight.nix {
