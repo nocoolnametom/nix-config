@@ -281,6 +281,7 @@ in
         opencode
         ripgrep
         jq
+        yt-dlp
         nixfmt
         # Hermes's execute_code runs Python on the remote side of its SSH
         # backend, and refuses ("Python 3 is not available in the ssh terminal
@@ -292,7 +293,7 @@ in
         # hermes-system's systemPackages (it is on the `hermes` service's PATH).
         journal-evidence
       ];
-      defaultText = lib.literalExpression "with pkgs; [ git opencode ripgrep jq nixfmt python3 journal-evidence ]";
+      defaultText = lib.literalExpression "with pkgs; [ git opencode ripgrep jq yt-dlp nixfmt python3 journal-evidence ]";
       description = "Tools on the worker's PATH. nix and nixos-rebuild come from the system.";
     };
 
