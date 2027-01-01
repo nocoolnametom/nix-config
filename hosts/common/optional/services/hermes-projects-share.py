@@ -11,6 +11,10 @@ folder no agent can read.
 
 Profiles someone attached by hand stay attached.
 
+The desktop sidebar lists every attached project above each profile's chats, so the
+projects are archived too: archived ones are left out of the sidebar, and cards still find
+them by slug. One restored by hand is archived again on the next run.
+
 Environment: HERMES_HOME, PROJECTS (slugs) and PROFILES, both separated by spaces.
 """
 import os
@@ -31,6 +35,9 @@ with projects_db.connect_closing() as conn:
         if missing:
             projects_db.set_project_agents(conn, project.id, profiles | set(project.agents))
             print(f"hermes-projects-share: {slug}: attached to {', '.join(sorted(missing))}")
+        if not project.archived:
+            projects_db.archive_project(conn, project.id)
+            print(f"hermes-projects-share: {slug}: archived, to keep it out of the sidebar")
 
 board = kanban_db.DEFAULT_BOARD
 default = kanban_db.read_board_metadata(board).get("default_workdir")

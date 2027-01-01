@@ -7,13 +7,13 @@
 let
   hostName = config.networking.hostName;
   models = pkgs.my-sd-models.machinePrimaryLLMs.${hostName};
-  planningRecipe =
-    if lib.hasPrefix "user." models.planning || lib.hasPrefix "builtin." models.planning then
-      models.planning
-    else
-      "builtin.${models.planning}";
+  # recipeOptions are keyed by the prefixed name.
+  recipeName =
+    id: if lib.hasPrefix "user." id || lib.hasPrefix "builtin." id then id else "builtin.${id}";
+  planningRecipe = recipeName models.planning;
   lemonadeUrl = "http://127.0.0.1:${toString config.hardware.amd-npu.lemonade.port}";
   rerankerModel = models.reranker;
+  rerankerRecipe = recipeName rerankerModel;
   # The context the my-sd-models catalog already declares for the planning
   # model, if it is a custom entry that sets one.
   catalogCtx =
@@ -55,9 +55,15 @@ in
       # planning model left at it. Not one whose catalog entry sets its own
       # context: recipeOptions outrank the catalog, and on barliman (planning =
       # the pinned Inkling every Hermes profile uses) this cut it to 32K.
-      hardware.amd-npu.lemonade.recipeOptions = lib.mkIf (catalogCtx == null) {
-        ${planningRecipe}.ctx_size = lib.mkDefault 32768;
-      };
+      hardware.amd-npu.lemonade.recipeOptions = lib.mkMerge [
+        (lib.mkIf (catalogCtx == null) {
+          ${planningRecipe}.ctx_size = lib.mkDefault 32768;
+        })
+        # A reranker reads each memory in one batch, and llama-server's default
+        # is 512 tokens: one longer memory failed the whole recall with an HTTP
+        # 500, so Hermes answered without any. 8192 is this model's full context.
+        { ${rerankerRecipe}.llamacpp_args = lib.mkDefault "-b 8192 -ub 8192"; }
+      ];
 
       sops.secrets."homelab/lemonade/api-key" = { };
       sops.templates."hindsight.env" = {

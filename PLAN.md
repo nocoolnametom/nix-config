@@ -1065,8 +1065,14 @@ works. The `hermes-pebble-scout` timer still starts the videos.
       barliman by hand ahead of the deploy, and tested with an old video
 - [x] Deployed: `hermes-pebble-inbox-declare` says "is up to date", and
       there is still one "Pebble video ready" Routine
-- [ ] Confirm hermes-3 reached the Inbox, and that a reply there was recorded as
+- [x] Confirm hermes-3 reached the Inbox, and that a reply there was recorded as
       its review
+- [ ] Attach the video, stills and report to the note, so it plays there. Copy
+      them from the scout host to barliman first; tested by hand with `MEDIA:`
+      lines. Hermes refuses files under `/var/lib` except in its own
+      `cache/{videos,images,documents}`
+- [ ] Maybe archive reviewed videos to Google Drive with Hermes's connector
+      (100 MB limit per file; uploading is untested)
 
 ## Phase 4: Only if needed
 
