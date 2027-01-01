@@ -6,7 +6,8 @@
 #  Hermes `researcher` profile as one card (hermes-ai-scout.py, which describes
 #  the watchlist). The researcher checks claims against their sources, may ask
 #  for one model trial (model-trials.nix) and writes a report. A Routine
-#  without a model (hermes-ai-scout-inbox.sh) posts it in the Hermes Inbox.
+#  whose model has no tools (hermes-ai-scout-inbox.sh, -declare.py) posts it in
+#  the Hermes Inbox.
 #
 #  The researcher does it, not the lab profile, which has no web access on
 #  purpose. Its shell has no credentials.
@@ -34,26 +35,18 @@ let
       pkgs.coreutils
       pkgs.findutils
       pkgs.gnugrep
+      pkgs.jq
+      pkgs.systemd
     ];
     # The scheduler passes scripts a trimmed environment.
-    runtimeEnv.DIR = cfg.dir;
+    runtimeEnv = {
+      DIR = cfg.dir;
+      JOBS = "${hermesHome}/cron/jobs.json";
+      JOB_NAME = cfg.name;
+      BUSY_UNIT = "model-trials.service"; # no such unit means never busy
+    };
     text = builtins.readFile ./hermes-ai-scout-inbox.sh;
   };
-  # Made once. Whatever the owner then does with it in the app, deleting it
-  # included, stays; to get it back, delete the marker and start this unit.
-  declare = pkgs.writeShellApplication {
-    name = "hermes-ai-scout-declare";
-    runtimeInputs = [ svc.package ];
-    text = ''
-      marker=${cfg.dir}/routine-made
-      [ ! -e "$marker" ] || exit 0
-      hermes cron create "every 30m" --name ${lib.escapeShellArg cfg.name} --deliver inbox \
-        --no-agent --script ${launcher} --no-wrap-response
-      mkdir -p ${cfg.dir}
-      touch "$marker"
-    '';
-  };
-
   asHermes = {
     Type = "oneshot";
     User = svc.user;
@@ -138,10 +131,15 @@ in
       description = "Create the Hermes Routine that posts the AI scout's reports";
       wantedBy = [ "multi-user.target" ];
       after = [ "hermes-agent.service" ];
-      inherit environment;
+      environment = environment // {
+        MARKER = "${cfg.dir}/routine-made";
+        JOB_NAME = cfg.name;
+        SCRIPT = launcher;
+        PROMPT_FILE = ./hermes-ai-scout-prompt.md;
+      };
       serviceConfig = asHermes // {
         RemainAfterExit = true;
-        ExecStart = lib.getExe declare;
+        ExecStart = "${svc.package.hermesVenv}/bin/python3 ${./hermes-ai-scout-declare.py}";
       };
     };
   };

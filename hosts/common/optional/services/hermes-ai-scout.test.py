@@ -1,6 +1,6 @@
 """Offline tests for hermes-ai-scout.py and hermes-ai-scout-inbox.sh, with a fake `hermes` and made-up feeds.
 
-Run: nix shell nixpkgs#python3 nixpkgs#bash -c python3 hosts/common/optional/services/hermes-ai-scout.test.py
+Run: nix shell nixpkgs#python3 nixpkgs#bash nixpkgs#jq -c python3 hosts/common/optional/services/hermes-ai-scout.test.py
 """
 
 import contextlib
@@ -132,8 +132,20 @@ class Scout(unittest.TestCase):
         (self.dir / "board").write_text('[{"id": "t_1", "title": "AI scout: what is new", "status": "done"}]')
         self.assertIsNotNone(self.run_scout()[1])
 
-    def inbox(self):
-        return subprocess.run(["bash", str(HERE / "hermes-ai-scout-inbox.sh")], capture_output=True, text=True, check=True).stdout
+    def inbox(self, run="ok", busy="inactive"):
+        """One check, then the Routine's run of it: `run` is how that ended, None if Hermes was cut off."""
+        (self.dir / "systemctl").write_text(f"#!{shutil.which('bash')}\necho {busy}\n")
+        (self.dir / "systemctl").chmod(0o755)
+        jobs = self.dir / "jobs.json"
+        if not jobs.exists():
+            jobs.write_text('{"jobs": []}')
+        env = {"PATH": f"{self.dir}:{os.environ['PATH']}", "DIR": str(self.out), "JOBS": str(jobs),
+               "JOB_NAME": "Scout", "BUSY_UNIT": "trials.service"}
+        text = subprocess.run(["bash", str(HERE / "hermes-ai-scout-inbox.sh")], env=env, capture_output=True, text=True, check=True).stdout
+        if run:
+            ran = datetime.fromtimestamp(time.time() + 1, timezone.utc).isoformat()
+            jobs.write_text(json.dumps({"jobs": [{"name": "Other"}, {"name": "Scout", "last_status": run, "last_run_at": ran}]}))
+        return "" if text.splitlines()[-1] == '{"wakeAgent": false}' else text
 
     def test_a_report_is_posted_once_and_a_missing_one_said_once(self):
         self.out.mkdir()
@@ -149,6 +161,28 @@ class Scout(unittest.TestCase):
         self.assertEqual(self.inbox(), "")
         (self.out / "report-2026-01-10.md").write_text("Late.\n")
         self.assertIn("Late.", self.inbox())
+        self.assertEqual(self.inbox(), "")
+
+    def test_a_note_whose_run_failed_is_given_three_times(self):
+        for run in ("error", None):
+            with self.subTest(run=run):
+                shutil.rmtree(self.out, ignore_errors=True)
+                self.out.mkdir()
+                (self.dir / "jobs.json").unlink(missing_ok=True)
+                (self.out / "items-2026-01-03.md").write_text("x")
+                (self.out / "report-2026-01-03.md").write_text("News.\n")
+                given = [self.inbox(run=run) != "" for _ in range(5)]
+                self.assertEqual(given, [True, True, True, False, False])
+
+    def test_nothing_is_posted_or_forgotten_during_a_model_trial(self):
+        self.out.mkdir()
+        (self.out / "items-2026-01-03.md").write_text("x")
+        (self.out / "report-2026-01-03.md").write_text("News.\n")
+        self.assertIn("News.", self.inbox(run="error"))  # the trial took the model away
+        self.assertEqual(self.inbox(busy="activating"), "")
+        self.assertEqual(self.inbox(busy="active"), "")
+        self.assertIn("News.", self.inbox())
+        self.assertEqual(self.inbox(), "")
 
 
 if __name__ == "__main__":
