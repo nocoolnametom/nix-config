@@ -291,27 +291,15 @@ let
     '';
   };
 
-  # The "prs" check: one line per pull request Hermes opened that is still
-  # open, so a new one pages the phone once (the finding stays the same until
-  # the PR closes, and the watch only sends new lines). Without it the only
-  # sign of a new PR was GitHub's own notification, which depends on the
-  # owner's settings there. The list is hermes-git-publish's: git_publish
-  # writes prs/<repo>__<n>.json when it opens a PR, and hermes-pr-watch moves
-  # the file to prs/closed/ once the PR is merged or closed. Same user and
-  # XDG_STATE_HOME as this watch, in user and system mode alike.
+  # The "prs" check: pages the phone when a pull request is ready for the owner
+  # (see the script).
   prs = pkgs.writeShellApplication {
     name = "hermes-board-watch-prs";
     runtimeInputs = [
       pkgs.coreutils
       pkgs.jq
     ];
-    text = ''
-      dir=''${XDG_STATE_HOME:-$HOME/.local/state}/hermes-git-publish/prs
-      shopt -s nullglob
-      for f in "$dir"/*.json; do
-        jq -r '"pull request open, waiting for your review: \(.url) (card \(.card // "-"))"' "$f"
-      done
-    '';
+    text = builtins.readFile ./hermes-board-watch-prs.sh;
   };
 
   # A consistent copy of the board database (sqlite's online backup, safe
@@ -362,7 +350,7 @@ in
         # Built-in assignee check (G2): cards whose assignee is a deleted or
         # missing profile (or empty while ready) never run and page the phone.
         (lib.getExe assignee)
-        # Built-in prs check: each new pull request Hermes opens pages once.
+        # Built-in prs check: a pull request pages when it is ready to review.
         (lib.getExe prs)
         # worktree-integrity (L31/L36/L39/L41): every active card's worktree
         # still matches what the card assumes (branch, base, write access),

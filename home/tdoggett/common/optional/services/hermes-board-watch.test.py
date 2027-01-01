@@ -100,6 +100,29 @@ class Events(unittest.TestCase):
             self.assertEqual(self.run_events(card(), fails=call).returncode, 2)
 
 
+class PullRequests(unittest.TestCase):
+    def test_only_a_ready_pull_request_asks_for_the_owner(self):
+        url = "https://example.com/x/pull/"
+        records = {
+            "new": {"url": url + "1", "card": "t_a"},
+            "ready": {"url": url + "2", "card": None, "ready": "abc", "rounds": 1},
+            "round": {"url": url + "3", "card": "t_c", "rounds": 2},
+            "gate": {"url": url + "4", "card": "t_d", "rounds": 3, "gate": "t_g"},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            prs = Path(tmp, "hermes-git-publish/prs")
+            (prs / "closed").mkdir(parents=True)
+            for name, record in records.items():
+                (prs / f"{name}.json").write_text(json.dumps(record))
+            (prs / "closed/old.json").write_text(json.dumps({"url": url + "0", "ready": "abc"}))
+            proc = subprocess.run(["bash", "-euo", "pipefail", str(HERE / "hermes-board-watch-prs.sh")],
+                                  env=dict(os.environ, XDG_STATE_HOME=tmp), capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.splitlines(), [
+            f"pull request opened, nothing to do yet: {url}1 (card t_a)",
+            f"pull request open, waiting for your review: {url}2 (card -)"])
+
+
 class Notify(unittest.TestCase):
     def notify(self, *lines, token="", reject=""):
         got = []
@@ -132,6 +155,8 @@ class Notify(unittest.TestCase):
     stuck = 'stuck {"id":"t_b","title":"Sweep"}'
     pr = "pull request open, waiting for your review: https://example.com/x/pull/7 (card t_c)"
 
+    new_pr = "pull request opened, nothing to do yet: https://example.com/x/pull/8 (card t_c)"
+
     def test_question(self):
         proc, got = self.notify(self.ask)
         self.assertEqual((proc.returncode, proc.stdout), (0, ""), proc.stderr)
@@ -152,14 +177,14 @@ class Notify(unittest.TestCase):
         self.assertLess(len(got[0][0]["message"].encode()), 4096)
 
     def test_each_need_is_its_own_message_and_the_rest_is_quiet(self):
-        _, got = self.notify("review t_d - Dust", self.ask, self.pr, "other thing", self.stuck)
+        _, got = self.notify("review t_d - Dust", self.ask, self.pr, self.new_pr, self.stuck)
         self.assertEqual([(m["title"], m["priority"]) for m, _ in got], [
             ("Hermes needs your answer: Café sign", 4),
             ("Hermes needs your review: pull request #7", 4),
             ("Hermes card on hold: Sweep", 3),
             ("Hermes status (no answer needed)", 2)])
         self.assertEqual(got[1][0]["click"], "https://example.com/x/pull/7")
-        self.assertEqual(got[3][0]["message"], "review t_d - Dust\nother thing")
+        self.assertEqual(got[3][0]["message"], "review t_d - Dust\n" + self.new_pr)
 
     def test_gateway_down_is_not_quiet(self):
         _, got = self.notify("gateway hermes-agent is failed")

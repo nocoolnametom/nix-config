@@ -434,6 +434,7 @@ class Run:
         if self.left() < 60:
             self.tasks(arm, attempt, result)  # notes them as skipped
             return
+        free_before = self.available()
         with (self.out / f"lemonade-{arm}-{attempt}.log").open("wb") as server_log:
             self.server = subprocess.Popen(
                 [self.config["lemond"], "--port", str(PORT), "--host", "127.0.0.1"], env=self.lemonade(arm),
@@ -444,6 +445,8 @@ class Run:
                 if "speed" not in result:
                     result["speed"] = self.speed()
                 self.tasks(arm, attempt, result)
+                # What keeping it loaded costs: its file, context and engine.
+                result.setdefault("memory_gib", []).append(round((free_before - self.available()) / GIB, 1))
             except Exception as e:
                 if self.stopped:
                     raise RuntimeError(self.stopped) from e
@@ -611,6 +614,19 @@ class Run:
             return "called tools that don't exist"
         return None
 
+    def confined(self, command, home, work, *shown):
+        """`command`, able to write only `home`, `work` and a /tmp of its own.
+
+        Of the trials' and the tasks' folders it also sees only `shown`, and it
+        can't use the GPU or signal the server. The server it talks to is on
+        the loopback it shares. /proc is the unit's: the kernel allows no new
+        one inside the unit's sandbox."""
+        show = [arg for path in shown for arg in ("--ro-bind", str(path), str(path))]
+        return ["bwrap", "--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev",
+                "--tmpfs", "/tmp", "--tmpfs", self.config["root"], "--tmpfs", self.config["tasks"],
+                *show, "--bind", str(home), str(home), "--bind", str(work), str(work), "--chdir", str(work),
+                "--", *command]
+
     def task(self, task, arm, attempt):
         """One task for a Hermes that has never run before: its own empty home and folder."""
         base = self.out / "tasks" / f"{task.name}-{arm}-{attempt}"
@@ -630,9 +646,10 @@ class Run:
         started = time.monotonic()
         with (base / "answer.txt").open("wb") as answer:
             agent = subprocess.Popen(
-                ["hermes", "chat", "--query-file", str(task / "prompt.md"), "-Q", "--yolo", "--provider", "trial",
-                 "-m", MODEL_ID, "-t", "terminal,file", "--max-turns", "40"],
-                cwd=work, env={**os.environ, "HOME": str(home), "HERMES_HOME": str(home)},
+                self.confined(["hermes", "chat", "--query-file", str(task / "prompt.md"), "-Q", "--yolo",
+                               "--provider", "trial", "-m", MODEL_ID, "-t", "terminal,file", "--max-turns", "40"],
+                              home, work, task / "prompt.md"),
+                env={**os.environ, "HOME": str(home), "HERMES_HOME": str(home)},
                 stdin=subprocess.DEVNULL, stdout=answer, stderr=subprocess.STDOUT)
             try:
                 agent.wait(limit)
@@ -653,8 +670,11 @@ class Run:
             # caused it: answer.txt and home/logs say what happened.
             return {"task": task.name, "attempt": attempt, "outcome": f"error: hermes exited {agent.returncode}",
                     "seconds": seconds}
-        check = subprocess.run(["bash", str(task / "check.sh"), str(base / "answer.txt")], cwd=work,
-                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        # Confined too: a check may run what the agent wrote.
+        script, answer = task / "check.sh", base / "answer.txt"
+        check = subprocess.run(
+            self.confined(["bash", str(script), str(answer)], home, work, script, answer),
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
         return {"task": task.name, "attempt": attempt, "outcome": "pass" if check.returncode == 0 else "fail",
                 "seconds": seconds, **({"check": check.stdout[-500:]} if check.returncode else {})}
 

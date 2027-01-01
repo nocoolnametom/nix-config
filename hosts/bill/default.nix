@@ -236,6 +236,8 @@
   # barliman notices that Lemonade is gone, keeps its work and goes on later;
   # Hermes falls back to barliman's Inkling. A render is waited for.
   services.model-trials = {
+    extraTasks = "${inputs.nix-secrets}/model-trial-tasks";
+    runMinutes = 240; # 12 tasks, 3 times each, with and without a LoRA
     requesters = [
       config.services.agent-target.user
       configVars.username

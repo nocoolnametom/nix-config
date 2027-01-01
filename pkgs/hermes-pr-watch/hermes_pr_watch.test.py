@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Tests for hermes-pr-watch (hermes-git-publish.nix): it creates cards, but never starts one.
+"""Tests for hermes_pr_watch.py: it creates cards, but never starts one.
 
 Starting cards is hermes-board-advance's job, because it is what honours
 hermes-board-pause. On 2026-12-28 hermes-pr-watch dispatched a merged pull
@@ -11,24 +10,24 @@ the reads in between can span a merge -- and retires the round cards a merge
 orphans: PR #50, #51 and #52 each burned a worker run on a round that could
 not reach main (retro t_10242e53).
 
-Run, from the repository's root:
-  nix eval --raw .#nixosConfigurations.barliman.config.home-manager.users.tdoggett.services.hermes-git-publish.prWatch.package.text > /tmp/pr-watch.sh
-  nix shell nixpkgs#python3 nixpkgs#bash nixpkgs#jq nixpkgs#coreutils -c python3 -I home/tdoggett/common/optional/services/hermes-pr-watch.test.py /tmp/pr-watch.sh
+Run: nix shell nixpkgs#python3 nixpkgs#bash nixpkgs#jq -c python3 pkgs/hermes-pr-watch/hermes_pr_watch.test.py
 
-Offline: the script's PATH line and its token helper are replaced, `hermes`
-and `curl` are fakes, and its state is in a temporary directory.
+Offline: `hermes` and `git` are fakes, GitHub is a small server on the
+loopback, and the state is in a temporary directory.
 """
 
 import json
 import os
-import re
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
-SCRIPT = Path(sys.argv.pop(1)).read_text()
+PROGRAM = Path(__file__).resolve().with_name("hermes_pr_watch.py")
 
 FAKE_HERMES = r"""#!/usr/bin/env bash
 echo "$*" >>"$CALLS"
@@ -50,22 +49,35 @@ case "$1 $2" in
 esac
 """
 
-FAKE_CURL = r"""#!/usr/bin/env bash
-url="${@: -1}"
-case "$url" in
-*"/pulls/"*"/comments"*) cat "$FIXTURES/inline.json" ;;
-*"/issues/"*"/comments"*) cat "$FIXTURES/general.json" ;;
-*"/reviews"*) cat "$FIXTURES/reviews.json" ;;
-*"/git/ref/heads/"*) cat "$FIXTURES/ref.json" ;;
-*"/pulls/"* | *"/issues/"*)
-	n=$(cat "$FIXTURES/prcalls" 2>/dev/null || echo 0)
-	n=$((n + 1))
-	echo "$n" >"$FIXTURES/prcalls"
-	jq -c --argjson i "$n" '.[$i - 1] // .[-1]' "$FIXTURES/pr.json"
-	;;
-*) echo '{}' ;;
-esac
-"""
+
+
+class GitHub(BaseHTTPRequestHandler):
+    """Answers from the server's `fixtures`; the pull request's state moves on with each look at it."""
+
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        path, _, query = self.path.partition("?")
+        fixtures = self.server.fixtures
+        if path.endswith("/comments"):
+            answer = fixtures["inline" if "/pulls/" in path else "general"]
+        elif path.endswith("/reviews"):
+            answer = fixtures["reviews"]
+        elif "/git/ref/heads/" in path:
+            answer = fixtures["ref"]
+        else:
+            self.server.looks += 1
+            answer = fixtures["pr"][min(self.server.looks, len(fixtures["pr"])) - 1]
+        if "per_page" in query:
+            page = int(query.rpartition("=")[2])
+            answer = answer[(page - 1) * 100:page * 100]
+        body = json.dumps(answer).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
 
 # The only git the conflict branch reaches before a card opens is branch
 # checkout's `worktree list` (no worktrees: the path it was given is the
@@ -87,9 +99,9 @@ DIRTY = {"state": "open", "merged": False, "mergeable_state": "dirty",
          "head": {"sha": "abc123"}, "base": {"ref": "main"}}
 REF = {"object": {"sha": "1234567890abcdef1234567890abcdef12345678"}}
 
-# The reviewers the evaluated script is configured with; the fixtures below
-# comment as one of them so `comments_due` accepts them.
-REVIEWERS = json.loads(re.search(r"^reviewers='(.*)'$", SCRIPT, flags=re.M).group(1))
+REVIEWERS = ["Copilot", "copilot-pull-request-reviewer[bot]", "owner"]
+CONFIG = {"reviewers": REVIEWERS, "quiet_seconds": 600, "max_rounds": 2, "max_conflict_rounds": 3, "priority": 1000,
+          "close_grace_seconds": 300, "retro": "retro", "model": "example-model", "provider": "example-provider", "max_reviews": 3}
 
 
 def run_watch(record=None, board=None, runs=None, pr=None, inline=None,
@@ -105,18 +117,13 @@ def run_watch(record=None, board=None, runs=None, pr=None, inline=None,
         (tmp / "repo").mkdir()
         fakes = tmp / "bin"
         fakes.mkdir()
-        for name, text in {"hermes": FAKE_HERMES, "curl": FAKE_CURL,
-                           "git": FAKE_GIT,
+        for name, text in {"hermes": FAKE_HERMES, "git": FAKE_GIT,
                            "copilot": '#!/usr/bin/env bash\necho "copilot ${*:2}" >>"$CALLS"\necho asked\n',
                            "token": "#!/usr/bin/env bash\necho fake\n"}.items():
             (fakes / name).write_text(text)
             (fakes / name).chmod(0o755)
-        script = re.sub(r"^export PATH=.*$", "", SCRIPT, flags=re.M)
-        script, tokens = re.subn(r"/nix/store/\S*/bin/github-app-token", str(fakes / "token"), script)
-        assert tokens, "the token helper is not where this test expects it"
-        script, reviews_asked = re.subn(r"/nix/store/\S*/bin/hermes-copilot-review", str(fakes / "copilot"), script)
-        assert reviews_asked, "the Copilot helper is not where this test expects it"
-        (tmp / "watch.sh").write_text(script)
+        (tmp / "config.json").write_text(json.dumps({
+            **CONFIG, "token_command": [str(fakes / "token")], "copilot_command": [str(fakes / "copilot"), "token-file"]}))
         prs = tmp / "state/hermes-git-publish/prs"
         prs.mkdir(parents=True)
         if record is None:
@@ -126,19 +133,21 @@ def run_watch(record=None, board=None, runs=None, pr=None, inline=None,
         (prs / "repo__1.json").write_text(json.dumps(record))
         fixtures = tmp / "fixtures"
         fixtures.mkdir()
-        for name, value in {"board": board or [], "runs": runs or {},
-                            "pr": [MERGED] if pr is None else pr,
-                            "inline": inline or [], "reviews": reviews or [],
-                            "general": general or [],
-                            "ref": REF if ref is None else ref}.items():
+        for name, value in {"board": board or [], "runs": runs or {}}.items():
             (fixtures / f"{name}.json").write_text(json.dumps(value))
+        server = HTTPServer(("127.0.0.1", 0), GitHub)
+        server.looks = 0
+        server.fixtures = {"pr": [MERGED] if pr is None else pr, "inline": inline or [], "reviews": reviews or [],
+                           "general": general or [], "ref": REF if ref is None else ref}
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         calls = tmp / "calls"
         calls.touch()
         run = subprocess.run(
-            ["bash", str(tmp / "watch.sh")],
+            [sys.executable, "-I", str(PROGRAM), "--config", str(tmp / "config.json")],
             env={
                 "PATH": f"{fakes}:{os.environ['PATH']}",
                 "HOME": str(tmp),
+                "HERMES_GITHUB_API": f"http://127.0.0.1:{server.server_port}",
                 "XDG_STATE_HOME": str(tmp / "state"),
                 "CALLS": str(calls),
                 "FIXTURES": str(fixtures),
@@ -146,6 +155,8 @@ def run_watch(record=None, board=None, runs=None, pr=None, inline=None,
             capture_output=True,
             text=True,
         )
+        server.shutdown()
+        server.server_close()
         kept = [*prs.glob("*.json"), *prs.glob("closed/*.json")]
         run.record = json.loads(kept[0].read_text())
         bodies = {p.name: p.read_text() for p in fixtures.glob("body_*")}
@@ -358,6 +369,53 @@ class Rounds(unittest.TestCase):
                 self.assertNotIn("retired", run.record)
                 self.assertEqual(len([c for c in calls if c.startswith("kanban create Retro:")]), 1)
                 self.assertIn("good enough", bodies["body_1"])
+
+    def test_a_long_discussion_is_read_to_its_end(self):
+        record = {**self.BASE, "handled": [f"rc:{i}" for i in range(150)]}
+        _, _, bodies = self.watch(record, inline=[comment(i) for i in range(150)] + [comment(150, "The newest one.")])
+        self.assertIn("The newest one.", bodies["body_1"])
+
+
+def review(age, state="APPROVED"):
+    """Copilot's review, that many seconds ago."""
+    return {"id": 9, "user": {"login": REVIEWERS[1]}, "state": state, "body": "### Overview",
+            "submitted_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - age))}
+
+
+class Ready(unittest.TestCase):
+    """`ready` in the record is what sends Tom "needs your review": once, and only when nothing is left to do."""
+
+    def ready(self, reviews=(), board=(), pr=OPEN, inline=(), **change):
+        now = int(time.time())
+        record = {**Rounds.BASE, "created": now - 3600, "pushed": now - 3600, **change}
+        run, calls, _, _ = run_watch(record=record, board=list(board), pr=[pr], reviews=list(reviews), inline=list(inline))
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return run.record.get("ready")
+
+    def test_ready_after_a_clean_review(self):
+        self.assertEqual(self.ready([review(1800)]), "abc123")
+
+    def test_not_ready_before_copilot_answered_unless_it_never_does(self):
+        self.assertIsNone(self.ready())
+        self.assertIsNone(self.ready([review(3000)], copilot_asked=int(time.time()) - 2000))
+        self.assertEqual(self.ready([review(300)], copilot_asked=int(time.time()) - 2000), "abc123")
+        self.assertEqual(self.ready(created=0), "abc123")
+
+    def test_not_ready_while_something_is_left_to_do(self):
+        now = int(time.time())
+        clean = [review(60)]
+        for name, change in {"a card runs": {"followups": ["t_r"], "board": [{"id": "t_r", "status": "running"}]},
+                             "a comment": {"inline": [comment(1)]}, "just pushed": {"pushed": now - 60},
+                             "a draft": {"pr": {**OPEN, "draft": True}},
+                             "the gate has it": {"gate": "t_gate", "gate_keys": [], "board": [{"id": "t_gate", "status": "blocked"}]}}.items():
+            with self.subTest(name):
+                self.assertIsNone(self.ready(clean, **change))
+
+    def test_said_again_only_after_more_work(self):
+        now = int(time.time())
+        self.assertEqual(self.ready([review(60)], ready="abc123"), "abc123")
+        self.assertIsNone(self.ready([review(60)], ready="older", pushed=now - 60))
+        self.assertIsNone(self.ready([review(60)], ready="abc123", inline=[comment(1)]))
 
 
 if __name__ == "__main__":

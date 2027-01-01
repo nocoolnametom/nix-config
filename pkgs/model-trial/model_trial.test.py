@@ -1,6 +1,6 @@
 """Offline tests for model_trial.py, with fake `hf`, `lemond` and `hermes`.
 
-Run: nix shell nixpkgs#python3 nixpkgs#bash nixpkgs#util-linux -c python3 pkgs/model-trial/model_trial.test.py
+Run: nix shell nixpkgs#python3 nixpkgs#bubblewrap nixpkgs#bash nixpkgs#util-linux -c python3 pkgs/model-trial/model_trial.test.py
 """
 
 import importlib.util
@@ -66,6 +66,10 @@ endless) mkdir "$HERMES_HOME/logs"; echo "x INFO Turn ended: reason=max_iteratio
 confused) echo "Model generated invalid tool call: no_such_tool"; exit 1 ;;
 hang) sleep 300 ;;
 idle) echo "All done!"; exit 0 ;;
+nosy)
+  echo x >"$OUTSIDE/sneaky"; echo x >/tmp/sneaky-$$-model-trial; echo x >"$HOME/../sneaky"
+  ls "$OUTSIDE/root/status"
+  for p in /proc/[0-9]*; do grep -qs "$OUTSIDE/bin/lemond" "$p/cmdline" && kill "${p#/proc/}"; done ;;
 esac
 if [ -f ranges.py ]; then sed -i 's/int(last or first))/int(last or first) + 1)/' ranges.py
 elif [ -d overrides ]; then echo 6117 >answer.txt
@@ -88,7 +92,7 @@ GOOD = {"name": "tea-q4", "checkpoints": {"main": MAIN}, "recipe": "llamacpp", "
 
 class Base(unittest.TestCase):
     def setUp(self):
-        self.dir = Path(tempfile.mkdtemp())
+        self.dir = Path(tempfile.mkdtemp(dir="/var/tmp"))  # a task gets a /tmp of its own
         self.addCleanup(shutil.rmtree, self.dir)
         # Finished results are read-only.
         self.addCleanup(lambda: [d.chmod(0o755) for d in self.dir.rglob("*") if d.is_dir() and not d.is_symlink()])
@@ -103,6 +107,7 @@ class Base(unittest.TestCase):
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(old)))
         os.environ["PATH"] = f"{bin_dir}:{Path(sys.executable).parent}:{old['PATH']}"
         os.environ["FAKE_HERMES"] = "solve"
+        os.environ["OUTSIDE"] = str(self.dir)
         os.environ.pop("FAKE_ENGINE", None)
         # A model this host serves, with its LoRA loaded but off, as bill's is.
         cache = self.dir / "hub/models--example--Now"
@@ -212,6 +217,7 @@ class Runs(Base):
         plain = r["arms"]["plain"]
         self.assertEqual((plain["tasks"]["passed"], plain["tasks"]["ran"]), (4, 4), r)
         self.assertGreater(plain["speed"]["write_tokens_per_second"]["median"], 0)
+        self.assertEqual(len(plain["memory_gib"]), len(plain["load_seconds"]))
         self.assertEqual(plain["command"], ["engine", "main", "model", "--temp", "1.0"])
         self.assertEqual(self.trials.queued(), [])
 
@@ -255,6 +261,18 @@ class Runs(Base):
         os.environ["FAKE_HERMES"] = "broken"
         tasks = self.run_trial()["arms"]["plain"]["tasks"]
         self.assertEqual((tasks["ran"], tasks["errors"], tasks["planned"]), (0, 4, 4))
+
+    def test_an_agent_is_kept_to_its_own_folders(self):
+        os.environ["FAKE_HERMES"] = "nosy"
+        self.ask(GOOD)
+        self.trials.run()
+        self.assertEqual(self.status("tea-q4")["state"], "done")  # the server lived
+        tasks = self.result("tea-q4")["arms"]["plain"]["tasks"]
+        self.assertEqual((tasks["ran"], tasks["errors"]), (4, 0))
+        self.assertEqual([*self.dir.rglob("sneaky"), *Path("/tmp").glob("sneaky-*-model-trial")], [])
+        for answer in self.dir.glob("root/results/tea-q4/*/tasks/*/answer.txt"):
+            self.assertIn("No such file or directory", answer.read_text())
+            self.assertNotIn("tea-q4.json", answer.read_text())
 
     def test_hanging_agent_is_ended(self):
         os.environ["FAKE_HERMES"] = "hang"

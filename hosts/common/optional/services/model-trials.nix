@@ -58,6 +58,24 @@ let
   lemond = config.systemd.services.lemond; # the unit nix-amd-ai defines
   units = map (u: "${u}.service") cfg.exclusiveUnits;
 
+  # The public tasks, plus `extraTasks`. One folder, so `versions.suite` names both.
+  tasks =
+    if cfg.extraTasks == null then
+      pkgs.model-trial.tasks
+    else
+      pkgs.runCommand "model-trial-tasks" { } ''
+        cp -r ${pkgs.model-trial.tasks} $out
+        chmod u+w $out
+        for task in ${cfg.extraTasks}/*/; do
+          name=$(basename "$task")
+          [ ! -e "$out/$name" ] || { echo "extraTasks: there is already a task $name"; exit 1; }
+          for part in prompt.md check.sh files; do
+            [ -e "$task/$part" ] || { echo "extraTasks: $name has no $part"; exit 1; }
+          done
+          cp -r "$task" "$out/$name"
+        done
+      '';
+
   configFile = pkgs.writeText "model-trials.json" (
     builtins.toJSON {
       inherit (cfg) root;
@@ -85,13 +103,13 @@ let
       floor_gib = cfg.floorMemoryGiB;
       exclusive_units = units;
       cgroups = "/sys/fs/cgroup/system.slice";
-      tasks = "${pkgs.model-trial.tasks}";
+      tasks = "${tasks}";
       # Results compare only when all of these are the same.
       versions = {
         lemonade = lib.head (lib.splitString " " lemond.serviceConfig.ExecStart);
         settings = lemond.environment.LEMONADE_DEFAULTS_PATH;
         hermes = "${cfg.hermesPackage}";
-        suite = "${pkgs.model-trial.tasks}";
+        suite = "${tasks}";
       };
       speed_runs = 3;
       speed_lines = 400; # about 8K tokens
@@ -271,6 +289,12 @@ in
       default = 14;
       description = "Delete a candidate's files after this many days. Results stay.";
     };
+    extraTasks = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      example = lib.literalExpression ''"''${inputs.some-private-input}/model-trial-tasks"'';
+      description = "Folder of more tasks, laid out like pkgs/model-trial/tasks, for ones that don't belong in this public repo. Each adds `task_runs` (3) runs per arm.";
+    };
     hermesPackage = lib.mkOption {
       type = lib.types.package;
       default = inputs.hermes-agent.packages.${pkgs.stdenv.hostPlatform.system}.default;
@@ -280,6 +304,13 @@ in
   };
 
   config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = cfg.extraTasks == null || builtins.pathExists cfg.extraTasks;
+        message = "services.model-trials.extraTasks: ${toString cfg.extraTasks} does not exist";
+      }
+    ];
+
     users.groups.${user}.members = cfg.requesters;
     users.users.${user} = {
       isSystemUser = true;

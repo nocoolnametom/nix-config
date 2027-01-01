@@ -14,8 +14,16 @@ a correction to it is a nix-config change.
 
 ## Before asking
 
-- Say what the model would replace and what gain would matter. A model that
-  replaces nothing we use is news, not a trial.
+- Say which job it is for, because that decides what counts as better:
+  - **Main model** for cards and long work: tasks passed first, then speed.
+  - **Small model that is always there** for quick questions, routines and
+    bots: small enough to stay pinned beside the host's main model, and ideally
+    the same one on bill and barliman, so either can answer while the other is
+    busy. It only has to be good enough at small jobs; losing to the main model
+    on hard tasks or on speed doesn't rule it out. barliman's pinned Inkling 2
+    Mini is the one to beat.
+- Say what it would replace, or which of those two jobs nothing does today on
+  that host. A model with neither is news, not a trial.
 - Check the ledger or board: a model already tried and rejected needs a new
   version or new evidence.
 - Take claims from the model card or release notes, not from a video. Scores
@@ -62,7 +70,8 @@ if its `versions` are exactly the candidate result's; otherwise ask again.
 
 `results/NAME/<time>/result.json` has one entry in `arms` for `plain` (no LoRA)
 and one for `lora`, each with speeds (median, min and max of 3 runs) and tasks
-passed of tasks run (4 tasks, 3 times each). The two take turns, each on a
+passed of tasks run. Each task runs 3 times per arm; `planned` says how many
+runs that makes. The two take turns, each on a
 freshly started Lemonade, and `command` shows how the engine was started.
 
 Report all four side by side:
@@ -76,9 +85,16 @@ Compare the best of the current model's two with the best of the candidate's,
 and say whether the LoRA helped each. A candidate that only wins without its
 rival's LoRA has not won.
 
+- For the small always-there job, add `memory_gib` (memory in use while it was
+  loaded, one value per start, not just the file's size) and `load_seconds`. Say
+  whether that fits beside what the host keeps loaded, on both hosts. A small
+  model that passes the same tasks as a big one is a win for this job. A
+  trial has the GPU to itself, so it doesn't show how fast either model is while
+  both are working: say that is untested.
 - Report every number with its number of runs.
-- A speed difference inside the two min-max ranges is no difference. With 12
-  task runs, a gap of one or two passes is chance; say so.
+- A speed difference inside the two min-max ranges is no difference. A gap of
+  one or two passes is chance; say so. Look at which tasks failed: one task
+  failing all 3 times says more than three tasks failing once.
 - Give passes of tasks planned as well as of tasks run, and the `errors` count.
   `skipped` is never the model's failure. `error` means Hermes gave up: read
   that task's `answer.txt` under `tasks/` before you discount it, because a
@@ -87,7 +103,7 @@ rival's LoRA has not won.
   trial runs once more by itself the next night.
 - The two models may run on different engines (bill's Qwen4 runs on Gufo). Then
   a speed difference is partly the engine's: say so.
-- The tasks are small. Passing them all means "worth a real trial on past
+- The tasks are small, some modelled on past cards. Passing them all means "worth a real trial on past
   cards", not "switch to it".
 - `failed`: give the reason and stop. Don't ask again unless the cause is gone.
 

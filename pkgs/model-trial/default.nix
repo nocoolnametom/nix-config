@@ -1,5 +1,6 @@
 {
   lib,
+  bubblewrap,
   python3,
   writeShellApplication,
 }:
@@ -10,7 +11,10 @@
 writeShellApplication {
   name = "model-trial";
 
-  runtimeInputs = [ python3 ];
+  runtimeInputs = [
+    bubblewrap
+    python3
+  ];
 
   text = ''
     exec ${python3.interpreter} -I ${./model_trial.py} "$@"

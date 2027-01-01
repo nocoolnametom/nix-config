@@ -14,6 +14,7 @@ let
     lemonadeUrl
     hostPrimaryLLMs
     hindsightEnabled
+    hermesHome
     hermesProjectsRoot
     agentWorkerKey
     billPrimaryLLMs
@@ -73,7 +74,12 @@ in
             "todo"
           ];
           tools.tool_search.enabled = "off";
-          skills.external_dirs = [ config.services.hermes-build-team.skillsDir ];
+          skills.external_dirs = [
+            config.services.hermes-build-team.skillsDir
+            # youtube-content and model-trials, for the weekly AI scout card
+            # (hosts/common/optional/services/hermes-ai-scout.nix).
+            "${hermesHome}/skills/media"
+          ];
           agent.local_stream_stale_timeout = cardStaleTimeout;
           agent.run_budget_seconds = 14400;
           # bill's Qwen4 rejects Hermes's default "medium", and Hermes then
