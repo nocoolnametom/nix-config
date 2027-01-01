@@ -596,6 +596,21 @@ class Run:
             done["passed"] += one["outcome"] == "pass"
             done["errors"] += one["outcome"].startswith("error")
 
+    @staticmethod
+    def gave_up(home, answer):
+        """Why Hermes ended a run because of the model, or None.
+
+        Hermes exits 1 for these and for its own failures alike (seen with its
+        1.0.3), so this reads what it wrote. A wording this doesn't know stays
+        an error, which the results count."""
+        log_file = home / "logs/agent.log"
+        ended = re.findall(r"Turn ended: reason=(\w+)", log_file.read_text(errors="replace")) if log_file.exists() else []
+        if ended and ended[-1] == "max_iterations_reached":
+            return "ran out of turns"
+        if "Model generated invalid tool call" in answer.read_text(errors="replace"):
+            return "called tools that don't exist"
+        return None
+
     def task(self, task, arm, attempt):
         """One task for a Hermes that has never run before: its own empty home and folder."""
         base = self.out / "tasks" / f"{task.name}-{arm}-{attempt}"
@@ -632,8 +647,10 @@ class Run:
         if timed_out:
             return {"task": task.name, "attempt": attempt, "outcome": "timeout", "seconds": seconds}
         if agent.returncode != 0:
-            # Hermes gave up. Kept apart from "fail" because the harness can cause
-            # it, but so can the model (calls Hermes can't parse): answer.txt says which.
+            if why := self.gave_up(home, base / "answer.txt"):
+                return {"task": task.name, "attempt": attempt, "outcome": "fail", "seconds": seconds, "check": why}
+            # Kept apart from "fail" because the harness or the engine may have
+            # caused it: answer.txt and home/logs say what happened.
             return {"task": task.name, "attempt": attempt, "outcome": f"error: hermes exited {agent.returncode}",
                     "seconds": seconds}
         check = subprocess.run(["bash", str(task / "check.sh"), str(base / "answer.txt")], cwd=work,

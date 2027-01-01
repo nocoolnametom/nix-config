@@ -357,7 +357,10 @@ let
     # (herald_phone is the herald-push plugin's phone tools, for the Kyllene
     # app). One leaf in the merge, so editing the list in the dashboard still
     # wins; this is what a fresh ~/.hermes starts with.
-    platform_toolsets.cli = [
+    # ntfy gets the same list: Tom answers cards' questions by replying to their
+    # alerts there, and without an entry it has Hermes's default tools, which
+    # lack the board's.
+    platform_toolsets = lib.genAttrs [ "cli" "ntfy" ] (_: [
       "a2a"
       "browser"
       "clarify"
@@ -380,7 +383,7 @@ let
       "video"
       "vision"
       "web"
-    ];
+    ]);
   };
 in
 {

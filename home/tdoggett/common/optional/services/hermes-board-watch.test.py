@@ -144,7 +144,7 @@ class Notify(unittest.TestCase):
             "I NEED: A or B\n\n"
             "OPTIONS: A) green B) blue. I recommend A.\n\n"
             "IF NO ANSWER: the sign waits; nothing else does.\n\n"
-            "TO ANSWER, tell Hermes in Kyllene:\nAnswer for t_a: ..."))
+            "TO ANSWER, post this here in ntfy, or tell Hermes in Kyllene:\nAnswer for t_a: ..."))
 
     def test_long_question_keeps_how_to_answer(self):
         _, got = self.notify("ask " + json.dumps({"id": "t_a", "title": "T", "text": "é" * 9000}))

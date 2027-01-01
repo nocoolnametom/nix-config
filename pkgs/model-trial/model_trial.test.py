@@ -61,7 +61,9 @@ HERMES = r"""#!/usr/bin/env bash
 [ -z "$(ls "$HERMES_HOME" | grep -v config.yaml)" ] || exit 9  # must be a fresh home
 setsid --fork sleep 303 # like the real one's gateway: its own session, outlives the command
 case "$FAKE_HERMES" in
-broken) exit 3 ;;
+broken) exit 1 ;;
+endless) mkdir "$HERMES_HOME/logs"; echo "x INFO Turn ended: reason=max_iterations_reached(40/40) model=m" >"$HERMES_HOME/logs/agent.log"; exit 1 ;;
+confused) echo "Model generated invalid tool call: no_such_tool"; exit 1 ;;
 hang) sleep 300 ;;
 idle) echo "All done!"; exit 0 ;;
 esac
@@ -241,6 +243,13 @@ class Runs(Base):
         r = self.run_trial()
         tasks = r["arms"]["plain"]["tasks"]
         self.assertEqual((tasks["passed"], tasks["ran"]), (0, 4))
+
+    def test_a_model_hermes_gave_up_on_has_failed(self):
+        for how in ("endless", "confused"):
+            with self.subTest(how):
+                os.environ["FAKE_HERMES"] = how
+                tasks = self.run_trial(name=how)["arms"]["plain"]["tasks"]
+                self.assertEqual((tasks["passed"], tasks["ran"], tasks["errors"]), (0, 4, 0))
 
     def test_broken_hermes_is_not_counted_against_the_model(self):
         os.environ["FAKE_HERMES"] = "broken"

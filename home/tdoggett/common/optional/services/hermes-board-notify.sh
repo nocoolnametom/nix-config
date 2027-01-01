@@ -44,13 +44,13 @@ while IFS= read -r line; do
 			| gsub("\\n[ \\t*#>-]*(?<label>I NEED|OPTIONS|IF NO ANSWER):[ \\t*]*"; "\n\n\(.label): ")
 			| "QUESTION: " + sub("\\s+\\z"; "")' <<<"$card")
 		send "$line" "Hermes needs your answer: $(jq -r .title <<<"$card")" 4 question \
-			"$text"$'\n\n'"TO ANSWER, tell Hermes in Kyllene:"$'\n'"Answer for $id: ..."
+			"$text"$'\n\n'"TO ANSWER, post this here in ntfy, or tell Hermes in Kyllene:"$'\n'"Answer for $id: ..."
 		;;
 	"stuck {"*)
 		card=${line#stuck }
 		id=$(jq -r .id <<<"$card")
 		send "$line" "Hermes card on hold: $(jq -r .title <<<"$card")" 3 hourglass \
-			"It has been blocked for over 2 hours, and nobody wrote down a question for you. If you put it on hold yourself, ignore this."$'\n\n'"OTHERWISE, ask Hermes in Kyllene:"$'\n'"What does $id need from me?"
+			"It has been blocked for over 2 hours, and nobody wrote down a question for you. If you put it on hold yourself, ignore this."$'\n\n'"OTHERWISE, ask here in ntfy, or in Kyllene:"$'\n'"What does $id need from me?"
 		;;
 	"pull request open, waiting for your review: "*)
 		url=${line#pull request open, waiting for your review: }
