@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 # The guard only engages inside a dispatched card (HERMES_KANBAN_TASK set).
 os.environ["HERMES_KANBAN_TASK"] = "t_fake"
@@ -155,6 +157,59 @@ class CompleteMetadataSchemaTest(unittest.TestCase):
         tool = {"type": "function", "function": KANBAN_COMPLETE_SCHEMA}
         meta = sanitize_tool_schemas([tool])[0]["function"]["parameters"]["properties"]["metadata"]
         self.assertIs(meta.get("additionalProperties"), True, meta)
+
+
+class SupersededCardsTest(unittest.TestCase):
+    """A triage decision closes the cards that triage created by mistake.
+
+    Needs Hermes's Python (skipped otherwise), e.g.
+    $(nix build --no-link --print-out-paths .#nixosConfigurations.barliman.config.services.hermes-agent.package.hermesVenv)/bin/python3"""
+
+    def setUp(self):
+        try:
+            from hermes_cli import kanban_db as kb, kanban_db_connect as kbc
+        except Exception as exc:
+            self.skipTest(f"Hermes not importable: {exc}")
+        self.kb, self.kbc = kb, kbc
+        home = tempfile.TemporaryDirectory()
+        self.addCleanup(home.cleanup)
+        env = mock.patch.dict(os.environ, {"HERMES_HOME": home.name, "HOME": home.name})
+        env.start()
+        self.addCleanup(env.stop)
+        # An agent's own card in the environment would limit what may change.
+        os.environ.pop("HERMES_KANBAN_TASK", None)
+        with kbc.connect_closing() as conn:
+            make = lambda title, **kw: kb.create_task(conn, title=title, assignee="worker", **kw)
+            self.stuck = make("Implement: tea shop", initial_status="blocked")
+            self.triage = make("Triage: tea shop", idempotency_key=f"triage:{self.stuck}:1")
+            self.mistake = make("Implement: wrong folder", creator_task_id=self.triage)
+            self.good = make("Implement: right folder", creator_task_id=self.triage)
+            self.other = make("Implement: someone else's")
+
+    def status(self, card):
+        with self.kbc.connect_closing() as conn:
+            return self.kb.get_task(conn, card).status
+
+    def decide(self, **extra):
+        return mod._apply_triage(self.triage, {"action": "replace", "cards": [self.good], **extra})
+
+    def test_archives_its_own_mistake(self):
+        self.decide(superseded=[self.mistake])
+        self.assertEqual(self.status(self.mistake), "archived")
+        self.assertEqual(self.status(self.stuck), "done")
+        self.assertEqual(self.status(self.good), "ready")
+
+    def test_works_when_the_stuck_card_is_already_closed(self):
+        with self.kbc.connect_closing() as conn:
+            self.kb.archive_task(conn, self.stuck)
+        self.decide(superseded=[self.mistake])
+        self.assertEqual(self.status(self.mistake), "archived")
+
+    def test_leaves_other_cards_alone(self):
+        self.decide(superseded=[self.other, self.good, "t_missing"])
+        self.assertEqual(self.status(self.other), "ready")
+        self.assertEqual(self.status(self.good), "ready")
+        self.assertEqual(self.status(self.stuck), "done")
 
 
 if __name__ == "__main__":

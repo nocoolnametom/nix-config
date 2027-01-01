@@ -1090,11 +1090,11 @@
         "wp-main": "wp-main"
       },
       "locked": {
-        "lastModified": 1796827270,
-        "narHash": "sha256-nP2yM2l5gWUcEZCg1Vf9R3S7dro3inZE4KCPktyXgtc=",
+        "lastModified": 1798819288,
+        "narHash": "sha256-dgt2O8eNKbrEG8vCjpPKKkzevs+DK9AQyNwWf/GN2X0=",
         "owner": "nocoolnametom",
         "repo": "my-wordpress-plugins",
-        "rev": "7c8a164b8bad352b2598a172f494443353053a70",
+        "rev": "dde1436f66954be8015efc95b11e7384afab51ab",
         "type": "github"
       },
       "original": {

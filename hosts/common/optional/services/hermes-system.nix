@@ -76,6 +76,14 @@ let
       && builtins.hasAttr "profiles/${builtins.head profileConfig}/hindsight/config.json" hm.hermesHomeFiles
     )
   ) hm.hermesHomeFiles;
+  # The profiles Nix writes, without the main one.
+  nixProfiles = lib.concatMap (
+    name:
+    let
+      m = builtins.match "profiles/([^/]+)/config.yaml" name;
+    in
+    lib.optionals (m != null) m
+  ) (builtins.attrNames hm.hermesHomeFiles);
   runAsHermes = "${pkgs.util-linux}/bin/runuser -u ${user} --";
   fromHome = config.users.users.${cfg.fromUser}.home;
 
@@ -361,6 +369,9 @@ let
           fi
         '') cfg.projects.repos
       )}
+      PROJECTS=${lib.escapeShellArg (toString (builtins.attrNames cfg.projects.repos))} \
+        PROFILES=${lib.escapeShellArg (toString nixProfiles)} \
+        ${svc.package.hermesVenv}/bin/python3 ${./hermes-projects-share.py} || status=1
       exit "$status"
     '';
   };

@@ -533,6 +533,13 @@ let
     - It needs a decision or access only the human has:
       `{"triage": {"action": "human", "question": "<the exact question>"}}`.
 
+    Check what each kanban_create returned: a null `project_id` when you
+    named a project, or a `workspace_path` you didn't expect, means the card
+    can't run. If you created a card by mistake, add
+    `"superseded": ["<id>", ...]` inside `triage`, next to any of these
+    actions, and the board archives it. A comment on it is not enough: the
+    card would still run.
+
     Write what you found to the project's NOTES.md either way. Retry at most
     once without changing anything: if the same thing will just happen
     again, change the plan or ask.

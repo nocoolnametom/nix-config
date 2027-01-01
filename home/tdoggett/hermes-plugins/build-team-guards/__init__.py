@@ -51,6 +51,10 @@ answers a failure from the first full run, the manga-ingest project
                      completed as superseded
             human    {"question": ...}: comment on the stuck card, ntfy the
                      human; the card stays blocked
+          Any of them can carry "superseded": [...], cards this same triage
+          created by mistake. The lead can't close those either, and one left
+          on the board gets dispatched, gives up and starts another triage
+          (2027-01-01). They are archived, unless work on them has started.
 
   metadata reaches the board
           kanban_complete's ``metadata`` is a bare object, and Hermes's schema
@@ -359,6 +363,29 @@ def _notify(title: str, message: str) -> None:
         logger.warning("build-team-guards: ntfy failed: %s", exc)
 
 
+def _archive_superseded(kb: Any, conn: Any, triage_id: str, decision: dict[str, Any]) -> None:
+    """Archive the cards the lead says it created by mistake. Only cards this
+    triage created, that nobody is working on and that aren't its replacements."""
+    keep = set(_as_list(decision.get("cards")))
+    for card in dict.fromkeys(filter(None, _as_list(decision.get("superseded")))):
+        task = kb.get_task(conn, card)
+        created = next((e.payload or {} for e in kb.list_events(conn, card) if e.kind == "created"), {}) \
+            if task else {}
+        if created.get("creator_task_id") != triage_id:
+            reason = "this triage did not create it"
+        elif card in keep:
+            reason = "it is also listed as a replacement"
+        elif task.status in ("running", "review", "done", "archived"):
+            reason = f"it is {task.status}"
+        else:
+            kb.add_comment(conn, card, f"{LEAD} (triage {triage_id})",
+                           f"Created by mistake; archived after triage {triage_id}.")
+            kb.archive_task(conn, card)
+            logger.info("build-team-guards: triage %s: archived superseded %s", triage_id, card)
+            continue
+        logger.warning("build-team-guards: triage %s: superseded %s left alone: %s", triage_id, card, reason)
+
+
 def _apply_triage(triage_id: str, decision: dict[str, Any]) -> str:
     """Carry out the lead's decision on the card a Triage card is about. The
     lead's own tools can't: a task worker may not unblock, retime or complete
@@ -371,6 +398,12 @@ def _apply_triage(triage_id: str, decision: dict[str, Any]) -> str:
         match = _TRIAGE_KEY.match((triage.idempotency_key or "") if triage else "")
         if not match:
             return "not a supervisor triage card"
+        # First, and on its own: the stuck card may already be closed, and a
+        # problem here must not lose the decision about it.
+        try:
+            _archive_superseded(kb, conn, triage_id, decision)
+        except Exception as exc:
+            logger.warning("build-team-guards: triage %s: superseded cards: %s", triage_id, exc)
         stuck_id = match.group("task")
         stuck = kb.get_task(conn, stuck_id)
         if stuck is None or stuck.status != "blocked":

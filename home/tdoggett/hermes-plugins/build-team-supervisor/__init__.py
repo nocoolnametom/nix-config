@@ -30,6 +30,13 @@ card ran a 7,000-file copy that outlasted its 90-minute limit:
           failed `max_triage_rounds` times, or a Triage card that itself gives
           up, goes to the human only.
 
+  branch names git accepts
+          Hermes names a card's branch after its title, cut to 40 characters,
+          so a title with a version number can end in "." ("...-to-v1.1."),
+          which git refuses. Every retry builds the same name, so the card
+          could never start (2027-01-01; upstream v1.1.2 still does it). The
+          name is corrected as the dispatcher sets up the card's worktree.
+
 Settings come from config.json beside this file, written by Nix. ntfy uses the
 gateway's own NTFY_SERVER_URL, NTFY_TOPIC and NTFY_TOKEN. Nothing here may
 break dispatching: every failure is logged and swallowed.
@@ -40,6 +47,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import threading
@@ -328,6 +336,40 @@ def _escalate(board: Optional[str], task_ids: Iterable[str]) -> None:
                     f'"{task.title}" gave up after its retries. The lead is triaging it on {triage_id}.')
 
 
+# --- branch names -----------------------------------------------------------
+
+def _valid_branch(name: str) -> str:
+    """``name`` without the dots git refuses; other names come back unchanged."""
+    fixed = re.sub(r"\.{2,}", ".", name)
+    while fixed.endswith((".", ".lock")):
+        fixed = fixed.removesuffix(".lock").rstrip(".-")
+    return fixed
+
+
+def _fix_branch_names() -> bool:
+    """Correct a card's branch name before its worktree is made. The dispatcher
+    saves the name this returns on the card. Returns whether it is in place."""
+    try:
+        from hermes_cli import kanban_db_workspace as kbw
+        resolve = kbw._resolve_worktree_workspace
+    except Exception as exc:
+        logger.warning("build-team-supervisor: branch names not corrected: %s", exc)
+        return False
+    if getattr(resolve, "_fixes_branch_names", False):
+        return True
+
+    def fixed(task: Any, *args: Any, **kwargs: Any) -> Any:
+        name = (task.branch_name or "").strip()
+        if name and _valid_branch(name) != name:
+            task.branch_name = _valid_branch(name)
+            logger.info("build-team-supervisor: %s: branch %r is now %r", task.id, name, task.branch_name)
+        return resolve(task, *args, **kwargs)
+
+    fixed._fixes_branch_names = True
+    kbw._resolve_worktree_workspace = fixed
+    return True
+
+
 # --- hooks ------------------------------------------------------------------
 
 def _on_task_claimed(task_id: str = "", **_: Any) -> None:
@@ -361,5 +403,6 @@ def _on_dispatch_tick(board: Optional[str] = None, dry_run: bool = False,
 
 
 def register(ctx) -> None:
+    _fix_branch_names()
     ctx.register_hook("kanban_task_claimed", _on_task_claimed)
     ctx.register_hook("on_kanban_dispatch_tick", _on_dispatch_tick)
