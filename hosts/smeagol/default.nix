@@ -102,6 +102,11 @@ in
 
   # NzbGet Server - Current module is very bert-centric
   services.nzbget.enable = true;
+  # Pause downloads when DestDir/InterDir (on the Insignia array, the same disk
+  # the transcoder uses) have less than this many megabytes free. 102400 is
+  # 100 GiB: room for one large unpack plus an encode. The UI conf's 250 MB
+  # does not survive this; -o overrides it.
+  services.nzbget.settings.DiskSpace = 102400;
   systemd.services.nzbget.path = with pkgs; [
     unrar
     unzip
