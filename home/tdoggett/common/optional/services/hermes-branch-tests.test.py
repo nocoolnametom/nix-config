@@ -14,6 +14,7 @@ import pathlib
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 
 SCRIPT = pathlib.Path(__file__).with_name("hermes-branch-tests.sh")
 
@@ -65,7 +66,7 @@ class BranchTests(unittest.TestCase):
         self.git("commit", "-q", "-m", msg)
 
     def run_script(self):
-        tip = self.git("rev-parse", "card")
+        tip = (self.repo / ".git/refs/heads/card").read_text().strip()
         r = subprocess.run(
             ["bash", "-s", "--", str(self.repo), tip, "main"],
             input=SCRIPT.read_text(),
@@ -115,6 +116,19 @@ class BranchTests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         self.assertIn("ALREADY FAILING other/other.test.py", out)
         self.assertIn("1 already failing on the merge base", out)
+
+    def test_already_failing_on_base_in_a_clone_owned_by_someone_else(self):
+        # The shared clones belong to another user: git reads them only thanks to
+        # safe.directory in the worker's own config.
+        self.write("other/code.py", "x = 1\n")
+        self.commit("touch other")
+        config = pathlib.Path(self._tmp.name) / "gitconfig"
+        config.write_text("[safe]\n\tdirectory = *\n")
+        env = {"GIT_CONFIG_GLOBAL": str(config), "GIT_TEST_ASSUME_DIFFERENT_OWNER": "1"}
+        with unittest.mock.patch.dict(os.environ, env):
+            rc, out = self.run_script()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("ALREADY FAILING other/other.test.py", out)
 
     def test_uncommitted_fix_does_not_count(self):
         self.write("tools/thing.test.py", FAILING)

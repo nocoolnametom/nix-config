@@ -94,13 +94,16 @@ fi
 mapfile -t tests < <(printf '%s\n' "${tests[@]}" | sort -u)
 
 # Tests make their own scratch repos: don't let the worker's git config
-# (signing, hooks, identity) leak into them.
-export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
-export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
-export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
+# (signing, hooks, identity) leak into them. Only for the tests: g() needs that
+# config, whose safe.directory lets the worker read a clone it doesn't own.
+test_git_env=(
+	GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+	GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.invalid
+	GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.invalid
+)
 
 run_test() { # $1 = tree, $2 = test path, $3 = log
-	(cd "$1" && timeout "$timeout_s" python3 "$2") >"$3" 2>&1
+	(cd "$1" && env "${test_git_env[@]}" timeout "$timeout_s" python3 "$2") >"$3" 2>&1
 }
 
 passed=0 preexisting=0 failed=0 skipped=0
