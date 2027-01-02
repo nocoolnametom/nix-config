@@ -51,6 +51,7 @@ in
     # "hosts/common/optional/services/hermes-scouting-videos.nix" # replaced by the weekly pebble-scout chain (hermes-system.nix); its outstanding cards count toward capacity until done/archived
     "hosts/common/optional/services/hermes-ai-scout.nix" # weekly: what is new for the local AI setup, in the Hermes Inbox
     "hosts/common/optional/services/hermes-failure-reports.nix" # failed units: cards and a morning note
+    "hosts/common/optional/services/hermes-trial-hold.nix" # no new cards while bill tries out a model at night
     "hosts/common/optional/services/hermes-pebble-inbox.nix" # Hermes Routine: finished or blocked Pebble videos go to the Hermes Inbox
     "hosts/common/optional/services/pebble-index-hermes-relay.nix" # Index 01 ring -> Hermes index01 webhook
     "hosts/common/optional/services/proton-bridge.nix" # Proton Mail Bridge on 127.0.0.1 for the Hermes mail profile
@@ -362,6 +363,9 @@ in
     '';
     maxModelGiB = 36;
   };
+
+  # The cards' main model is on bill, and its nightly trial stops it.
+  services.hermes-trial-hold.host = "bill";
 
   services.hermes-ai-scout = {
     enable = true;
