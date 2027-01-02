@@ -71,8 +71,14 @@ in
     # and the build team. The first paragraph is upstream's default SOUL.
     hermesHomeFiles."SOUL.md" =
       builtins.replaceStrings
-        [ "@hermesProjectsRoot@" "@limitedRepos@" "@scopeRule@" ]
         [
+          "@hermesHome@"
+          "@hermesProjectsRoot@"
+          "@limitedRepos@"
+          "@scopeRule@"
+        ]
+        [
+          hermesHome
           hermesProjectsRoot
           (lib.concatStringsSep "; " (lib.mapAttrsToList (_: repo: repo.description) limitedRepos))
           config.services.hermes-build-team.scopeRule

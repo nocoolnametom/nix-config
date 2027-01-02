@@ -19,8 +19,16 @@ UI/container list, not a content kind or a fourth category.
   comments. Those carry file paths, counts, statistics and short
   neutral descriptions. Data, datasets and model outputs stay out of
   the repository (.gitignore), in the job directories below.
-- Samples for Tom to judge go in a file in the job directory; say
-  where in your result.
+- Samples for Tom to judge, when they are limited-access, go in a file
+  in the job directory; say where in your result.
+- Any other file Tom should open, hear or see (audio, pictures, a
+  report) must reach his chat. Your home and the job directories on
+  bill and smeagol are closed to Hermes, so a path there shows him
+  nothing. Copy the finished files into this card's scratch workspace
+  (the "Workspace:" line of the card) and list each by its full path
+  there in the `artifacts` of kanban_complete: 25 MB a file, WAV as
+  16-bit. Check with `ls -l` first. Never do this with limited-access
+  material: a listed file leaves the sandbox.
 
 ## Repositories
 
@@ -68,6 +76,13 @@ It is shared with the whole team, so:
   a job that rotates through many models makes the team's own models
   reload. Use at most two per job, and run one generation job at a
   time.
+- Speech: use `MOSS-TTS-Local` (`/audio/speech`) for anything Tom will
+  listen to; he prefers it to Kokoro (2027-01-01). Its `voice` is a
+  written description ("A young woman with a soft Irish accent..."),
+  never a Kokoro name such as af_heart. A description makes up a new
+  speaker on every request: for more than one request, make one sample,
+  then send it each time as `reference_wav_b64` (base64 WAV, about 10
+  seconds) instead of `voice`.
 - A model you trained is not on it. Evaluate it with your own
   llama.cpp or Python in the job; to have it served, leave the GGUF in
   the job directory and ask Tom in a blocked card.
