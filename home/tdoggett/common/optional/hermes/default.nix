@@ -378,6 +378,15 @@ let
     };
     desktop.repo_scan_roots =
       if systemMode then [ "${hermesSystem.projects.root}/" ] else [ "~/Projects/nocoolnametom/" ];
+    # The team's shared skill library. extraSkillDirs only reaches it through
+    # the user-service activation ("programs.hermes" is disabled under system
+    # units), but config.yaml is written whole by the system path, which merges
+    # this file with managed-config-merge — so the directory is declared here
+    # too. Read-only for this profile, which keeps its own new skills in its
+    # own directory.
+    skills = {
+      external_dirs = [ "${config.services.hermes-build-team.skillsDir}" ];
+    };
     # The main profile's toolsets, as chosen in the dashboard by 2026-12-08
     # (herald_phone is the herald-push plugin's phone tools, for the Kyllene
     # app). One leaf in the merge, so editing the list in the dashboard still
