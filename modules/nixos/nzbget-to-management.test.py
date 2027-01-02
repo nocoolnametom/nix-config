@@ -269,6 +269,22 @@ def test_memory_floor_defers_encode():
         assert list(fixture["final"].glob("nnn-mem.webm")), "must encode once memory is available"
 
 
+def test_unreadable_memory_defers_encode():
+    """A failed memory read must not look like 0 GiB of a successful read, and
+    must not start an encode."""
+    with tempfile.TemporaryDirectory() as td:
+        fixture = make_fixture(Path(td))
+        add_video(fixture, "mem-unread.mp4")
+        fake = make_fake_bin(fixture["root"])
+        (fake / "awk").write_text("#!/bin/sh\nexit 127\n")
+        (fake / "awk").chmod(0o755)
+        proc = run_daemon(SCRIPT, fixture, {"MIN_AVAILABLE_MEM_GB": "24"})
+        assert proc.returncode == 0, proc.stderr
+        assert "could not read available memory" in proc.stdout, proc.stdout
+        assert "0 GiB" not in proc.stdout, proc.stdout
+        assert not list(fixture["final"].glob("mem-unread.webm"))
+
+
 def test_disk_floor_defers_encode():
     """(o) Without room for the input's size plus MIN_FREE_DISK_GB the encode
     is not started and nothing is counted."""
@@ -517,6 +533,7 @@ def main():
         ("l: the unit killed mid-encode is not a failed attempt", test_daemon_killed_mid_encode_is_not_a_failed_attempt),
         ("m: a disk-full failure is not a failed attempt", test_disk_full_failure_is_not_a_failed_attempt),
         ("n: below the memory floor the encode waits", test_memory_floor_defers_encode),
+        ("n2: an unreadable memory check does not start an encode", test_unreadable_memory_defers_encode),
         ("o: without disk room the encode waits", test_disk_floor_defers_encode),
     ]
     ok = True

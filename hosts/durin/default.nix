@@ -247,6 +247,30 @@ in
     # Add any other download/media directories that need shared access
   ];
 
+  # Studio folders Stash creates are owned by stash's own group, so a member of
+  # media (the conversion upload from smeagol) cannot create a file in them.
+  # setgid plus group media is the same rule as the download directories above;
+  # new folders inherit it. Directories only: a recursive mode would mark every
+  # video executable. Skipped when the library disk is not mounted, so this
+  # does not create the tree on the root disk.
+  systemd.services.stash-library-access = {
+    description = "Give the media group write access to Stash library directories";
+    wantedBy = [ "multi-user.target" ];
+    after = [ "local-fs.target" ];
+    before = [ "stash.service" ];
+    path = with pkgs; [
+      findutils
+      coreutils
+    ];
+    serviceConfig = {
+      Type = "oneshot";
+      ConditionPathIsMountPoint = "/arkenstone";
+    };
+    script = ''
+      find /arkenstone/stash/library -xdev -type d -exec chgrp media {} + -exec chmod 2775 {} +
+    '';
+  };
+
   services.fail2ban.enable = false;
 
   # Links on this host's homelab status page.

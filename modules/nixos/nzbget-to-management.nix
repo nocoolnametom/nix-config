@@ -22,6 +22,9 @@ let
       util-linux
       handbrake
       inotify-tools
+      # The memory floor reads MemAvailable with awk. Without it on PATH the
+      # read fails closed as 0 GiB and the daemon never starts an encode.
+      gawk
     ];
     text = builtins.readFile ./nzbget-to-management.sh;
   };

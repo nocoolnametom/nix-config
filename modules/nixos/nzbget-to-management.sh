@@ -99,7 +99,13 @@ resource_shortage() {
 	local input_file="$1"
 	if [[ -n $MIN_AVAILABLE_MEM_GB ]]; then
 		local mem
-		mem=$(available_mem_bytes)
+		# A missing awk used to leave this empty, and the arithmetic below
+		# treated that as 0 GiB, so the daemon waited forever.
+		mem=$(available_mem_bytes || true)
+		if [[ -z $mem ]]; then
+			echo "could not read available memory"
+			return
+		fi
 		if [[ $mem -lt $((MIN_AVAILABLE_MEM_GB * GIB)) ]]; then
 			echo "available memory $((mem / GIB)) GiB is below ${MIN_AVAILABLE_MEM_GB} GiB"
 			return
