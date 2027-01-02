@@ -333,10 +333,11 @@ let
               echo "hermes-projects-sync: ${name}: fetched ($(git -C ${name} rev-parse --short origin/${repo.branch}))"
               # New card worktrees branch from the clone's own checkout, so it
               # follows origin: fast-forward only, and only while it is on the
-              # tracked branch with no local changes. Otherwise cards start
-              # on whatever that branch was when the clone was made.
-              if [ "$(git -C ${name} branch --show-current)" = ${repo.branch} ] \
-                && [ -z "$(git -C ${name} status --porcelain --untracked-files=no)" ]; then
+              # tracked branch. Otherwise cards start on whatever that branch
+              # was when the clone was made. Uncommitted edits (some cards
+              # keep records in the clone) don't stop it: git keeps them, and
+              # refuses, naming the files, if the new commits touch them too.
+              if [ "$(git -C ${name} branch --show-current)" = ${repo.branch} ]; then
                 git -C ${name} merge --ff-only --quiet origin/${repo.branch} \
                   || echo "hermes-projects-sync: ${name}: could not fast-forward ${repo.branch}" >&2
               fi

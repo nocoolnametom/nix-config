@@ -780,7 +780,11 @@ in
       version = hermesVersion;
       distance = 0;
       # Dashboard actions must use the Nix venv, not PM's standalone Python.
-      # Remove this source override when upstream fixes the action launcher.
+      # Remove that patch when upstream fixes the action launcher.
+      # A reply cut for a repetition loop is asked for again (twice at most) instead
+      # of ending the run: bill's Qwen4 loops about once per half million tokens, and
+      # each loop cost a kanban worker its whole run. Remove that one when upstream
+      # retries it. Test: pkgs/hermes-agent/retry-repetition-cut.test.py.
       callPackage =
         path: callArgs:
         let
@@ -792,7 +796,10 @@ in
             pythonSrc = pkgs.applyPatches {
               name = "hermes-python-source";
               src = result.pythonSrc;
-              patches = [ ../../../../../pkgs/hermes-agent/nix-action-python.patch ];
+              patches = [
+                ../../../../../pkgs/hermes-agent/nix-action-python.patch
+                ../../../../../pkgs/hermes-agent/retry-repetition-cut.patch
+              ];
             };
           }
         else

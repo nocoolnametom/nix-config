@@ -1,0 +1,44 @@
+--- a/agent/turn_retry_state.py
++++ b/agent/turn_retry_state.py
+@@ -64,6 +64,8 @@
+     reasoning_clamp_drop_visit: int | None = None
+     oauth_1m_beta_retry_attempted: bool = False
+     llama_cpp_grammar_retry_attempted: bool = False
++    # Times this API call was sent again after its stream was cut for a repetition loop.
++    repetition_cut_retries: int = 0
+ 
+     # Transport / rate-limit recovery
+     primary_recovery_attempted: bool = False
+--- a/agent/turn_truncation.py
++++ b/agent/turn_truncation.py
+@@ -134,6 +134,8 @@
+     "so the stream was stopped instead of running on. The partial response was discarded.",
+     " and the stream was cut mid-loop; discarding the",
+ )
++# Resends of one API call whose stream was cut for a repetition loop, before the turn ends.
++_MAX_REPETITION_CUT_RETRIES = 2
+ _CEILING_NO_TEXT = (
+     "⚠️ **No visible answer was produced.** The model hit its output-token limit on every "
+     "continuation attempt — its reasoning consumed the entire budget each time.\n\nTo fix this:\n"
+@@ -480,7 +482,20 @@
+     )
+     if getattr(response, "_runaway_repetition", False):
+         # The streaming call cut a live repetition loop: a continuation would only re-enter it,
+-        # whatever the partial or its tool calls look like.
++        # whatever the partial or its tool calls look like. Sampling is random, so the same request
++        # sent again usually gets a sound reply: drop this one and retry before giving up the turn.
++        if _retry.repetition_cut_retries < _MAX_REPETITION_CUT_RETRIES:
++            _retry.repetition_cut_retries += 1
++            logger.warning(
++                "%sRepetition loop discarded: sending the same request again (%d/%d).",
++                agent.log_prefix, _retry.repetition_cut_retries, _MAX_REPETITION_CUT_RETRIES,
++            )
++            agent._buffer_vprint(
++                f"🔁 Response fell into a repetition loop — retrying "
++                f"({_retry.repetition_cut_retries}/{_MAX_REPETITION_CUT_RETRIES})..."
++            )
++            return st.done("continue")  # don't append the broken response
++        agent._flush_status_buffer()
+         line, user_response, error = _REPETITION_STREAM_CUT
+         agent._vprint(f"{agent.log_prefix}{line}", force=True, diagnostic=True)
+         return st.end_turn(user_response, error)
